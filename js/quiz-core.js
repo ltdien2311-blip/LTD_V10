@@ -14112,9 +14112,36 @@ const COLS = 24;
             else pick = all[all.length - 1];
             return { r: pick.r, val: pick.val, late: pick.late, n: all.length, all, mode: cmScoreMode };
         }
+        function cmEffectiveAssignments(cls) {
+            const list = Array.isArray(cls.assignments) ? cls.assignments.slice() : [];
+            const seenTopic = {};
+            list.forEach(a => { if (a && a.topicId) seenTopic[String(a.topicId)] = true; });
+            const stuSet = {};
+            (cls.students || []).forEach(st => { if (st && st.name) stuSet[cmNormLoose(st.name)] = st; });
+            const allRes = (typeof studentResultsByTopic === 'object' && studentResultsByTopic) ? studentResultsByTopic : {};
+            Object.keys(allRes).forEach(tid => {
+                if (!tid || seenTopic[String(tid)]) return;
+                const arr = Array.isArray(allRes[tid]) ? allRes[tid] : [];
+                let latestTs = 0;
+                const hasMatch = arr.some(r => {
+                    if (!r) return false;
+                    const st = stuSet[cmNormLoose(r.studentName)];
+                    if (!st) return false;
+                    if (!cmResultInClass(cls, r, st, { topicId: tid })) return false;
+                    if ((r.submittedTs || 0) > latestTs) latestTs = r.submittedTs || 0;
+                    return true;
+                });
+                if (hasMatch) {
+                    seenTopic[String(tid)] = true;
+                    const tObj = (Array.isArray(savedTopics) ? savedTopics : []).find(t => t && String(t.id) === String(tid));
+                    list.push({ id: 'auto_' + tid, topicId: tid, title: (tObj && (tObj.subtitle || tObj.title)) || tid, assignedAt: latestTs || Date.now(), dueAt: null, _auto: true });
+                }
+            });
+            return list;
+        }
         function cmShowAttempts(sid, aid) {
             const cls = cmGetClass(cmClassId); if (!cls) return;
-            const s = cls.students.find(x => x.id === sid), a = cls.assignments.find(x => x.id === aid);
+            const s = cls.students.find(x => x.id === sid), a = cmEffectiveAssignments(cls).find(x => x.id === aid);
             if (!s || !a) return;
             const all = cmAttemptsOf(cls, s, a);
             const old = document.getElementById('cm-attempts-overlay'); if (old) old.remove();
@@ -14141,7 +14168,7 @@ const COLS = 24;
         }
         function cmStudentStats(cls, st) {
             let n = 0, sum = 0, sub = 0;
-            cls.assignments.forEach(a => {
+            cmEffectiveAssignments(cls).forEach(a => {
                 const b = cmBestResult(cls, st, a);
                 if (b) { sub++; if (b.val !== null) { n++; sum += b.val; } }
             });
@@ -14156,7 +14183,7 @@ const COLS = 24;
         function cmSortedStudents(cls) {
             return cls.students.slice().sort((a, b) => cmLastName(a.name).localeCompare(cmLastName(b.name), 'vi') || a.name.localeCompare(b.name, 'vi'));
         }
-        function cmSortedAssignments(cls) { return cls.assignments.slice().sort((a, b) => (b.assignedAt || 0) - (a.assignedAt || 0)); }
+        function cmSortedAssignments(cls) { return cmEffectiveAssignments(cls).sort((a, b) => (b.assignedAt || 0) - (a.assignedAt || 0)); }
 
         function cmSyncLatestResults(silent) {
             try {
@@ -14677,7 +14704,8 @@ const COLS = 24;
         let cmModeFilter = 'all';
         function cmSetModeFilter(m) { cmModeFilter = m || 'all'; cmRender(); }
         function cmGradesHtml(cls) {
-            if (!cls.assignments.length) return '<div class="cm-card p-8 text-center text-sm font-bold text-slate-500">Chưa giao đề nào. Hãy sang thẻ <b>📤 Giao đề</b> để giao đề cho lớp.</div>';
+            const effAsg = cmSortedAssignments(cls);
+            if (!effAsg.length) return '<div class="cm-card p-8 text-center text-sm font-bold text-slate-500">Chưa có bài làm hay đề giao nào cho lớp này. Học sinh làm bài bằng <b>Chọn làm bài này</b> hoặc <b>Chơi trực tiếp</b> sẽ tự hiện tại đây.</div>';
             if (!cls.students.length) return '<div class="cm-card p-8 text-center text-sm font-bold text-slate-500">Lớp chưa có học sinh. Hãy thêm ở thẻ <b>👥 Học sinh</b>.</div>';
             const asg = cmSortedAssignments(cls).reverse();
             const head = asg.map(a => `<th class="text-center" style="min-width:110px" title="${_escHtml(cmTopicTitle(a))}"><div class="truncate" style="max-width:150px">${_escHtml(cmTopicTitle(a))}</div><div class="normal-case font-bold text-slate-400" style="font-size:10px">${a.dueAt ? 'Hạn ' + cmFmtDate(a.dueAt) : ''}</div></th>`).join('');
@@ -14807,7 +14835,8 @@ const COLS = 24;
 
         // ---------- Tab: Thống kê ----------
         function cmStatsHtml(cls) {
-            if (!cls.assignments.length) return '<div class="cm-card p-8 text-center text-sm font-bold text-slate-500">Chưa giao đề nào để thống kê.</div>';
+            const _effStats = cmSortedAssignments(cls);
+            if (!_effStats.length) return '<div class="cm-card p-8 text-center text-sm font-bold text-slate-500">Chưa có bài làm hay đề giao nào để thống kê.</div>';
             const list = cmSortedAssignments(cls);
             if (!cmStatsAssignId || !list.some(a => a.id === cmStatsAssignId)) cmStatsAssignId = list[0].id;
             const a = list.find(x => x.id === cmStatsAssignId);
