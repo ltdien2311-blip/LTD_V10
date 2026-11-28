@@ -3841,13 +3841,19 @@
         return getFromPrimaryGas('getTopicFromDrive', { topicId: String(topicId) });
     }
 
-    function saveImageToDrive(imageId, dataUrl) {
+    function saveImageToDrive(imageId, dataUrl, meta) {
         if (!imageId || !dataUrl) return Promise.resolve({ ok: false, error: 'Thiếu imageId hoặc dataUrl.' });
-        return postToPrimaryGas({
+        var payload = {
             action: 'saveImageToDrive',
             imageId: String(imageId),
             dataUrl: String(dataUrl)
-        }, 1);
+        };
+        if (meta && meta.topicId) {
+            payload.topicId = String(meta.topicId);
+            payload.topicTitle = String(meta.topicTitle || '');
+            payload.grade = String(meta.grade || '');
+        }
+        return postToPrimaryGas(payload, 1);
     }
 
     function loadImageFromDrive(imageId) {
@@ -3978,7 +3984,7 @@
             t.questions.forEach(function (q, idx) {
                 if (q && q.obsSlideData && /^data:image\//i.test(q.obsSlideData)) {
                     var imgId = q.obsSlideKey || (t.id + '_q_' + idx);
-                    imgJobs.push(saveImageToDrive(imgId, q.obsSlideData));
+                    imgJobs.push(saveImageToDrive(imgId, q.obsSlideData, { topicId: t.id, topicTitle: t.subtitle || t.title || 'DeThi', grade: t.grade || '' }));
                 }
             });
         }
@@ -3986,7 +3992,7 @@
             t.hsSlideKeys.forEach(function (k, idx) {
                 if (k && k.dataUrl && /^data:image\//i.test(k.dataUrl)) {
                     var hId = k.id || (t.id + '_hs_' + idx);
-                    imgJobs.push(saveImageToDrive(hId, k.dataUrl));
+                    imgJobs.push(saveImageToDrive(hId, k.dataUrl, { topicId: t.id, topicTitle: t.subtitle || t.title || 'DeThi', grade: t.grade || '' }));
                 }
             });
         }
