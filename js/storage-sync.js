@@ -3909,21 +3909,56 @@
         return getFromPrimaryGas('getLibIndex');
     }
 
+    function isUnloadedTopicStub(t) {
+        if (!t || !t.id) return false;
+        var hasQs = Array.isArray(t.questions) && t.questions.length > 0;
+        var hasHs = Array.isArray(t.hsSlideKeys) && t.hsSlideKeys.length > 0;
+        var hasMm = !!String(t.minMapMarkdown || '').trim();
+        if (hasQs || hasHs || hasMm) return false;
+        var cachedTs = Number(t._cachedUpdatedAt || 0);
+        var remoteTs = Number(t._remoteUpdatedAt || 0);
+        return (remoteTs > 0 && cachedTs === 0) || Number(t.qCount || 0) > 0 || Number(t.hsCount || 0) > 0;
+    }
+
     function saveTopicToDrive(topicObj) {
         if (!topicObj || !topicObj.id) {
             return Promise.resolve({ ok: false, error: 'Thiếu topic.id.' });
         }
-        return postToPrimaryGas({
-            action: 'saveTopicToDrive',
-            topicId: String(topicObj.id),
-            driveFolderId: String(topicObj.driveFolderId || ''),
-            topic: topicObj
-        }, 1).then(function (res) {
-            if (res && res.ok && (res.driveFolderId || res.folderId)) {
-                topicObj.driveFolderId = String(res.driveFolderId || res.folderId);
-            }
-            return res;
-        });
+        var pushCore = function (fullTopic) {
+            return postToPrimaryGas({
+                action: 'saveTopicToDrive',
+                topicId: String(fullTopic.id),
+                driveFolderId: String(fullTopic.driveFolderId || ''),
+                topic: fullTopic
+            }, 1).then(function (res) {
+                if (res && res.ok && (res.driveFolderId || res.folderId)) {
+                    fullTopic.driveFolderId = String(res.driveFolderId || res.folderId);
+                    topicObj.driveFolderId = fullTopic.driveFolderId;
+                }
+                return res;
+            });
+        };
+        if (isUnloadedTopicStub(topicObj)) {
+            return loadTopicFromDrive(String(topicObj.id), String(topicObj.driveFolderId || '')).then(function (fullRes) {
+                if (fullRes && fullRes.ok && fullRes.data && ((Array.isArray(fullRes.data.questions) && fullRes.data.questions.length > 0) || (Array.isArray(fullRes.data.hsSlideKeys) && fullRes.data.hsSlideKeys.length > 0) || !!String(fullRes.data.minMapMarkdown || '').trim())) {
+                    var merged = Object.assign({}, fullRes.data, {
+                        title: topicObj.title || fullRes.data.title,
+                        subtitle: topicObj.subtitle !== undefined ? topicObj.subtitle : fullRes.data.subtitle,
+                        subject: topicObj.subject || fullRes.data.subject,
+                        grade: topicObj.grade !== undefined ? topicObj.grade : fullRes.data.grade,
+                        folderId: topicObj.folderId !== undefined ? topicObj.folderId : fullRes.data.folderId,
+                        isPublished: topicObj.isPublished !== undefined ? !!topicObj.isPublished : !!fullRes.data.isPublished,
+                        publishScope: topicObj.publishScope !== undefined ? topicObj.publishScope : fullRes.data.publishScope,
+                        updatedAt: Number(topicObj.updatedAt || fullRes.data.updatedAt || Date.now()),
+                        _cachedUpdatedAt: Number(fullRes.data.updatedAt || Date.now())
+                    });
+                    upsertLocalTopicSafe(merged);
+                    return pushCore(merged);
+                }
+                return { ok: false, blockedStubPush: true, error: 'Đã chặn đẩy bản rút gọn chưa tải câu hỏi lên Drive (' + topicObj.id + ').' };
+            });
+        }
+        return pushCore(topicObj);
     }
 
     function loadTopicFromDrive(topicId, driveFolderId) {
@@ -4834,6 +4869,10 @@
             var fallbackDecks = [];
             decks.forEach(function (dk) {
                 if (!dk || !dk.id) return;
+                var hasSlides = Array.isArray(dk.slides) && dk.slides.length > 0;
+                var hasHsSlides = Array.isArray(dk.hsSlides) && dk.hsSlides.length > 0;
+                var hasMd = !!String(dk.minMapMarkdown || '').trim();
+                if (!hasSlides && !hasHsSlides && !hasMd) return; // [MT-54B-Fix3] Bỏ qua bộ MinMap rỗng
                 var deckPayload = {
                     id: String(dk.id),
                     name: String(dk.name || 'Bài giảng').trim() || 'Bài giảng',
@@ -5230,7 +5269,7 @@
             return Promise.resolve({ ok: true, data: existing, fromCache: true });
         }
         if (_topicFetchInflight[key]) return _topicFetchInflight[key];
-        _topicFetchInflight[key] = loadTopicFromDrive(key).then(function (res) {
+        _topicFetchInflight[key] = loadTopicFromDrive(key, existing && existing.driveFolderId ? String(existing.driveFolderId) : '').then(function (res) {
             delete _topicFetchInflight[key];
             if (res && res.ok && res.data) {
                 var isStu = (typeof window !== 'undefined' && window.LTDLibBridge && typeof window.LTDLibBridge.getVar === 'function' && window.LTDLibBridge.getVar('isStudentMode') === true);

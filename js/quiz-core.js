@@ -13668,14 +13668,26 @@ const COLS = 24;
             const needsLazy = (topic.isMinMapDeck && (topic.minMapRole === 'hs' || (isStudentMode && topic.minMapRole === 'both')))
                 ? !(Array.isArray(topic.hsSlideKeys) && topic.hsSlideKeys.length && topic.hsSlideKeys[0] && topic.hsSlideKeys[0].dataUrl)
                 : !(Array.isArray(topic.questions) && topic.questions.length);
+            const warnEmptyTopic = (errMsg) => {
+                if (typeof showModal === 'function') {
+                    showModal('Đề thi chưa có câu hỏi', errMsg || 'Đề này hiện có 0 câu hỏi trên máy và Drive (nếu vừa bị ghi đè rỗng, thầy có thể khôi phục trong Quản lý phiên bản của topic.json trên Google Drive).', 'warning');
+                }
+            };
             if (needsLazy && window.GasBridge && window.GasBridge.isGasEnabled && window.GasBridge.isGasEnabled() && typeof window.GasBridge.ensureTopicLoadedFromDrive === 'function') {
                 window.GasBridge.ensureTopicLoadedFromDrive(id).then(res => {
-                    const loaded = (res && res.ok && res.data) ? res.data : savedTopics.find(t => t.id === id);
-                    if (!loaded) return;
+                    if (!res || !res.ok || !res.data) {
+                        warnEmptyTopic((res && res.error) ? ('Không tải được nội dung đề từ Drive: ' + res.error) : '');
+                        return;
+                    }
+                    const loaded = res.data;
                     if (loaded.isMinMapDeck && (loaded.minMapRole === 'hs' || (isStudentMode && loaded.minMapRole === 'both')) && Array.isArray(loaded.hsSlideKeys) && loaded.hsSlideKeys.length) {
                         if (window.LTDMinMapObsStore && typeof window.LTDMinMapObsStore.exportTopicHsPdf === 'function') {
                             window.LTDMinMapObsStore.exportTopicHsPdf(loaded.id);
                         }
+                        return;
+                    }
+                    if (!Array.isArray(loaded.questions) || !loaded.questions.length) {
+                        warnEmptyTopic();
                         return;
                     }
                     applyTopic(loaded);
@@ -13687,6 +13699,10 @@ const COLS = 24;
                 if (window.LTDMinMapObsStore && typeof window.LTDMinMapObsStore.exportTopicHsPdf === 'function') {
                     window.LTDMinMapObsStore.exportTopicHsPdf(topic.id);
                 }
+                return;
+            }
+            if (!Array.isArray(topic.questions) || !topic.questions.length) {
+                warnEmptyTopic();
                 return;
             }
             applyTopic(topic);
