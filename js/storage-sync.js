@@ -1,7 +1,7 @@
 // === [anon_16] ===
 /* [CODE37] CHƠI TRỰC TIẾP: kết nối giáo viên - học sinh qua PeerJS (WebRTC), không cần tài khoản cho học sinh */
 (function () {
-    const VER = 'b56';
+    const VER = 'b57';
     const $ = id => document.getElementById(id);
     const E = s => _escHtml(String(s == null ? '' : s));
     const F = t => formatMathAndChemHTML(t || '');
@@ -762,6 +762,9 @@
             const normLvName = v => String(v || '').normalize('NFC').toLowerCase().replace(/\s+/g, ' ').trim();
             const tv = LV.team && Number.isInteger(m.team) && m.team >= 0 && m.team < LV.teams.length ? m.team : -1;
             let s = LV.st[m.cid];
+            if (!s && m.stuUser) {
+                s = Object.values(LV.st).find(x => x && x.stuUser && String(x.stuUser) === String(m.stuUser) && (!LV.team || tv < 0 || x.team === tv));
+            }
             if (!s && m.name) {
                 const targetN = normLvName(m.name);
                 if (targetN) {
@@ -771,8 +774,11 @@
             if (!s) {
                 if (LV.phase !== 'lobby') { try { c.send({ t: 'late' }); } catch (e) { } return; }
                 if (LV.team && tv < 0) { try { c.send({ t: 'pick', teams: LV.teams.map(t => t.name), title: LV.topic.subtitle }); } catch (e) { } return; }
-                s = LV.st[m.cid] = { cid: m.cid, name: String(m.name || 'Học sinh').slice(0, 40), team: tv, answers: {}, done: false, sc: 0, ok: 0, wr: 0, bl: LV.qs.length, qrt: {}, okq: {}, tc: 0 }; LV.bell(s.name + (LV.team ? ' (' + LV.teams[tv].name + ')' : ''));
+                s = LV.st[m.cid] = { cid: m.cid, name: String(m.name || 'Học sinh').slice(0, 40), stuUser: String(m.stuUser || ''), stuCls: String(m.stuCls || ''), isGuest: !!m.isGuest, team: tv, answers: {}, done: false, sc: 0, ok: 0, wr: 0, bl: LV.qs.length, qrt: {}, okq: {}, tc: 0 }; LV.bell(s.name + (s.stuCls ? ' (' + s.stuCls + ')' : (s.isGuest ? ' (Khách)' : '')) + (LV.team ? ' (' + LV.teams[tv].name + ')' : ''));
             } else {
+                if (m.stuUser && !s.stuUser) s.stuUser = String(m.stuUser);
+                if (m.stuCls && !s.stuCls) s.stuCls = String(m.stuCls);
+                if (m.isGuest !== undefined) s.isGuest = !!m.isGuest;
                 if (LV.team && tv >= 0 && LV.phase === 'lobby') s.team = tv;
             }
             s.conn = c; s.on = true; send(s, { t: 'hi', mode: LV.mode, title: LV.topic.subtitle, guard: LV.guard, ver: VER, team: LV.team ? s.team : undefined, tname: LV.team ? LV.teams[s.team].name : '' });
@@ -888,11 +894,21 @@
                 return String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd').replace(/Đ/g, 'D').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
             };
             all().forEach(function (s) {
+                if (s && s.isGuest) return;
                 var nKey = normNm(s.name);
-                var matched = accList.filter(function (a) { return a && normNm(a.name) === nKey; });
-                var stuCls = matched.length === 1 ? String(matched[0].cls || '') : '';
-                var stuUser = matched.length === 1 ? String(matched[0].u || '') : '';
+                var stuCls = String((s && s.stuCls) || '');
+                var stuUser = String((s && s.stuUser) || '');
+                if (!stuCls || !stuUser) {
+                    var matched = accList.filter(function (a) { return a && normNm(a.name) === nKey; });
+                    if (!stuCls && matched.length === 1) stuCls = String(matched[0].cls || '');
+                    if (!stuUser && matched.length === 1) stuUser = String(matched[0].u || '');
+                }
                 var clsIds = [];
+                if (stuCls && clsList.length) {
+                    clsList.forEach(function (c) {
+                        if (c && String(c.name || '').trim() === stuCls.trim()) clsIds.push(c.id);
+                    });
+                }
                 if (!stuCls && clsList.length) {
                     var clsHits = [];
                     clsList.forEach(function (c) {
@@ -1124,7 +1140,7 @@
         const avg = r.length ? Math.round(r.reduce((a, s) => a + s.sc, 0) / r.length * 100) / 100 : 0;
         d.innerHTML = `<div class="lv-c"><div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:8px"><b style="font-size:22px">📊 BẢNG KẾT QUẢ (${r.length} học sinh)</b><div style="display:flex;gap:6px"><button class="lv-b" style="background:#f59e0b" onclick="LV.podium()">🏆 Bục vinh danh</button><button class="lv-b s" onclick="LV.flip()">⇅ Đang xếp: ${LV.desc ? 'điểm cao → thấp' : 'điểm thấp → cao'}</button><button class="lv-b g" onclick="LV.xl()">⬇ Xuất Excel</button></div></div>
         <div style="padding:10px 14px;border-radius:12px;background:#ede9fe;font-weight:900;font-size:19px;margin-bottom:8px">⭐ Điểm trung bình cả lớp: ${fm(avg)}</div>${LV.team ? teamTable() : ''}
-        <div style="overflow-x:auto"><table class="lv-tb"><tr><th>Hạng</th><th>Họ và tên</th>${LV.team ? '<th>Đội</th>' : ''}<th>Điểm</th><th>Câu đúng</th><th>Câu sai</th><th>Bỏ trống</th><th>Thời gian nộp</th>${LV.guard && LV.guard.on ? '<th>Vi phạm</th>' : ''}<th>Chi tiết</th></tr>${r.map((s, i) => `<tr><td>${rankOf(s)}</td><td><b>${E(s.name)}</b></td>${LV.team ? `<td style="font-weight:700;color:${TC[s.team % TC.length]}">${E((LV.teams[s.team] || {}).name || '')}</td>` : ''}<td><b>${fm(s.sc)}</b></td><td style="color:#059669">${s.ok}</td><td style="color:#dc2626">${s.wr}</td><td>${s.bl}</td><td>${tm(s.at)}</td>${LV.guard && LV.guard.on ? `<td style="font-weight:900;color:${s.vio ? '#dc2626' : '#64748b'}" title="${E((s.vlog || []).map(x => tm(x.at) + ' ' + x.k + (x.sec ? ' (' + x.sec + 's)' : '')).join('; '))}">${s.vio ? '⚠ ' + s.vio : '—'}</td>` : ''}<td><button class="lv-b" style="padding:4px 10px" onclick="LV.detail('${s.cid}')">🔍 Xem bài làm</button></td></tr>`).join('')}</table></div></div>`;
+        <div style="overflow-x:auto"><table class="lv-tb"><tr><th>Hạng</th><th>Họ và tên</th>${LV.team ? '<th>Đội</th>' : ''}<th>Điểm</th><th>Câu đúng</th><th>Câu sai</th><th>Bỏ trống</th><th>Thời gian nộp</th>${LV.guard && LV.guard.on ? '<th>Vi phạm</th>' : ''}<th>Chi tiết</th></tr>${r.map((s, i) => `<tr><td>${rankOf(s)}</td><td><b>${E(s.name)}</b>${s.isGuest ? ' <span style="font-size:11px;background:#f1f5f9;color:#475569;padding:2px 6px;border-radius:6px;font-weight:700">Khách</span>' : (s.stuCls ? ' <span style="font-size:11px;background:#dbeafe;color:#1d4ed8;padding:2px 6px;border-radius:6px;font-weight:700">' + E(s.stuCls) + '</span>' : '')}</td>${LV.team ? `<td style="font-weight:700;color:${TC[s.team % TC.length]}">${E((LV.teams[s.team] || {}).name || '')}</td>` : ''}<td><b>${fm(s.sc)}</b></td><td style="color:#059669">${s.ok}</td><td style="color:#dc2626">${s.wr}</td><td>${s.bl}</td><td>${tm(s.at)}</td>${LV.guard && LV.guard.on ? `<td style="font-weight:900;color:${s.vio ? '#dc2626' : '#64748b'}" title="${E((s.vlog || []).map(x => tm(x.at) + ' ' + x.k + (x.sec ? ' (' + x.sec + 's)' : '')).join('; '))}">${s.vio ? '⚠ ' + s.vio : '—'}</td>` : ''}<td><button class="lv-b" style="padding:4px 10px" onclick="LV.detail('${s.cid}')">🔍 Xem bài làm</button></td></tr>`).join('')}</table></div></div>`;
     };
     LV.detail = function (cid) {
         const s = LV.st[cid]; if (!s) return;
@@ -1171,15 +1187,92 @@
     };
     const hdrF = () => '<div class="lv-sh"><div class="lv-sh-in"><div class="lv-sh-t">🎮 ' + E(LS.title || 'CHƠI TRỰC TIẾP') + (LS.tname ? ' <span class="lv-tag" style="background:' + TC[(LS.tidx || 0) % TC.length] + '">👥 ' + E(LS.tname) + '</span>' : '') + '</div><div id="ls-tm"></div></div></div>';
     const msg = (t, sub) => layer('lv-s', hdrF() + `<div class="lv-w" style="text-align:center;padding-top:60px"><div style="font-size:26px;font-weight:900">${t}</div><div style="margin-top:8px;font-weight:600;color:#475569">${sub || ''}</div></div>`);
-    LS.joinUI = function (nm) {
-        layer('lv-s', hdrF() + `<div class="lv-w"><div class="lv-c" style="margin-top:40px"><div style="font-size:22px;font-weight:900;margin-bottom:10px">Nhập họ và tên để vào chơi</div>${LS.team != null ? '<div style="margin:-2px 0 10px;font-weight:900;font-size:20px;color:' + TC[LS.team % TC.length] + '">👥 Em vào đội: ' + E(LS.tname || ('ĐỘI SỐ ' + (LS.team + 1))) + '</div>' : ''}<input id="ls-name" class="lv-i" maxlength="40" value="${E(nm)}" placeholder="Họ và tên..." onkeydown="if(event.key==='Enter')LS.join()"><button class="lv-b g" style="margin-top:12px;font-size:18px" onclick="LS.join()">VÀO CHƠI</button></div></div>`);
+    LS._tab = 'stu';
+    LS.setTab = function (tb) {
+        LS._tab = (tb === 'guest') ? 'guest' : 'stu';
+        const nm = ($('ls-name') && $('ls-name').value) || LS.name || '';
+        LS.joinUI(nm);
     };
-    LS.join = function () {
-        const n = ($('ls-name').value || '').trim(); if (!n) { $('ls-name').focus(); return; }
-        LS.name = n;
-        try { sessionStorage.lsname = n; } catch (e) {}
-        try { if (LS.host) localStorage.setItem('lv_name_' + LS.host, n); } catch (e) {}
-        LS.connect();
+    LS.clearSavedStu = function () {
+        try { if (LS.host) localStorage.removeItem('lv_meta_' + LS.host); } catch (e) {}
+        LS.stuUser = ''; LS.stuCls = ''; LS.isGuest = false;
+        LS.joinUI('');
+    };
+    LS.joinUI = function (nm) {
+        let meta = null;
+        try { if (LS.host) meta = JSON.parse(localStorage.getItem('lv_meta_' + LS.host) || 'null'); } catch (e) { meta = null; }
+        if (meta && meta.isGuest && !LS._tabForced) LS._tab = 'guest';
+        const isStu = LS._tab !== 'guest';
+        const hasSavedStu = isStu && meta && !meta.isGuest && meta.stuUser && meta.name;
+        const tabBtn = (id, lb, act) => `<button type="button" onclick="LS._tabForced=true;LS.setTab('${id}')" style="flex:1;padding:10px 12px;border-radius:12px;font-weight:900;border:2px solid ${act ? '#4f46e5' : '#e2e8f0'};background:${act ? '#eef2ff' : '#fff'};color:${act ? '#3730a3' : '#64748b'};cursor:pointer">${lb}</button>`;
+        const teamHtml = LS.team != null ? '<div style="margin:-2px 0 10px;font-weight:900;font-size:20px;color:' + TC[LS.team % TC.length] + '">👥 Em vào đội: ' + E(LS.tname || ('ĐỘI SỐ ' + (LS.team + 1))) + '</div>' : '';
+        const stuBody = hasSavedStu
+            ? `<div style="background:#ecfdf5;border:1.5px solid #10b981;border-radius:14px;padding:14px;margin-bottom:12px"><div style="font-weight:900;color:#065f46;font-size:18px">🎓 ${E(meta.name)}</div><div style="color:#047857;font-weight:700;margin-top:4px">Tài khoản: <b>${E(meta.stuUser)}</b>${meta.stuCls ? ' • Lớp <b>' + E(meta.stuCls) + '</b>' : ''}</div><div style="font-size:13px;color:#059669;margin-top:4px">✔ Điểm sẽ được ghi nhận vào Bảng điểm lớp</div></div><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="lv-b g" style="flex:1;font-size:18px" onclick="LS.join('saved_stu')">VÀO CHƠI NGAY</button><button type="button" class="lv-b s" onclick="LS.clearSavedStu()">Đổi tài khoản</button></div>`
+            : `<div style="font-size:13px;color:#475569;font-weight:700;margin-bottom:10px">Đăng nhập bằng tài khoản học sinh để ghi nhận điểm vào Bảng điểm.</div><input id="ls-user" class="lv-i" maxlength="40" placeholder="Tên đăng nhập..." onkeydown="if(event.key==='Enter')$('ls-pass')&&$('ls-pass').focus()"><input id="ls-pass" type="password" class="lv-i" style="margin-top:10px" maxlength="40" placeholder="Mật khẩu..." onkeydown="if(event.key==='Enter')LS.join('stu')"><div id="ls-auth-err" style="color:#dc2626;font-weight:700;font-size:13px;margin-top:8px;display:none"></div><button id="ls-join-btn" class="lv-b g" style="margin-top:12px;font-size:18px;width:100%" onclick="LS.join('stu')">ĐĂNG NHẬP & VÀO CHƠI</button>`;
+        const guestBody = `<div style="font-size:13px;color:#475569;font-weight:700;margin-bottom:10px">Chế độ Khách chỉ xếp hạng trong phòng chơi, không ghi vào Bảng điểm lớp.</div><input id="ls-name" class="lv-i" maxlength="40" value="${E(nm || '')}" placeholder="Họ và tên..." onkeydown="if(event.key==='Enter')LS.join('guest')"><button class="lv-b g" style="margin-top:12px;font-size:18px;width:100%" onclick="LS.join('guest')">VÀO CHƠI (KHÁCH)</button>`;
+        layer('lv-s', hdrF() + `<div class="lv-w"><div class="lv-c" style="margin-top:30px"><div style="font-size:22px;font-weight:900;margin-bottom:12px">Tham gia Chơi trực tiếp</div>${teamHtml}<div style="display:flex;gap:8px;margin-bottom:14px">${tabBtn('stu', '🎓 Học sinh', isStu)}${tabBtn('guest', '👤 Khách', !isStu)}</div>${isStu ? stuBody : guestBody}</div></div>`);
+    };
+    LS.join = function (mode) {
+        const m = mode || (LS._tab === 'guest' ? 'guest' : 'stu');
+        if (m === 'saved_stu') {
+            try {
+                const meta = JSON.parse(localStorage.getItem('lv_meta_' + LS.host) || 'null');
+                if (meta && meta.stuUser && meta.name) {
+                    LS.name = meta.name; LS.stuUser = meta.stuUser; LS.stuCls = meta.stuCls || ''; LS.isGuest = false;
+                    try { sessionStorage.lsname = LS.name; } catch (e) {}
+                    try { if (LS.host) localStorage.setItem('lv_name_' + LS.host, LS.name); } catch (e) {}
+                    LS.connect();
+                    return;
+                }
+            } catch (e) {}
+        }
+        if (m === 'guest') {
+            const n = ($('ls-name') && $('ls-name').value || '').trim(); if (!n) { $('ls-name') && $('ls-name').focus(); return; }
+            LS.name = n; LS.stuUser = ''; LS.stuCls = ''; LS.isGuest = true;
+            try { sessionStorage.lsname = n; } catch (e) {}
+            try {
+                if (LS.host) {
+                    localStorage.setItem('lv_name_' + LS.host, n);
+                    localStorage.setItem('lv_meta_' + LS.host, JSON.stringify({ name: n, stuUser: '', stuCls: '', isGuest: true }));
+                }
+            } catch (e) {}
+            LS.connect();
+            return;
+        }
+        const u = ($('ls-user') && $('ls-user').value || '').trim();
+        const p = ($('ls-pass') && $('ls-pass').value) || '';
+        const errEl = $('ls-auth-err');
+        const showErr = msgTxt => { if (errEl) { errEl.textContent = msgTxt; errEl.style.display = 'block'; } };
+        if (!u) { showErr('⚠️ Vui lòng nhập Tên đăng nhập!'); $('ls-user') && $('ls-user').focus(); return; }
+        if (!p) { showErr('⚠️ Vui lòng nhập Mật khẩu!'); $('ls-pass') && $('ls-pass').focus(); return; }
+        if (!window.HSAuth || typeof window.HSAuth.verify !== 'function') {
+            showErr('⚠️ Hệ thống tài khoản chưa sẵn sàng, em thử tải lại trang.');
+            return;
+        }
+        const btn = $('ls-join-btn');
+        if (btn) { btn.disabled = true; btn.textContent = 'ĐANG KIỂM TRA...'; }
+        window.HSAuth.verify(u, p).then(res => {
+            if (btn) { btn.disabled = false; btn.textContent = 'ĐĂNG NHẬP & VÀO CHƠI'; }
+            if (!res || !res.ok || !res.acc) {
+                showErr((res && res.error) || '❌ Không xác thực được tài khoản!');
+                return;
+            }
+            LS.name = res.acc.name;
+            LS.stuUser = res.acc.u;
+            LS.stuCls = res.acc.cls || '';
+            LS.isGuest = false;
+            try { sessionStorage.lsname = LS.name; } catch (e) {}
+            try {
+                if (LS.host) {
+                    localStorage.setItem('lv_name_' + LS.host, LS.name);
+                    localStorage.setItem('lv_meta_' + LS.host, JSON.stringify({ name: LS.name, stuUser: LS.stuUser, stuCls: LS.stuCls, isGuest: false }));
+                }
+            } catch (e) {}
+            LS.connect();
+        }).catch(() => {
+            if (btn) { btn.disabled = false; btn.textContent = 'ĐĂNG NHẬP & VÀO CHƠI'; }
+            showErr('⚠️ Lỗi kiểm tra tài khoản, em thử lại nhé!');
+        });
     };
     LS.connect = function () {
         msg('Đang kết nối...', 'Vui lòng đợi trong giây lát');
@@ -1188,7 +1281,7 @@
         LS.ok = false; LS.peer = (LS.trGas && LS.gasCfg) ? new GasStudent(LS.gasCfg) : ((LS.tr && LS.cfg) ? new FbStudent(LS.cfg) : new Peer(undefined, PEER_OPTS));
         LS.peer.on('open', () => {
             const c = LS.conn = LS.peer.connect(LS.host, { reliable: true });
-            c.on('open', () => { LS.ok = true; LS.retry = 0; clearTimeout(LS.to); c.send({ t: 'join', cid: LS.cid, name: LS.name, team: LS.team }); });
+            c.on('open', () => { LS.ok = true; LS.retry = 0; clearTimeout(LS.to); c.send({ t: 'join', cid: LS.cid, name: LS.name, team: LS.team, stuUser: LS.stuUser || '', stuCls: LS.stuCls || '', isGuest: !!LS.isGuest }); });
             c.on('data', LS.msg);
             c.on('close', () => { if (!LS.fin) { LS.ok = false; msg('Mất kết nối', 'Đang kết nối lại...'); setTimeout(() => { if (!LS.fin) LS.connect(); }, 2000); } });
         });
@@ -6067,8 +6160,25 @@
         renderList();
     }
 
+    function verifyAccount(userRaw, passRaw) {
+        var u = normUser(userRaw), pass = String(passRaw || '');
+        if (!u) return Promise.resolve({ ok: false, error: '⚠️ Vui lòng nhập Tên đăng nhập!' });
+        if (!pass) return Promise.resolve({ ok: false, error: '⚠️ Vui lòng nhập Mật khẩu!' });
+        return findAccount(u).then(function (acc) {
+            if (!acc || acc.deleted) return { ok: false, error: '❌ Chưa có tài khoản "' + u + '". Em hãy liên hệ Giáo viên!' };
+            if (acc.locked) return { ok: false, error: '🔒 Tài khoản "' + u + '" đang tạm khóa. Em hãy liên hệ Giáo viên!' };
+            return hashPw(acc.salt, pass).then(function (ph) {
+                if (ph !== acc.ph) return { ok: false, error: '❌ Mật khẩu chưa đúng!' };
+                return { ok: true, acc: { u: acc.u, name: acc.name, cls: acc.cls || '' } };
+            });
+        }).catch(function () {
+            return { ok: false, error: '⚠️ Có lỗi khi kiểm tra tài khoản!' };
+        });
+    }
+
     window.HSAuth = {
         view: function () { return view; },
+        verify: verifyAccount,
         show: showView,
         submit: function () { doLogin(); },
         hasAccount: function (u) { var a = load().users[normUser(u)]; return !!(a && !a.deleted); },
