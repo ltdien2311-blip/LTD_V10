@@ -3315,8 +3315,17 @@
                     var mf = folders.find(function (x) { return x && x.id === fId; });
                     if (mf && mf.subject) subj = mf.subject;
                 }
-                // [MT-54B-Fix7] Tự nhận diện Khối lớp theo cây thư mục đã chọn + tái sử dụng ID cũ chống đẻ trùng mm_tf_*
+                // [MT-54B-Fix8] Tự nhận diện Khối lớp theo: (1) Dropdown đã chọn -> (2) Cây thư mục -> (3) Tên đề/bài giảng GDPT 2018; chống đẻ trùng mm_tf_* theo tên chuẩn hóa
+                var inferGradeFromKeyword = function (txt) {
+                    var s = String(txt || '').normalize('NFC').toLowerCase();
+                    if (/\b10\b|l[oớ]p\s*10|kh[oố]i\s*10|li[êe]n\s*k[ếe]t\s*(ion|c[ộo]ng\s*h[oó]a\s*tr[ịi]|h[oó]a\s*h[ọo]c)|quy\s*t[ắa]c\s*octet|c[ấa]u\s*t[ạa]o\s*nguy[êe]n\s*t[ửu]|b[ảa]ng\s*tu[ầa]n\s*ho[àa]n|ph[ảa]n\s*[ứu]ng\s*o[xh]i\s*h[oó]a|n[ăa]ng\s*l[ưự][ợo]ng\s*h[oó]a\s*h[ọo]c|t[ốo]c\s*[đd][ộo]\s*ph[ảa]n\s*[ứu]ng|halogen/i.test(s)) return 'Lớp 10';
+                    if (/\b11\b|l[oớ]p\s*11|kh[oố]i\s*11|c[âa]n\s*b[ằa]ng\s*h[oó]a\s*h[ọo]c|nitrogen|sulfur|l[ưu]u\s*hu[ỳy]nh|[đd][ạa]i\s*c[ươ]ơng\s*h[ữư]u\s*c[ơo]|hydrocarbon|alkane|alkene|alkyne|arene|d[ẫa]n\s*xu[ấa]t\s*halogen|alcohol|phenol|aldehyde|ketone|carboxylic/i.test(s)) return 'Lớp 11';
+                    if (/\b12\b|l[oớ]p\s*12|kh[oố]i\s*12|ester|lipid|ch[ấa]t\s*b[ée]o|carbohydrate|glucose|saccharose|tinh\s*b[ộo]t|cellulose|amine|amino\s*acid|peptide|protein|polymer|ch[ấa]t\s*d[ẻe]o|t[ơo]\s*s[ợo]i|pin\s*[đd]i[ệe]n|[đd]i[ệe]n\s*ph[âa]n|[đd][ạa]i\s*c[ươ]ơng\s*kim\s*lo[ạa]i|kim\s*lo[ạa]i\s*ki[ềe]m|kim\s*lo[ạa]i\s*chuy[ểe]n\s*ti[ếe]p|ph[ứu]c\s*ch[ấa]t/i.test(s)) return 'Lớp 12';
+                    return 'ALL';
+                };
                 var inferGradeFromTree = function (folderId, deckObj) {
+                    var manualG = tfGradeSel ? String(tfGradeSel.value || '').trim() : '';
+                    if (/^(Lớp 10|Lớp 11|Lớp 12)$/.test(manualG)) return manualG;
                     var curId = folderId;
                     var guard = 0;
                     var byId = {};
@@ -3340,6 +3349,8 @@
                         var mG = String(deckObj.grade).match(/(10|11|12)/);
                         if (mG) return 'Lớp ' + mG[1];
                     }
+                    var byTitle = inferGradeFromKeyword(tName + ' ' + (deckObj && deckObj.name ? deckObj.name : ''));
+                    if (byTitle !== 'ALL') return byTitle;
                     return 'ALL';
                 };
                 var resolvedGrade = inferGradeFromTree(fId, deck);
@@ -3352,7 +3363,7 @@
                     var isTfId = String(t.id).indexOf('mm_tf_') === 0;
                     if (!isTfId) return false;
                     var tNorm = String(t.subtitle || t.title || '').normalize('NFC').toLowerCase().replace(/\s+/g, ' ').trim();
-                    return tNorm === normTitle && (!fId || !t.folderId || String(t.folderId) === String(fId));
+                    return tNorm === normTitle;
                 });
                 var now = Date.now();
                 var newTopic = existingMatch
