@@ -4335,7 +4335,7 @@
         var localFolders = getGlobalVarSafe('libraryFolders', []);
         if ((!localFolders || !localFolders.length) && typeof window !== 'undefined' && window.LTDLibBridge && typeof window.LTDLibBridge.getFolders === 'function') localFolders = window.LTDLibBridge.getFolders();
 
-        var SAFE_BATCH = 5;
+        var SAFE_BATCH = 2;
         var total = selectedTopics.length;
         var done = 0;
         var imgTotal = 0;

@@ -5386,10 +5386,20 @@ const COLS = 24;
                     return;
                 }
 
+                const _hasPayload = t => Boolean(t && ((Array.isArray(t.questions) && t.questions.length > 0) || (Array.isArray(t.hsSlideKeys) && t.hsSlideKeys.length > 0)));
                 const existing = map.get(item.id);
                 if (!existing) {
                     map.set(item.id, item);
                 } else {
+                    const exHas = _hasPayload(existing);
+                    const itHas = _hasPayload(item);
+                    if (!exHas && itHas) {
+                        map.set(item.id, item);
+                        return;
+                    }
+                    if (exHas && !itHas) {
+                        return;
+                    }
                     if (preloadedIds.has(item.id) && !locallyModifiedSet.has(item.id)) {
                         return;
                     }
@@ -5505,11 +5515,27 @@ const COLS = 24;
         }
 
         function saveToStorage() {
+            saveToIndexedDB(savedTopics, deletedTopicIds);
             try {
                 localStorage.setItem('matrix_quiz_topics_v2', JSON.stringify(savedTopics));
                 localStorage.setItem('matrix_deleted_topic_ids_v2', JSON.stringify(deletedTopicIds));
-            } catch (e) {}
-            saveToIndexedDB(savedTopics, deletedTopicIds);
+            } catch (e) {
+                try {
+                    const slimTopics = (savedTopics || []).map(t => {
+                        if (!t || typeof t !== 'object') return t;
+                        const qLen = Array.isArray(t.questions) ? t.questions.length : Number(t.qCount || 0);
+                        const hsLen = Array.isArray(t.hsSlideKeys) ? t.hsSlideKeys.length : Number(t.hsCount || 0);
+                        const copy = Object.assign({}, t, { qCount: qLen, hsCount: hsLen });
+                        if (t.isMinMapDeck || qLen > 0 || hsLen > 0) {
+                            copy.questions = [];
+                            if (Array.isArray(copy.hsSlideKeys)) copy.hsSlideKeys = [];
+                        }
+                        return copy;
+                    });
+                    localStorage.setItem('matrix_quiz_topics_v2', JSON.stringify(slimTopics));
+                    localStorage.setItem('matrix_deleted_topic_ids_v2', JSON.stringify(deletedTopicIds));
+                } catch (e2) {}
+            }
             updateLibraryCountersUI();
         }
 
@@ -13291,6 +13317,30 @@ const COLS = 24;
             };
         }
 
+        window._openMinMapAction = function (topicId, kind) {
+            const runAction = function () {
+                if (kind === 'obs') openObsModal(topicId);
+                else if (window.LTDMinMapObsStore) window.LTDMinMapObsStore.exportTopicHsPdf(topicId);
+            };
+            const t = savedTopics.find(x => x && x.id === topicId);
+            const needQ = kind === 'obs' && t && (!Array.isArray(t.questions) || !t.questions.length) && Number(t.qCount || 0) > 0;
+            const needHs = kind === 'hs' && t && (!Array.isArray(t.hsSlideKeys) || !t.hsSlideKeys.length) && Number(t.hsCount || 0) > 0;
+            if ((needQ || needHs) && window.GasBridge && typeof window.GasBridge.loadTopicFromDrive === 'function') {
+                if (typeof toast === 'function') toast('⏳ Đang kéo bổ sung dữ liệu bài giảng từ Drive...');
+                window.GasBridge.loadTopicFromDrive(topicId).then(function (res) {
+                    if (res && res.ok && res.data && res.data.id) {
+                        const idx = savedTopics.findIndex(x => x && x.id === topicId);
+                        if (idx >= 0) savedTopics[idx] = res.data;
+                        saveToStorage();
+                        renderLibraryList();
+                    }
+                    runAction();
+                }).catch(runAction);
+                return;
+            }
+            runAction();
+        };
+
         window.LTDFolderSync = {
             openFolderPushDialog: openFolderPushDialog,
             openFolderPullDialog: openFolderPullDialog
@@ -13396,9 +13446,13 @@ const COLS = 24;
                         </button>
                     `
                     : isMinMapBoth
-                    ? `
-                        ${Array.isArray(topic.questions) && topic.questions.length ? `<button type="button" onclick="openObsModal('${topic.id}')" class="px-4 py-2.5 rounded-xl font-black text-white bg-gradient-to-r from-sky-500 to-blue-600 hover:from-sky-600 hover:to-blue-700 shadow-sm text-[15px] uppercase transition-transform active:scale-95" title="Xuất phôi câu hỏi OBS 1920×1080 nền đen #000">🎬 Xuất OBS (${topic.questions.length})</button>` : ''}
-                        ${Array.isArray(topic.hsSlideKeys) && topic.hsSlideKeys.length ? `<button type="button" onclick="window.LTDMinMapObsStore && window.LTDMinMapObsStore.exportTopicHsPdf('${topic.id}')" class="px-4 py-2.5 rounded-xl font-black text-white bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-600 hover:to-teal-700 shadow-sm text-[15px] uppercase transition-transform active:scale-95" title="Tải Phiếu học tập HS khổ A4 tiết kiệm giấy (.pdf)">📄 Phiếu học tập (${topic.hsSlideKeys.length})</button>` : ''}
+                    ? (() => {
+                        const obsCnt = (Array.isArray(topic.questions) && topic.questions.length) ? topic.questions.length : Number(topic.qCount || 0);
+                        const hsCnt = (Array.isArray(topic.hsSlideKeys) && topic.hsSlideKeys.length) ? topic.hsSlideKeys.length : Number(topic.hsCount || 0);
+                        return `
+                        ${obsCnt > 0 ? `<button type="button" onclick="window._openMinMapAction('${topic.id}', 'obs')" class="px-4 py-2.5 rounded-xl font-black text-white bg-gradient-to-r from-sky-500 to-blue-600 hover:from-sky-600 hover:to-blue-700 shadow-sm text-[15px] uppercase transition-transform active:scale-95" title="Xuất phôi câu hỏi OBS 1920×1080 nền đen #000">🎬 Xuất OBS (${obsCnt})</button>` : ''}
+                        ${hsCnt > 0 ? `<button type="button" onclick="window._openMinMapAction('${topic.id}', 'hs')" class="px-4 py-2.5 rounded-xl font-black text-white bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-600 hover:to-teal-700 shadow-sm text-[15px] uppercase transition-transform active:scale-95" title="Tải Phiếu học tập HS khổ A4 tiết kiệm giấy (.pdf)">📄 Phiếu học tập (${hsCnt})</button>` : ''}`;
+                    })() + `
                         ${publishBtnHtml}
                         <button type="button" onclick="openMoveTopic('${topic.id}')" class="px-3.5 py-2.5 rounded-xl font-black text-purple-700 bg-purple-50 hover:bg-purple-100 border border-purple-300 text-[15px] transition-transform active:scale-95">📁 Chuyển</button>
                         <button type="button" onclick="LTDVideoLecture.openTeacherModal('${topic.id}')" class="px-3.5 py-2.5 rounded-xl font-black text-pink-700 bg-pink-50 hover:bg-pink-100 border border-pink-300 text-[15px] transition-transform active:scale-95">🎥 Bài giảng${(topic.videoLectures && topic.videoLectures.length) ? ` (${topic.videoLectures.length})` : ''}</button>
@@ -13406,8 +13460,11 @@ const COLS = 24;
                         <button type="button" onclick="deleteTopic('${topic.id}')" class="px-3.5 py-2.5 rounded-xl font-extrabold text-red-600 bg-red-50 hover:bg-red-100 border border-red-200 text-[15px]">Xóa</button>
                     `
                     : isMinMapHs
-                    ? `
-                        ${Array.isArray(topic.hsSlideKeys) && topic.hsSlideKeys.length ? `<button type="button" onclick="window.LTDMinMapObsStore && window.LTDMinMapObsStore.exportTopicHsPdf('${topic.id}')" class="px-4 py-2.5 rounded-xl font-black text-white bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-600 hover:to-teal-700 shadow-sm text-[15px] uppercase transition-transform active:scale-95" title="Tải Phiếu học tập HS khổ A4 tiết kiệm giấy (.pdf)">📄 Phiếu học tập (${topic.hsSlideKeys.length})</button>` : ''}
+                    ? (() => {
+                        const hsCnt = (Array.isArray(topic.hsSlideKeys) && topic.hsSlideKeys.length) ? topic.hsSlideKeys.length : Number(topic.hsCount || 0);
+                        return `
+                        ${hsCnt > 0 ? `<button type="button" onclick="window._openMinMapAction('${topic.id}', 'hs')" class="px-4 py-2.5 rounded-xl font-black text-white bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-600 hover:to-teal-700 shadow-sm text-[15px] uppercase transition-transform active:scale-95" title="Tải Phiếu học tập HS khổ A4 tiết kiệm giấy (.pdf)">📄 Phiếu học tập (${hsCnt})</button>` : ''}`;
+                    })() + `
                         ${publishBtnHtml}
                         <button type="button" onclick="openMoveTopic('${topic.id}')" class="px-3.5 py-2.5 rounded-xl font-black text-purple-700 bg-purple-50 hover:bg-purple-100 border border-purple-300 text-[15px] transition-transform active:scale-95">
                             📁 Chuyển
