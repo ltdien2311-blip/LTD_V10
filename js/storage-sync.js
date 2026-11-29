@@ -4515,30 +4515,32 @@
             }
             var idxData = res.data;
             var remoteFolders = Array.isArray(idxData.folders) ? idxData.folders.slice() : [];
+            var remoteDeleted = Array.isArray(idxData.deletedTopicIds) ? idxData.deletedTopicIds.slice() : [];
             var remoteList = Array.isArray(idxData.topics) ? idxData.topics : [];
 
-            var curFolders = getGlobalVarSafe('libraryFolders', []);
-            var folderMap = {};
-            var mergedFolders = [];
-            (Array.isArray(curFolders) ? curFolders : []).forEach(function (f) {
-                if (f && f.id) { folderMap[String(f.id)] = f; mergedFolders.push(f); }
-            });
-            remoteFolders.forEach(function (rf) {
-                if (rf && rf.id && !folderMap[String(rf.id)]) {
-                    folderMap[String(rf.id)] = rf;
-                    mergedFolders.push(rf);
-                }
-            });
-            if (Array.isArray(curFolders)) {
-                curFolders.length = 0;
-                mergedFolders.forEach(function (f) { curFolders.push(f); });
+            // [MT-54B-Fix4] Làm sạch có chọn lọc cây thư mục: thay thế 1-1 bằng bản chuẩn Drive khi Drive có thư mục
+            if (remoteFolders.length > 0) {
+                clearDeletedFoldersSafe(remoteFolders);
+                setGlobalVarSafe('libraryFolders', remoteFolders);
+                try { if (typeof localStorage !== 'undefined') localStorage.setItem('matrix_library_folders_v1', JSON.stringify(remoteFolders)); } catch (e) {}
+                try { if (typeof window !== 'undefined' && typeof window.saveFolders === 'function') window.saveFolders(); } catch (e) {}
             }
-            clearDeletedFoldersSafe(remoteFolders);
-            setGlobalVarSafe('libraryFolders', mergedFolders);
-            try { if (typeof localStorage !== 'undefined') localStorage.setItem('matrix_library_folders_v1', JSON.stringify(mergedFolders)); } catch (e) {}
-            try { if (typeof window !== 'undefined' && typeof window.saveFolders === 'function') window.saveFolders(); } catch (e) {}
 
+            // Lọc bỏ các đề đã nằm trong deletedTopicIds trên Drive (giữ nguyên câu hỏi của đề hợp lệ)
+            var delMap = {};
+            remoteDeleted.forEach(function (did) { if (did) delMap[String(did)] = true; });
             var curTopics = getGlobalVarSafe('savedTopics', []);
+            if (Array.isArray(curTopics) && Object.keys(delMap).length > 0) {
+                var filtered = curTopics.filter(function (lt) { return lt && lt.id && !delMap[String(lt.id)]; });
+                if (filtered.length !== curTopics.length) {
+                    setGlobalVarSafe('savedTopics', filtered);
+                    curTopics = getGlobalVarSafe('savedTopics', []);
+                }
+                var curDelT = getGlobalVarSafe('deletedTopicIds', []);
+                if (Array.isArray(curDelT)) {
+                    remoteDeleted.forEach(function (did) { if (did && curDelT.indexOf(did) < 0) curDelT.push(did); });
+                }
+            }
             var topicMap = {};
             (Array.isArray(curTopics) ? curTopics : []).forEach(function (lt) {
                 if (lt && lt.id) topicMap[String(lt.id)] = lt;

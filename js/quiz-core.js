@@ -12522,7 +12522,10 @@ const COLS = 24;
                         if (t && t.folderId && idMap[t.folderId]) t.folderId = idMap[t.folderId];
                     });
                 }
-                libraryFolders = libraryFolders.filter(f => f && !idMap[f.id]);
+                for (let k = libraryFolders.length - 1; k >= 0; k--) {
+                    const fk = libraryFolders[k];
+                    if (!fk || idMap[fk.id]) libraryFolders.splice(k, 1);
+                }
                 libraryFolders.forEach(f => {
                     if (f && f.parentId && idMap[f.parentId]) f.parentId = idMap[f.parentId];
                 });
