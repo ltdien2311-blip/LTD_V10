@@ -15044,15 +15044,19 @@ const COLS = 24;
         } catch (e) {}
         window.LTDLibBridge = {
             setVar: (name, val) => {
+                // [MT-54B-Fix5] Luôn sao chép val.slice() trước khi .length = 0 để tránh tự xóa rỗng khi val === biến gốc
                 if (name === 'libraryFolders' && Array.isArray(val)) {
+                    const copy = val.slice();
                     libraryFolders.length = 0;
-                    val.forEach(x => libraryFolders.push(x));
+                    copy.forEach(x => libraryFolders.push(x));
                 } else if (name === 'savedTopics' && Array.isArray(val)) {
+                    const copy = val.slice();
                     savedTopics.length = 0;
-                    val.forEach(x => savedTopics.push(x));
+                    copy.forEach(x => savedTopics.push(x));
                 } else if (name === 'deletedTopicIds' && Array.isArray(val)) {
+                    const copy = val.slice();
                     deletedTopicIds.length = 0;
-                    val.forEach(x => deletedTopicIds.push(x));
+                    copy.forEach(x => deletedTopicIds.push(x));
                 }
             },
             getVar: (name) => {

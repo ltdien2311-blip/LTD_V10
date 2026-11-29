@@ -4005,11 +4005,12 @@
 
     function setGlobalVarSafe(name, val) {
         try {
+            var safeVal = Array.isArray(val) ? val.slice() : val;
             if (typeof window !== 'undefined' && window.LTDLibBridge && typeof window.LTDLibBridge.setVar === 'function') {
-                window.LTDLibBridge.setVar(name, val);
+                window.LTDLibBridge.setVar(name, safeVal);
                 return;
             }
-            if (typeof window !== 'undefined') window[name] = val;
+            if (typeof window !== 'undefined') window[name] = safeVal;
         } catch (e) { }
     }
 
@@ -4286,13 +4287,13 @@
             var rFolders = (idxRes && idxRes.ok && idxRes.data && Array.isArray(idxRes.data.folders)) ? idxRes.data.folders : [];
             if (rFolders.length) {
                 var curFolders = getGlobalVarSafe('libraryFolders', []);
-                if (!Array.isArray(curFolders)) curFolders = [];
+                var mergedFolders = Array.isArray(curFolders) ? curFolders.slice() : [];
                 var fMap = {};
-                curFolders.forEach(function (f) { if (f && f.id) fMap[String(f.id)] = true; });
-                rFolders.forEach(function (rf) { if (rf && rf.id && !fMap[String(rf.id)]) curFolders.push(rf); });
-                setGlobalVarSafe('libraryFolders', curFolders);
+                mergedFolders.forEach(function (f) { if (f && f.id) fMap[String(f.id)] = true; });
+                rFolders.forEach(function (rf) { if (rf && rf.id && !fMap[String(rf.id)]) { fMap[String(rf.id)] = true; mergedFolders.push(rf); } });
                 clearDeletedFoldersSafe(rFolders);
-                try { if (typeof localStorage !== 'undefined') localStorage.setItem('matrix_library_folders_v1', JSON.stringify(curFolders)); } catch (e) { }
+                setGlobalVarSafe('libraryFolders', mergedFolders);
+                try { if (typeof localStorage !== 'undefined') localStorage.setItem('matrix_library_folders_v1', JSON.stringify(mergedFolders)); } catch (e) { }
                 try { if (typeof window !== 'undefined' && typeof window.saveFolders === 'function') window.saveFolders(); } catch (e) { }
             }
 
