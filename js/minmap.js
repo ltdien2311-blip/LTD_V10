@@ -3177,24 +3177,131 @@
             var folders = (global.LTDLibBridge && typeof global.LTDLibBridge.getFolders === 'function')
                 ? (global.LTDLibBridge.getFolders() || [])
                 : [];
-            var folderOpts = '<option value="">-- Gốc môn Hóa học --</option>' + folders.map(function (f) {
-                if (!f || !f.id || f.parentId === '__subj_meta__') return '';
-                return '<option value="' + escapeHtml(f.id) + '" data-subj="' + escapeHtml(f.subject || 'hoa') + '">' + escapeHtml(f.name || 'Thư mục') + '</option>';
-            }).join('');
             var defTitle = ((deck && deck.name) ? deck.name : 'Bài giảng MinMap') + ' - Đúng/Sai';
+            var normDefTitle = String(defTitle || '').normalize('NFC').toLowerCase().replace(/\s+/g, ' ').trim();
+            var existingTopicsList = (global.LTDLibBridge && typeof global.LTDLibBridge.getTopics === 'function')
+                ? (global.LTDLibBridge.getTopics() || [])
+                : (Array.isArray(global.savedTopics) ? global.savedTopics : []);
+            var prevTfTopic = existingTopicsList.find(function (t) {
+                if (!t || !t.id || String(t.id).indexOf('mm_tf_') !== 0) return false;
+                var tn = String(t.subtitle || t.title || '').normalize('NFC').toLowerCase().replace(/\s+/g, ' ').trim();
+                return tn === normDefTitle;
+            });
+            var initFolderId = (prevTfTopic && prevTfTopic.folderId) ? String(prevTfTopic.folderId) : '';
+            var initGrade = (prevTfTopic && prevTfTopic.grade && /^(Lớp 10|Lớp 11|Lớp 12)$/.test(prevTfTopic.grade))
+                ? prevTfTopic.grade
+                : ((deck && deck.grade && /^(Lớp 10|Lớp 11|Lớp 12)$/.test(deck.grade)) ? deck.grade : 'ALL');
+
             var dlg = document.createElement('div');
             dlg.id = 'mm-tf-extract-modal';
             dlg.style.cssText = 'position:fixed;inset:0;z-index:10055;background:rgba(2,6,23,.72);display:flex;align-items:center;justify-content:center;padding:16px;';
-            dlg.innerHTML = '<div style="width:min(460px,95vw);background:#0f172a;border:1px solid #334155;border-radius:14px;padding:16px;color:#f8fafc;display:flex;flex-direction:column;gap:10px;box-shadow:0 24px 60px rgba(0,0,0,.6);">' +
-                '<div style="display:flex;align-items:center;justify-content:space-between;"><strong style="font-size:15px;color:#f472b6;">🎮 Tách câu Đúng/Sai chơi trực tiếp</strong><button type="button" id="mm-tf-close-x" class="vp-btn-sm">✕</button></div>' +
+            dlg.innerHTML = '<div class="mm-push-dialog" style="width:min(520px,96vw);position:static;transform:none;display:flex;flex-direction:column;gap:10px;">' +
+                '<div class="mm-push-header"><strong class="mm-push-title" style="color:#f472b6;">🎮 Tách câu Đúng/Sai chơi trực tiếp</strong><button type="button" id="mm-tf-close-x" class="vp-btn-sm">✕</button></div>' +
                 '<div style="font-size:12.5px;color:#cbd5e1;">Đã trích xuất được <b style="color:#fde047;">' + qs.length + ' câu Đúng/Sai</b> (đã tự động lọc trùng bản Đề/Đáp án).</div>' +
                 '<div class="mm-deck-field"><span>Tên đề:</span><input type="text" id="mm-tf-title" class="mm-deck-sel" value="' + escapeHtml(defTitle) + '"></div>' +
-                '<div class="mm-deck-field"><span>Lưu vào:</span><select id="mm-tf-folder" class="mm-deck-sel">' + folderOpts + '</select></div>' +
-                '<div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px;">' +
+                '<div class="mm-deck-field"><span>Khối lớp:</span><select id="mm-tf-grade" class="mm-deck-sel"><option value="ALL">🎓 Tất cả khối</option><option value="Lớp 12">Lớp 12</option><option value="Lớp 11">Lớp 11</option><option value="Lớp 10">Lớp 10</option></select></div>' +
+                '<div class="mm-deck-field"><span>Tìm thư mục:</span><input type="text" id="mm-tf-folder-q" class="mm-deck-sel" placeholder="🔍 Gõ tên thư mục (VD: Chương 3, Liên kết ion)..."></div>' +
+                '<div class="mm-folder-chips-wrap"><div id="mm-tf-folder-meta" class="mm-folder-chips-meta"></div><div id="mm-tf-folder-chips" class="mm-folder-chips-list"></div></div>' +
+                '<input type="hidden" id="mm-tf-folder" value="' + escapeHtml(initFolderId) + '">' +
+                '<div class="mm-push-actions">' +
                 '<button type="button" id="mm-tf-cancel" class="vp-btn-sm">Hủy</button>' +
-                '<button type="button" id="mm-tf-confirm" class="vp-btn-sm accent" style="background:#db2777;border-color:#f472b6;">🎮 Lưu &amp; Chơi trực tiếp ngay</button>' +
+                '<button type="button" id="mm-tf-confirm" class="vp-btn-png compact" style="background:#db2777;border-color:#f472b6;">🎮 Lưu &amp; Chơi trực tiếp ngay</button>' +
                 '</div></div>';
             modalEl.appendChild(dlg);
+
+            var tfGradeSel = dlg.querySelector('#mm-tf-grade');
+            var tfQInp = dlg.querySelector('#mm-tf-folder-q');
+            var tfHidden = dlg.querySelector('#mm-tf-folder');
+            var tfMetaEl = dlg.querySelector('#mm-tf-folder-meta');
+            var tfChipsEl = dlg.querySelector('#mm-tf-folder-chips');
+            if (tfGradeSel) tfGradeSel.value = initGrade;
+
+            var byIdTf = {};
+            folders.forEach(function (x) { if (x && x.id) byIdTf[String(x.id)] = x; });
+            var tfPathOf = function (f) {
+                var parts = [];
+                var cur = f;
+                var g = 0;
+                while (cur && g < 10) {
+                    g++;
+                    parts.unshift(cur.name || 'Thư mục');
+                    cur = cur.parentId ? byIdTf[String(cur.parentId)] : null;
+                }
+                return parts.join(' › ');
+            };
+            var tfNoAcc = function (s) {
+                try { return String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd').replace(/Đ/g, 'D').toLowerCase(); } catch (e) { return String(s || '').toLowerCase(); }
+            };
+            var tfIsChem = function (sj) {
+                var s = tfNoAcc(sj).trim();
+                return !s || s === 'hoa' || s === 'hoa hoc';
+            };
+            var tfDetectGrade = function (f, fullP) {
+                var cur = f;
+                var g = 0;
+                var chain = [];
+                while (cur && g < 10) {
+                    g++;
+                    chain.unshift(cur);
+                    cur = cur.parentId ? byIdTf[String(cur.parentId)] : null;
+                }
+                for (var i = 0; i < chain.length; i++) {
+                    var nm = String(chain[i].name || '');
+                    var isRoot = !chain[i].parentId;
+                    if (/kh[oố]i\s*10|l[oớ]p\s*10|h[oó]a\s*h[oọ]c\s*10/i.test(nm) || (isRoot && /\b10\b/.test(nm))) return 'Lớp 10';
+                    if (/kh[oố]i\s*11|l[oớ]p\s*11|h[oó]a\s*h[oọ]c\s*11/i.test(nm) || (isRoot && /\b11\b/.test(nm))) return 'Lớp 11';
+                    if (/kh[oố]i\s*12|l[oớ]p\s*12|h[oó]a\s*h[oọ]c\s*12/i.test(nm) || (isRoot && /\b12\b/.test(nm))) return 'Lớp 12';
+                }
+                var m = String(fullP || '').match(/(?:kh[oố]i|l[oớ]p|h[oó]a\s*h[oọ]c)\s*(10|11|12)/i);
+                return m ? ('Lớp ' + m[1]) : '';
+            };
+
+            function renderTfFolderChips() {
+                var selGrade = tfGradeSel ? tfGradeSel.value : 'ALL';
+                var qNorm = tfNoAcc(tfQInp ? tfQInp.value : '').replace(/\s+/g, ' ').trim();
+                var prevVal = tfHidden ? tfHidden.value : '';
+                var matched = folders.filter(function (f) {
+                    if (!f || !f.id) return false;
+                    var pid = String(f.parentId || '').toLowerCase();
+                    if (pid === '__subjmeta' || pid === '__subj_meta__') return false;
+                    if (f.subject && !tfIsChem(f.subject)) return false;
+                    var fullP = tfPathOf(f);
+                    if (selGrade !== 'ALL') {
+                        var fg = tfDetectGrade(f, fullP);
+                        if (!fg || fg !== selGrade) return false;
+                    }
+                    if (qNorm && tfNoAcc(fullP).replace(/\s+/g, ' ').indexOf(qNorm) === -1) return false;
+                    return true;
+                });
+                var stillValid = matched.some(function (f) { return String(f.id) === String(prevVal); });
+                var curVal = stillValid ? prevVal : ((qNorm && matched.length) ? String(matched[0].id) : '');
+                if (tfHidden) tfHidden.value = curVal;
+                if (tfMetaEl) {
+                    tfMetaEl.textContent = 'Tìm thấy ' + matched.length + ' thư mục (' + (selGrade === 'ALL' ? 'Tất cả khối' : selGrade) + ') — bấm 1 chạm để chọn:';
+                }
+                if (tfChipsEl) {
+                    var chipRows = '<button type="button" class="mm-folder-chip' + (curVal === '' ? ' active' : '') + '" data-fid=""><span>📂 (Ngoài thư mục — Gốc Hóa học)</span><span>' + (curVal === '' ? '✓' : '') + '</span></button>';
+                    matched.forEach(function (f) {
+                        var fullP = tfPathOf(f);
+                        var isAct = (String(curVal) === String(f.id));
+                        chipRows += '<button type="button" class="mm-folder-chip' + (isAct ? ' active' : '') + '" data-fid="' + escapeHtml(f.id) + '"><span>📁 ' + escapeHtml(fullP) + '</span><span>' + (isAct ? '✓' : '') + '</span></button>';
+                    });
+                    tfChipsEl.innerHTML = chipRows;
+                }
+            }
+
+            if (tfGradeSel) tfGradeSel.addEventListener('change', renderTfFolderChips);
+            if (tfQInp) tfQInp.addEventListener('input', renderTfFolderChips);
+            if (tfChipsEl) {
+                tfChipsEl.addEventListener('click', function (ev) {
+                    var btn = ev.target && ev.target.closest ? ev.target.closest('.mm-folder-chip') : null;
+                    if (!btn) return;
+                    if (tfHidden) tfHidden.value = btn.getAttribute('data-fid') || '';
+                    renderTfFolderChips();
+                });
+            }
+            renderTfFolderChips();
+
             function closeTfDlg() { if (dlg && dlg.parentNode) dlg.parentNode.removeChild(dlg); }
             dlg.querySelector('#mm-tf-close-x').addEventListener('click', closeTfDlg);
             dlg.querySelector('#mm-tf-cancel').addEventListener('click', closeTfDlg);
@@ -3208,19 +3315,68 @@
                     var mf = folders.find(function (x) { return x && x.id === fId; });
                     if (mf && mf.subject) subj = mf.subject;
                 }
-                var now = Date.now();
-                var newTopic = {
-                    id: 'mm_tf_' + now,
-                    title: tName,
-                    subtitle: tName,
-                    subject: subj,
-                    folderId: fId || null,
-                    grade: 'ALL',
-                    isPublished: false,
-                    questions: qs,
-                    createdAt: now,
-                    updatedAt: now
+                // [MT-54B-Fix7] Tự nhận diện Khối lớp theo cây thư mục đã chọn + tái sử dụng ID cũ chống đẻ trùng mm_tf_*
+                var inferGradeFromTree = function (folderId, deckObj) {
+                    var curId = folderId;
+                    var guard = 0;
+                    var byId = {};
+                    folders.forEach(function (x) { if (x && x.id) byId[String(x.id)] = x; });
+                    var chain = [];
+                    while (curId && guard < 12) {
+                        guard++;
+                        var fNode = byId[String(curId)];
+                        if (!fNode) break;
+                        chain.unshift(fNode);
+                        curId = fNode.parentId || '';
+                    }
+                    for (var ci = 0; ci < chain.length; ci++) {
+                        var nm = String(chain[ci].name || '');
+                        var isRoot = !chain[ci].parentId;
+                        if (/kh[oố]i\s*10|l[oớ]p\s*10|h[oó]a\s*h[oọ]c\s*10/i.test(nm) || (isRoot && /\b10\b/.test(nm))) return 'Lớp 10';
+                        if (/kh[oố]i\s*11|l[oớ]p\s*11|h[oó]a\s*h[oọ]c\s*11/i.test(nm) || (isRoot && /\b11\b/.test(nm))) return 'Lớp 11';
+                        if (/kh[oố]i\s*12|l[oớ]p\s*12|h[oó]a\s*h[oọ]c\s*12/i.test(nm) || (isRoot && /\b12\b/.test(nm))) return 'Lớp 12';
+                    }
+                    if (deckObj && deckObj.grade && /^(Lớp\s*)?(10|11|12)$/i.test(String(deckObj.grade).trim())) {
+                        var mG = String(deckObj.grade).match(/(10|11|12)/);
+                        if (mG) return 'Lớp ' + mG[1];
+                    }
+                    return 'ALL';
                 };
+                var resolvedGrade = inferGradeFromTree(fId, deck);
+                var normTitle = String(tName || '').normalize('NFC').toLowerCase().replace(/\s+/g, ' ').trim();
+                var existingList = (global.LTDLibBridge && typeof global.LTDLibBridge.getTopics === 'function')
+                    ? (global.LTDLibBridge.getTopics() || [])
+                    : (Array.isArray(global.savedTopics) ? global.savedTopics : []);
+                var existingMatch = existingList.find(function (t) {
+                    if (!t || !t.id) return false;
+                    var isTfId = String(t.id).indexOf('mm_tf_') === 0;
+                    if (!isTfId) return false;
+                    var tNorm = String(t.subtitle || t.title || '').normalize('NFC').toLowerCase().replace(/\s+/g, ' ').trim();
+                    return tNorm === normTitle && (!fId || !t.folderId || String(t.folderId) === String(fId));
+                });
+                var now = Date.now();
+                var newTopic = existingMatch
+                    ? Object.assign({}, existingMatch, {
+                        title: tName,
+                        subtitle: tName,
+                        subject: subj,
+                        folderId: fId || existingMatch.folderId || null,
+                        grade: resolvedGrade !== 'ALL' ? resolvedGrade : (existingMatch.grade || 'ALL'),
+                        questions: qs,
+                        updatedAt: now
+                    })
+                    : {
+                        id: 'mm_tf_' + now,
+                        title: tName,
+                        subtitle: tName,
+                        subject: subj,
+                        folderId: fId || null,
+                        grade: resolvedGrade,
+                        isPublished: false,
+                        questions: qs,
+                        createdAt: now,
+                        updatedAt: now
+                    };
                 if (global.LTDLibBridge && typeof global.LTDLibBridge.upsertTopic === 'function') {
                     global.LTDLibBridge.upsertTopic(newTopic);
                 } else if (Array.isArray(global.savedTopics)) {

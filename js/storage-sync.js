@@ -1,7 +1,7 @@
 // === [anon_16] ===
 /* [CODE37] CHƠI TRỰC TIẾP: kết nối giáo viên - học sinh qua PeerJS (WebRTC), không cần tài khoản cho học sinh */
 (function () {
-    const VER = 'b54';
+    const VER = 'b56';
     const $ = id => document.getElementById(id);
     const E = s => _escHtml(String(s == null ? '' : s));
     const F = t => formatMathAndChemHTML(t || '');
@@ -10,10 +10,80 @@
     /* [CODE170] KÊNH FIREBASE cho CHƠI TRỰC TIẾP: đi qua HTTPS tới máy chủ Firebase của giáo viên (đã ĐỒNG BỘ) thay cho WebRTC/PeerJS
        -> vào được cả mạng 4G / mạng trường / mạng chặn WebRTC. API giống PeerJS (on open/connection/data/close/error, send, destroy). */
     function Em() { const h = {}; this.on = (e, f) => { (h[e] = h[e] || []).push(f); return this; }; this.emit = (e, ...a) => { (h[e] || []).slice().forEach(f => { try { f(...a); } catch (x) { console.warn(x); } }); }; }
-    const fbReq = (m, url, body, keep) => fetch(url, { method: m, cache: 'no-store', keepalive: !!keep, headers: body !== undefined ? { 'Content-Type': 'application/json' } : undefined, body: body !== undefined ? JSON.stringify(body) : undefined }).then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.status === 204 ? null : r.json(); });
-    const fbRetry = async (fn, n) => { for (let i = 0; ; i++) { try { return await fn(); } catch (e) { if (i >= (n == null ? 4 : n)) throw e; await new Promise(r => setTimeout(r, 400 * (i + 1) * (i + 1))); } } };
-    const fbSender = url => { let q = Promise.resolve(); return m => { const body = { d: JSON.stringify(m), ts: Date.now() }; q = q.then(() => fbRetry(() => fbReq('POST', url, body))).catch(() => { }); return q; }; };
-    const fbSse = (url, cb) => { let es; try { es = new EventSource(url); } catch (e) { return { close() { } }; } const h = ev => { try { const j = JSON.parse(ev.data); if (j) cb(j.path || '/', j.data); } catch (e) { } }; es.addEventListener('put', h); es.addEventListener('patch', h); return es; };
+    // [MT-55] Tối ưu fbReq (timeout 4.5s), fbRetry (backoff nhanh 150/350/700ms), fbSender không nghẽn hàng đợi & fbSse tự phục hồi
+    const fbReq = (m, url, body, keep) => {
+        const ctrl = (!keep && typeof AbortController !== 'undefined') ? new AbortController() : null;
+        const tm = ctrl ? setTimeout(() => { try { ctrl.abort(); } catch (e) {} }, 4500) : null;
+        const opts = {
+            method: m,
+            cache: 'no-store',
+            keepalive: !!keep,
+            headers: body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
+            body: body !== undefined ? JSON.stringify(body) : undefined
+        };
+        if (ctrl) opts.signal = ctrl.signal;
+        return fetch(url, opts).then(r => {
+            if (tm) clearTimeout(tm);
+            if (!r.ok) throw new Error('HTTP ' + r.status);
+            return r.status === 204 ? null : r.json();
+        }, err => {
+            if (tm) clearTimeout(tm);
+            throw err;
+        });
+    };
+    const fbRetry = async (fn, n) => {
+        const waits = [150, 350, 700];
+        const maxRetry = (n == null ? 3 : n);
+        for (let i = 0; ; i++) {
+            try { return await fn(); }
+            catch (e) {
+                if (i >= maxRetry) throw e;
+                const d = waits[Math.min(i, waits.length - 1)];
+                await new Promise(r => setTimeout(r, d));
+            }
+        }
+    };
+    const fbSender = url => {
+        let q = Promise.resolve();
+        return m => {
+            const body = { d: JSON.stringify(m), ts: Date.now() };
+            const sendOne = () => fbRetry(() => fbReq('POST', url, body), 2).catch(() => { });
+            const p = q.then(sendOne, sendOne);
+            q = p.catch(() => { });
+            return p;
+        };
+    };
+    const fbSse = (url, cb) => {
+        let es = null, closed = false, reconTm = null;
+        const h = ev => { try { const j = JSON.parse(ev.data); if (j) cb(j.path || '/', j.data); } catch (e) { } };
+        const openEs = () => {
+            if (closed) return;
+            try { if (es) es.close(); } catch (e) {}
+            try { es = new EventSource(url); } catch (e) { es = null; return; }
+            es.addEventListener('put', h);
+            es.addEventListener('patch', h);
+            es.onerror = () => {
+                if (closed) return;
+                if (es && es.readyState === 2) {
+                    clearTimeout(reconTm);
+                    reconTm = setTimeout(openEs, 280);
+                }
+            };
+        };
+        openEs();
+        return {
+            close() { closed = true; clearTimeout(reconTm); try { es && es.close(); } catch (e) {} },
+            wake() {
+                if (closed) return;
+                if (!es || es.readyState === 2) openEs();
+                else {
+                    // Làm mới kênh SSE nếu tab vừa quay lại từ nền điện thoại
+                    clearTimeout(reconTm);
+                    openEs();
+                }
+            }
+        };
+    };
     const fbEach = (path, data, fn) => { if (data == null) return; const sg = String(path).split('/').filter(Boolean); if (sg.length === 0) { for (const a in data) { const o = data[a]; if (o && typeof o === 'object') for (const k in o) fn(a, k, o[k]); } } else if (sg.length === 1) { for (const k in data) fn(sg[0], k, data[k]); } else fn(sg[0], sg[1], data); };
     const fbSort = a => a.sort((x, y) => x[0] < y[0] ? -1 : x[0] > y[0] ? 1 : 0);
     function FbConn(peer, cid) { Em.call(this); this.peer = cid; this.open = true; this.reliable = true; this._s = fbSender(peer._B + '/down/' + cid + '.json'); }
@@ -21,10 +91,26 @@
     FbConn.prototype.close = function () { this.open = false; };
     function FbPeer(id, cfg) {   /* phía giáo viên (chủ phòng) */
         Em.call(this); const me = this; me.id = id; me.destroyed = false; me.conns = {}; me._B = cfg.u + '/s/' + cfg.p + '/live/' + id; const seen = new Set();
+        me._bcast = fbSender(me._B + '/bcast.json');
         setTimeout(() => {
             fbRetry(() => fbReq('PUT', me._B + '/host.json', { t: Date.now() }), 1).then(() => {
                 if (me.destroyed) return;
                 me.emit('open', id);
+                // [MT-56] Dọn ngầm tối đa 5 phòng cũ > 24h trên /live/ để tránh phình dung lượng Firebase
+                setTimeout(() => {
+                    if (me.destroyed) return;
+                    const baseLive = cfg.u + '/s/' + cfg.p + '/live';
+                    fbReq('GET', baseLive + '.json?shallow=true').then(rooms => {
+                        if (!rooms || typeof rooms !== 'object' || me.destroyed) return;
+                        Object.keys(rooms).filter(rk => rk && rk !== id).slice(0, 5).forEach(rk => {
+                            fbReq('GET', baseLive + '/' + rk + '/host.json').then(h => {
+                                if (!h || !h.t || (Date.now() - Number(h.t) > 86400000)) {
+                                    fbReq('DELETE', baseLive + '/' + rk + '.json').catch(() => {});
+                                }
+                            }).catch(() => {});
+                        });
+                    }).catch(() => {});
+                }, 400);
                 me._es = fbSse(me._B + '/up.json', (path, data) => {
                     const items = [];
                     fbEach(path, data, (cid, key, it) => { const k = cid + '/' + key; if (it && typeof it.d === 'string' && !seen.has(k)) { seen.add(k); items.push([key, cid, it]); } });
@@ -40,6 +126,7 @@
         }, 0);
     }
     FbPeer.prototype = Object.create(Em.prototype);
+    FbPeer.prototype.bcast = function (m) { if (!this.destroyed && this._bcast) this._bcast(m); };
     FbPeer.prototype.reconnect = function () { };
     FbPeer.prototype.destroy = function () { this.destroyed = true; try { this._es && this._es.close(); } catch (e) { } try { fbReq('DELETE', this._B + '.json', undefined, true).catch(() => { }); } catch (e) { } };
     function FbStudent(cfg) {   /* phía học sinh */
@@ -48,19 +135,39 @@
     FbStudent.prototype = Object.create(Em.prototype);
     FbStudent.prototype.connect = function (hostId) {
         const me = this, c = new Em(), cid = me.id, B = me.cfg.u + '/s/' + me.cfg.p + '/live/' + hostId, seen = new Set(), snd = fbSender(B + '/up/' + cid + '.json');
-        c.open = false; c.peer = hostId; c.send = m => { if (c.open) snd(m); }; c.close = () => { c.open = false; try { c._es && c._es.close(); } catch (e) { } };
+        const deliver = (path, data) => {
+            const items = [], sg = String(path).split('/').filter(Boolean);
+            if (data == null) return;
+            if (sg.length === 0) { for (const k in data) items.push([k, data[k]]); } else items.push([sg[0], data]);
+            fbSort(items.filter(([k, it]) => it && typeof it.d === 'string' && !seen.has(k) && seen.add(k))).forEach(([k, it]) => { try { c.emit('data', JSON.parse(it.d)); } catch (e) { } });
+        };
+        const seenBcast = new Set();
+        const deliverBcast = (path, data) => {
+            const items = [], sg = String(path).split('/').filter(Boolean);
+            if (data == null) return;
+            if (sg.length === 0) { for (const k in data) items.push([k, data[k]]); } else items.push([sg[0], data]);
+            fbSort(items.filter(([k, it]) => it && typeof it.d === 'string' && !seenBcast.has(k) && seenBcast.add(k))).forEach(([k, it]) => {
+                try { c.emit('data', JSON.parse(it.d)); } catch (e) { }
+            });
+        };
+        c.open = false; c.peer = hostId;
+        c.send = m => { if (c.open) snd(m); };
+        c.close = () => { c.open = false; try { c._es && c._es.close(); } catch (e) { } try { c._esBcast && c._esBcast.close(); } catch (e) { } };
+        c.wake = () => {
+            if (me.destroyed || !c.open) return;
+            try { c._es && c._es.wake && c._es.wake(); } catch (e) { }
+            try { c._esBcast && c._esBcast.wake && c._esBcast.wake(); } catch (e) { }
+            fbReq('GET', B + '/down/' + cid + '.json').then(data => { if (!me.destroyed && data) deliver('/', data); }).catch(() => { });
+            fbReq('GET', B + '/bcast.json').then(data => { if (!me.destroyed && data) deliverBcast('/', data); }).catch(() => { });
+        };
         fbRetry(() => fbReq('GET', B + '/host.json'), 2).then(h => {
             if (me.destroyed) return;
             if (!h) { me.emit('error', { type: 'peer-unavailable' }); return; }
-            c._es = fbSse(B + '/down/' + cid + '.json', (path, data) => {
-                const items = [], sg = String(path).split('/').filter(Boolean);
-                if (data == null) return;
-                if (sg.length === 0) { for (const k in data) items.push([k, data[k]]); } else items.push([sg[0], data]);
-                fbSort(items.filter(([k, it]) => it && typeof it.d === 'string' && !seen.has(k) && seen.add(k))).forEach(([k, it]) => { try { c.emit('data', JSON.parse(it.d)); } catch (e) { } });
-            });
+            c._es = fbSse(B + '/down/' + cid + '.json', deliver);
+            c._esBcast = fbSse(B + '/bcast.json', deliverBcast);
             c.open = true; c.emit('open');
         }).catch(() => me.emit('error', { type: 'network' }));
-        window.addEventListener('pagehide', () => { try { fbReq('POST', B + '/up/' + cid + '.json', { d: JSON.stringify({ __bye: 1 }), ts: Date.now() }, true).catch(() => { }); } catch (e) { } });
+        // [MT-55] CẤM gửi __bye khi pagehide để học sinh chuyển tab/ứng dụng không bị xóa kết nối
         me._c = c; return c;
     };
     FbStudent.prototype.destroy = function () { this.destroyed = true; try { this._c && this._c.close(); } catch (e) { } };
@@ -524,7 +631,7 @@
     const rankOf = s => 1 + all().filter(x => better(x, s)).length;
     LV.upTc = function (s) { const q = LV.qs[LV.qi]; (s.okq = s.okq || {})[q.id] = grade(q, s.answers[q.id]).ok; s.tc = LV.qs.reduce((a, x) => a + (s.okq[x.id] ? ((s.qrt || {})[x.id] || 0) : 0), 0); };
     const send = (s, m) => { try { if (s.conn && s.conn.open) s.conn.send(m); } catch (e) { } };
-    const bcast = m => all().forEach(s => send(s, m));
+    const bcast = m => { if (LV.peer && typeof LV.peer.bcast === 'function') { LV.peer.bcast(m); return; } all().forEach(s => send(s, m)); };
 
     LV.open = function (tid) {
         const topic = savedTopics.find(t => t.id === tid); if (!topic) return;
@@ -652,13 +759,22 @@
     LV.msg = function (c, m) {
         if (!m) return;
         if (m.t === 'join') {
-            let s = LV.st[m.cid];
+            const normLvName = v => String(v || '').normalize('NFC').toLowerCase().replace(/\s+/g, ' ').trim();
             const tv = LV.team && Number.isInteger(m.team) && m.team >= 0 && m.team < LV.teams.length ? m.team : -1;
+            let s = LV.st[m.cid];
+            if (!s && m.name) {
+                const targetN = normLvName(m.name);
+                if (targetN) {
+                    s = Object.values(LV.st).find(x => x && normLvName(x.name) === targetN && (!LV.team || tv < 0 || x.team === tv));
+                }
+            }
             if (!s) {
                 if (LV.phase !== 'lobby') { try { c.send({ t: 'late' }); } catch (e) { } return; }
                 if (LV.team && tv < 0) { try { c.send({ t: 'pick', teams: LV.teams.map(t => t.name), title: LV.topic.subtitle }); } catch (e) { } return; }
                 s = LV.st[m.cid] = { cid: m.cid, name: String(m.name || 'Học sinh').slice(0, 40), team: tv, answers: {}, done: false, sc: 0, ok: 0, wr: 0, bl: LV.qs.length, qrt: {}, okq: {}, tc: 0 }; LV.bell(s.name + (LV.team ? ' (' + LV.teams[tv].name + ')' : ''));
-            } else if (LV.team && tv >= 0 && LV.phase === 'lobby') s.team = tv;
+            } else {
+                if (LV.team && tv >= 0 && LV.phase === 'lobby') s.team = tv;
+            }
             s.conn = c; s.on = true; send(s, { t: 'hi', mode: LV.mode, title: LV.topic.subtitle, guard: LV.guard, ver: VER, team: LV.team ? s.team : undefined, tname: LV.team ? LV.teams[s.team].name : '' });
             if (LV.phase === 'run') LV.resend(s); else if (LV.phase === 'done') LV.sendRes(s, true);
             LV.upd(); return;
@@ -896,8 +1012,31 @@
         const v = all().filter(s => s.vio).sort((a, b) => b.vio - a.vio);
         return `<div class="lv-c"><b style="color:#b45309">🛡 Giám sát màn hình: ${v.length} học sinh vi phạm</b>${v.map(s => `<div style="display:flex;justify-content:space-between;gap:8px;padding:5px 10px;margin:4px 0;border-radius:10px;background:#fef3c7;font-weight:700"><span>${E(s.name)}</span><span>⚠ ${s.vio} lần — ${E((s.vlog.slice(-1)[0] || {}).k || '')}</span></div>`).join('') || '<div style="color:#64748b;margin-top:4px">Chưa phát hiện vi phạm.</div>'}</div>`;
     };
-    LV.upd = function () {
+    LV._updTm = 0;
+    LV._updAt = 0;
+    LV.upd = function (force) {
+        if (!force) {
+            const now = Date.now(), gap = now - (LV._updAt || 0);
+            if (gap < 200) {
+                if (!LV._updTm) LV._updTm = setTimeout(() => { LV._updTm = 0; LV._updAt = Date.now(); LV._updRun(); }, 200 - gap);
+                return;
+            }
+        }
+        if (LV._updTm) { clearTimeout(LV._updTm); LV._updTm = 0; }
+        LV._updAt = Date.now();
+        return LV._updRun();
+    };
+    LV._updRun = function () {
         const n = all().length;
+        if (LV.fb && n >= 85 && typeof document !== 'undefined') {
+            let w = $('lv-fb-warn');
+            if (!w && $('lv-run')) {
+                w = document.createElement('div'); w.id = 'lv-fb-warn';
+                w.style.cssText = 'background:#fef3c7;color:#92400e;border:1px solid #f59e0b;padding:8px 12px;border-radius:10px;font-weight:700;margin-bottom:8px;font-size:.9rem';
+                $('lv-run').prepend ? $('lv-run').prepend(w) : $('lv-run').appendChild(w);
+            }
+            if (w) w.textContent = '⚠️ Phòng đang có ' + n + '/100 kết nối Firebase (gần ngưỡng miễn phí).';
+        }
         if (LV.phase === 'lobby') {
             if ($('lv-n')) $('lv-n').textContent = n;
             if (LV.team) LV.teams.forEach((t, i) => {
@@ -1018,7 +1157,17 @@
             else if (LS.trGas && window.GasBridge) LS.gasCfg = GasBridge.getConfig();
             else LS.gasCfg = null;
         } catch (e) { LS.gasCfg = (window.GasBridge ? GasBridge.getConfig() : null); }
-    } { const tp = new URLSearchParams(location.search).get('team'); LS.team = tp !== null && /^\d{1,2}$/.test(tp) ? parseInt(tp, 10) : null; LS.tname = LS.team !== null ? String(new URLSearchParams(location.search).get('tn') || '').slice(0, 30) : ''; LS.tidx = LS.team || 0; } LS.cid = sessionStorage.lscid || (sessionStorage.lscid = rid(10)); LS.joinUI(sessionStorage.lsname || ''); return true;
+    } { const tp = new URLSearchParams(location.search).get('team'); LS.team = tp !== null && /^\d{1,2}$/.test(tp) ? parseInt(tp, 10) : null; LS.tname = LS.team !== null ? String(new URLSearchParams(location.search).get('tn') || '').slice(0, 30) : ''; LS.tidx = LS.team || 0; }
+    const _cidKey = 'lv_cid_' + p, _nmKey = 'lv_name_' + p;
+    let _svCid = '';
+    try { _svCid = localStorage.getItem(_cidKey) || ''; } catch (e) {}
+    if (!_svCid) _svCid = sessionStorage.lscid || rid(10);
+    try { localStorage.setItem(_cidKey, _svCid); } catch (e) {}
+    try { sessionStorage.lscid = _svCid; } catch (e) {}
+    let _svName = '';
+    try { _svName = localStorage.getItem(_nmKey) || ''; } catch (e) {}
+    if (!_svName) _svName = sessionStorage.lsname || '';
+    LS.cid = _svCid; LS.joinUI(_svName); return true;
     };
     const hdrF = () => '<div class="lv-sh"><div class="lv-sh-in"><div class="lv-sh-t">🎮 ' + E(LS.title || 'CHƠI TRỰC TIẾP') + (LS.tname ? ' <span class="lv-tag" style="background:' + TC[(LS.tidx || 0) % TC.length] + '">👥 ' + E(LS.tname) + '</span>' : '') + '</div><div id="ls-tm"></div></div></div>';
     const msg = (t, sub) => layer('lv-s', hdrF() + `<div class="lv-w" style="text-align:center;padding-top:60px"><div style="font-size:26px;font-weight:900">${t}</div><div style="margin-top:8px;font-weight:600;color:#475569">${sub || ''}</div></div>`);
@@ -1027,7 +1176,10 @@
     };
     LS.join = function () {
         const n = ($('ls-name').value || '').trim(); if (!n) { $('ls-name').focus(); return; }
-        LS.name = n; sessionStorage.lsname = n; LS.connect();
+        LS.name = n;
+        try { sessionStorage.lsname = n; } catch (e) {}
+        try { if (LS.host) localStorage.setItem('lv_name_' + LS.host, n); } catch (e) {}
+        LS.connect();
     };
     LS.connect = function () {
         msg('Đang kết nối...', 'Vui lòng đợi trong giây lát');
@@ -1096,7 +1248,16 @@
         return `<div style="padding:8px 14px;border-radius:12px;background:#fee2e2;color:#991b1b;font-weight:800;margin-bottom:8px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;justify-content:space-between"><span style="flex:1;min-width:200px;text-align:justify;text-justify:inter-word">🛡 Bài thi đang được giám sát: rời khỏi màn hình sẽ bị ghi nhận và báo giáo viên${g.max && LS.mode === 'pace' ? ` (tự nộp bài sau ${g.max} lần)` : ''}. Đã vi phạm: <span id="ls-vio">${LS.vio}</span></span>${document.documentElement.requestFullscreen && !document.fullscreenElement ? '<button class="lv-b s" style="padding:4px 10px" onclick="LS.fs()">⛶ Toàn màn hình</button>' : ''}</div>`;
     };
     const away = () => { if (LS.act()) LS.away = LS.away || Date.now(); LS.viol('Rời khỏi màn hình bài thi'); };
-    document.addEventListener('visibilitychange', () => { if (document.hidden) away(); else LS.back(); });
+    const wakeLiveOnReturn = () => {
+        if (!LS.host || !LS.name || LS.fin) return;
+        if (LS.conn && typeof LS.conn.wake === 'function') LS.conn.wake();
+        if (!LS.ok || (LS.conn && LS.conn.open === false)) LS.connect();
+    };
+    document.addEventListener('visibilitychange', () => {
+        if (document.hidden) away();
+        else { LS.back(); wakeLiveOnReturn(); }
+    });
+    window.addEventListener('online', wakeLiveOnReturn);
     window.addEventListener('blur', () => {   /* [CODE77] điện thoại: blur do bàn phím -> bỏ qua, đã có visibilitychange */
         if (LS.mute) return;
         let touch = false; try { touch = navigator.maxTouchPoints > 0 || /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || ''); } catch (x) { }
