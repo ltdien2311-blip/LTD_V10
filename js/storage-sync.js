@@ -2923,13 +2923,27 @@
             return window.GasBridge.pingAll(saved.config.urls, saved.config.key).then(function (report) {
                 var out = '';
                 report.results.forEach(function (r, idx) {
+                    var roleTag = idx === 0 ? 'Chính — Drive &amp; Sheets' : 'Trạm phụ — Nộp bài Sheets';
                     if (r.ok) {
+                        var verLabel = r.gasVersion ? ('Phiên bản ' + esc(r.gasVersion)) : 'Bản cũ';
+                        var isOldPrimary = (idx === 0 && r.oldGasVersion);
+                        var bg = isOldPrimary ? '#fef2f2;border:1px solid #fca5a5;color:#b91c1c' : '#ecfdf5;border:1px solid #86efac;color:#047857';
+                        var icon = isOldPrimary ? '⚠️' : '✅';
                         var sheetNote = r.missingSheets && r.missingSheets.length
-                            ? '⚠️ Thiếu trang tính: ' + r.missingSheets.join(', ')
-                            : 'Đủ 4 trang tính (' + (r.sheets || []).join(', ') + ')';
-                        out += '<div style="margin-top:6px;padding:10px 12px;border-radius:10px;background:#ecfdf5;border:1px solid #86efac;color:#047857;font-weight:800;font-size:13px">✅ Link #' + (idx + 1) + ': Kết nối thành công (' + r.latencyMs + ' ms) • ' + esc(sheetNote) + '</div>';
+                            ? 'Thiếu trang tính: ' + r.missingSheets.join(', ')
+                            : 'Đủ 4 trang tính';
+                        out += '<div style="margin-top:6px;padding:10px 12px;border-radius:10px;background:' + bg + ';font-weight:800;font-size:13px">' + icon + ' Link #' + (idx + 1) + ' (' + roleTag + '): ' + verLabel + ' (' + r.latencyMs + ' ms) • ' + esc(sheetNote) + (isOldPrimary ? ' — <b>Cần cập nhật bản v20.3 mới được ghi Drive!</b>' : '') + '</div>';
+                        if (idx === 0 && r.driveHealth) {
+                            var dh = r.driveHealth;
+                            var dhClean = !!dh.clean3Zones;
+                            var dhBg = dhClean ? '#eff6ff;border:1px solid #93c5fd;color:#1d4ed8' : '#fffbeb;border:1px solid #fcd34d;color:#b45309';
+                            var dhText = dhClean
+                                ? ('🟢 Sức khỏe Drive 3 vùng: Sạch chuẩn 3 vùng • Mục lục đang có ' + Number(dh.indexFolderCount || 0) + ' thư mục &amp; ' + Number(dh.indexTopicCount || 0) + ' đề thi.')
+                                : ('🟠 Sức khỏe Drive 3 vùng: Phát hiện ' + Number(dh.legacyFolderCount || 0) + ' thư mục rác cũ ở gốc (' + esc((dh.legacyFolders || []).slice(0, 6).join(', ')) + '). Hãy bấm nút <b>Quy hoạch Drive 3 vùng</b> để dọn sạch 1 chạm!');
+                            out += '<div style="margin-top:6px;padding:10px 12px;border-radius:10px;background:' + dhBg + ';font-weight:800;font-size:13px">' + dhText + '</div>';
+                        }
                     } else {
-                        out += '<div style="margin-top:6px;padding:10px 12px;border-radius:10px;background:#fef2f2;border:1px solid #fca5a5;color:#b91c1c;font-weight:800;font-size:13px">❌ Link #' + (idx + 1) + ': ' + esc(r.error || 'Lỗi không xác định') + '</div>';
+                        out += '<div style="margin-top:6px;padding:10px 12px;border-radius:10px;background:#fef2f2;border:1px solid #fca5a5;color:#b91c1c;font-weight:800;font-size:13px">❌ Link #' + (idx + 1) + ' (' + roleTag + '): ' + esc(r.error || 'Lỗi không xác định') + '</div>';
                     }
                 });
                 if (box) box.innerHTML = out;
@@ -3303,7 +3317,8 @@
                     app: data.app || '',
                     version: data.version || '',
                     gasVersion: data.gasVersion || data.version || '',
-                    oldGasVersion: data.gasVersion !== 'v20.2',
+                    oldGasVersion: data.gasVersion !== 'v20.3',
+                    driveHealth: data.driveHealth || null,
                     sheets: sheets,
                     missingSheets: missing
                 };
@@ -3756,13 +3771,82 @@
         return (cfg.urls && cfg.urls.length) ? cfg.urls[0] : '';
     }
 
+    var REQUIRED_PRIMARY_GAS_VERSION = 'v20.3';
+    var DRIVE_WRITE_ACTIONS = {
+        saveLibIndex: true,
+        savePubIndex: true,
+        saveTopicToDrive: true,
+        saveImageToDrive: true,
+        saveFileToDrive: true,
+        deleteFileFromDrive: true,
+        pruneDriveTopics: true,
+        saveMinMapDeckToDrive: true,
+        deleteMinMapDeckFromDrive: true,
+        saveMinMapImageToDrive: true,
+        migrateDriveTo3Zones: true
+    };
+    var _primaryVerCache = { url: '', checkedAt: 0, ok: false, gasVersion: '', driveHealth: null };
+    var _primaryVerInflight = null;
+    var _verWarnShownAt = 0;
+
+    function resetPrimaryVersionGate() {
+        _primaryVerCache = { url: '', checkedAt: 0, ok: false, gasVersion: '', driveHealth: null };
+        _primaryVerInflight = null;
+    }
+
+    function ensurePrimaryGasVersion(url, key) {
+        var now = Date.now();
+        if (_primaryVerCache.url === url && _primaryVerCache.ok && (now - _primaryVerCache.checkedAt) < 300000) {
+            return Promise.resolve({ ok: true, gasVersion: _primaryVerCache.gasVersion, driveHealth: _primaryVerCache.driveHealth });
+        }
+        if (_primaryVerInflight && _primaryVerInflight.url === url) {
+            return _primaryVerInflight.promise;
+        }
+        var p = pingUrl(url, key).then(function (r) {
+            _primaryVerInflight = null;
+            if (!r || !r.ok) {
+                return { ok: false, error: (r && r.error) || 'Không kết nối được Link GAS #1.' };
+            }
+            var verOk = (r.gasVersion === REQUIRED_PRIMARY_GAS_VERSION);
+            _primaryVerCache = {
+                url: url,
+                checkedAt: Date.now(),
+                ok: verOk,
+                gasVersion: r.gasVersion || '',
+                driveHealth: r.driveHealth || null
+            };
+            if (!verOk) {
+                var warnMsg = 'Link GAS #1 đang chạy bản cũ (' + (r.gasVersion || 'không rõ') + '). Đã tạm khóa ghi Drive để bảo vệ cấu trúc 3 vùng — hãy cập nhật lên v20.3!';
+                if (typeof toast === 'function' && (Date.now() - _verWarnShownAt) > 12000) {
+                    _verWarnShownAt = Date.now();
+                    try { toast('⛔ ' + warnMsg); } catch (eT) {}
+                }
+                return { ok: false, blockedByVersionGate: true, gasVersion: r.gasVersion || '', error: warnMsg };
+            }
+            return { ok: true, gasVersion: r.gasVersion, driveHealth: r.driveHealth || null };
+        });
+        _primaryVerInflight = { url: url, promise: p };
+        return p;
+    }
+
     function postToPrimaryGas(payload, retryLeft) {
         var cfg = getConfig();
         if (cfg.mode === 'firebase' || !cfg.urls.length) {
             return Promise.resolve({ ok: false, skipped: true, error: 'Chưa gắn link Apps Script.' });
         }
         var url = pickPrimaryUrl();
-        var bodyObj = Object.assign({}, payload, cfg.key ? { key: cfg.key } : {});
+        var actionName = payload && payload.action ? String(payload.action) : '';
+        if (DRIVE_WRITE_ACTIONS[actionName] && !(payload && payload._bypassVersionGate)) {
+            return ensurePrimaryGasVersion(url, cfg.key).then(function (gate) {
+                if (!gate || !gate.ok) {
+                    return { ok: false, blockedByVersionGate: !!(gate && gate.blockedByVersionGate), error: (gate && gate.error) || 'Chặn ghi Drive do Link GAS #1 chưa đạt v20.3.' };
+                }
+                return postToPrimaryGas(Object.assign({}, payload, { _bypassVersionGate: true }), retryLeft);
+            });
+        }
+        var cleanPayload = Object.assign({}, payload);
+        delete cleanPayload._bypassVersionGate;
+        var bodyObj = Object.assign({}, cleanPayload, cfg.key ? { key: cfg.key } : {});
         return fetch(url, {
             method: 'POST',
             headers: { 'Content-Type': 'text/plain;charset=utf-8' },
@@ -3832,13 +3916,21 @@
         return postToPrimaryGas({
             action: 'saveTopicToDrive',
             topicId: String(topicObj.id),
+            driveFolderId: String(topicObj.driveFolderId || ''),
             topic: topicObj
-        }, 1);
+        }, 1).then(function (res) {
+            if (res && res.ok && (res.driveFolderId || res.folderId)) {
+                topicObj.driveFolderId = String(res.driveFolderId || res.folderId);
+            }
+            return res;
+        });
     }
 
-    function loadTopicFromDrive(topicId) {
+    function loadTopicFromDrive(topicId, driveFolderId) {
         if (!topicId) return Promise.resolve({ ok: false, error: 'Thiếu topicId.' });
-        return getFromPrimaryGas('getTopicFromDrive', { topicId: String(topicId) });
+        var params = { topicId: String(topicId) };
+        if (driveFolderId) params.driveFolderId = String(driveFolderId);
+        return getFromPrimaryGas('getTopicFromDrive', params);
     }
 
     function saveImageToDrive(imageId, dataUrl, meta) {
@@ -3960,6 +4052,7 @@
                 subject: String(t.subject || ''),
                 grade: String(t.grade || ''),
                 folderId: t.folderId || null,
+                driveFolderId: String(t.driveFolderId || ''),
                 isMinMapDeck: !!t.isMinMapDeck,
                 minMapRole: t.minMapRole || '',
                 updatedAt: Number(t.updatedAt || 0),
@@ -4426,6 +4519,7 @@
                     existing._remoteUpdatedAt = remTs;
                     if (remTs >= locTs) {
                         if (rt.folderId !== undefined) existing.folderId = rt.folderId;
+                        if (rt.driveFolderId) existing.driveFolderId = rt.driveFolderId;
                         if (rt.title) existing.title = rt.title;
                         if (rt.subtitle !== undefined) existing.subtitle = rt.subtitle;
                         if (rt.subject) existing.subject = rt.subject;
@@ -4505,14 +4599,14 @@
                 try { onProgress({ phase: 'topics', done: done, total: total, reused: reusedCount }); } catch (e) { }
             }
 
-            var SAFE_BATCH = 6;
+            var SAFE_BATCH = 5;
             var chain = Promise.resolve();
 
             for (var start = 0; start < needFetch.length; start += SAFE_BATCH) {
                 (function (slice, isFirst) {
                     chain = chain.then(function () {
                         return (isFirst ? Promise.resolve() : sleepMs(150)).then(function () {
-                            return Promise.all(slice.map(function (rt) { return loadTopicFromDrive(rt.id); })).then(function (tResList) {
+                            return Promise.all(slice.map(function (rt) { return loadTopicFromDrive(rt.id, rt.driveFolderId || ''); })).then(function (tResList) {
                                 tResList.forEach(function (tr) {
                                     if (tr && tr.ok && tr.data && tr.data.id) {
                                         newTopics.push(tr.data);
@@ -5067,9 +5161,9 @@
             var folderRemap = {};
             var normF = function (s) { return String(s || '').normalize('NFC').toLowerCase().replace(/\s+/g, ' ').trim(); };
             if (Array.isArray(data.folders)) {
-                // Phía Học sinh: thay thế sạch thư mục theo PUB_INDEX.json để thư mục đã xóa bên GV biến mất luôn
+                // [MT-54B-Fix] Tách kho lưu trữ Học sinh sang khóa riêng để KHÔNG BAO GIỜ ghi đè cây thư mục Giáo viên
                 setGlobalVarSafe('libraryFolders', data.folders.slice());
-                try { if (typeof localStorage !== 'undefined') localStorage.setItem('matrix_library_folders_v1', JSON.stringify(data.folders)); } catch (e) {}
+                try { if (typeof localStorage !== 'undefined') localStorage.setItem('matrix_stu_library_folders_v1', JSON.stringify(data.folders)); } catch (e) {}
             }
             var remoteTopics = Array.isArray(data.topics) ? data.topics : [];
             var remoteIds = {};
@@ -5170,12 +5264,9 @@
                     pullPublishedForStudent();
                 } else if (isGasEnabled()) {
                     var bootFolders = getGlobalVarSafe('libraryFolders', []);
-                    var bootTopics = getGlobalVarSafe('savedTopics', []);
                     var hasLocalF = Array.isArray(bootFolders) && bootFolders.length > 0;
-                    var hasLocalT = Array.isArray(bootTopics) && bootTopics.length > 0;
-                    if (!hasLocalF && !hasLocalT) {
-                        pullLibraryIndexOnly({ silent: false });
-                    }
+                    // [MT-54B-Fix] Luôn tự động kéo nền LIB_INDEX_V2.json khi mở trang Giáo viên để khôi phục ngay cây thư mục nếu thiếu
+                    pullLibraryIndexOnly({ silent: hasLocalF });
                 }
             } catch (e) {}
         }, 450);
@@ -5191,6 +5282,8 @@
         pickPrimaryUrl: pickPrimaryUrl,
         pingUrl: pingUrl,
         pingAll: pingAll,
+        ensurePrimaryGasVersion: ensurePrimaryGasVersion,
+        resetPrimaryVersionGate: resetPrimaryVersionGate,
         submitResult: submitResult,
         flushQueue: flushQueue,
         getQueueCount: getQueueCount,
