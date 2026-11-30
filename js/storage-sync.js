@@ -1,7 +1,7 @@
 // === [anon_16] ===
 /* [CODE37] CHƠI TRỰC TIẾP: kết nối giáo viên - học sinh qua PeerJS (WebRTC), không cần tài khoản cho học sinh */
 (function () {
-    const VER = 'b59';
+    const VER = 'b60';
     const $ = id => document.getElementById(id);
     const E = s => _escHtml(String(s == null ? '' : s));
     const F = t => formatMathAndChemHTML(t || '');
@@ -4547,6 +4547,11 @@
 
         return loadLibIndexFromDrive().catch(function () { return null; }).then(function (idxRes) {
             var rFolders = (idxRes && idxRes.ok && idxRes.data && Array.isArray(idxRes.data.folders)) ? idxRes.data.folders : [];
+            var idxTopicFolderMap = {};
+            var rIndexTopics = (idxRes && idxRes.ok && idxRes.data && Array.isArray(idxRes.data.topics)) ? idxRes.data.topics : [];
+            rIndexTopics.forEach(function (rt) {
+                if (rt && rt.id && rt.folderId) idxTopicFolderMap[String(rt.id)] = String(rt.folderId);
+            });
             if (rFolders.length) {
                 var curFolders = getGlobalVarSafe('libraryFolders', []);
                 var mergedFolders = Array.isArray(curFolders) ? curFolders.slice() : [];
@@ -4592,6 +4597,9 @@
                 var list = Array.isArray(curTopics) ? curTopics.slice() : [];
                 pulledTopics.forEach(function (pt) {
                     var idx = list.findIndex(function (x) { return x && String(x.id) === String(pt.id); });
+                    var existing = idx >= 0 ? list[idx] : null;
+                    var resolvedFolderId = idxTopicFolderMap[String(pt.id)] || (existing && existing.folderId) || pt.folderId || '';
+                    if (resolvedFolderId) pt.folderId = resolvedFolderId;
                     if (idx >= 0) list[idx] = pt;
                     else list.push(pt);
                 });
