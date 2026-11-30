@@ -12803,6 +12803,12 @@ const COLS = 24;
                 const id = 'folder_' + now + '_' + Math.random().toString(36).substring(2, 7);
                 deletedFolderIds = deletedFolderIds.filter(x => x !== id);
                 libraryFolders.push({ id, name, subject, parentId, date: new Date().toLocaleDateString('vi-VN'), updatedAt: now });
+                if (/^b[àa]i\s+/i.test(name) && !/^b[àa]i\s+gi[ảa]ng$/i.test(name.trim())) {
+                    ['Bài Giảng', 'Đề AI', 'Đề 8+', 'Đề 9+'].forEach((subNm, subIdx) => {
+                        const subId = 'fld_' + now + '_' + (subIdx + 1) + '_' + Math.random().toString(36).slice(2, 5);
+                        libraryFolders.push({ id: subId, name: subNm, subject, parentId: id, order: subIdx + 1, createdAt: now, updatedAt: now });
+                    });
+                }
             } else {
                 const f = getFolderById(st.id);
                 f.name = name;
