@@ -6354,7 +6354,7 @@ const COLS = 24;
                 if (et) et.value = vt > 0 ? vt : '';
             });
             // [CODE115] đề mới (hoặc đề chưa từng cấu hình đảo) -> mặc định ĐẢO CÂU HỎI ở cả 3 phần
-            const sh = (topic && topic.shuffle) || { q: { mc: true, tf: true, sa: true }, o: {} };
+            const sh = (topic && topic.shuffle) || { q: { mc: true, tf: true, sa: true }, o: { mc: true, tf: true } };
             const set = (id, v) => { const el = document.getElementById(id); if (el) el.checked = Boolean(v); };
             set('edit-shq-mc', sh.q && sh.q.mc); set('edit-shq-tf', sh.q && sh.q.tf); set('edit-shq-sa', sh.q && sh.q.sa);
             set('edit-sho-mc', sh.o && sh.o.mc); set('edit-sho-tf', sh.o && sh.o.tf);
@@ -14054,7 +14054,14 @@ const COLS = 24;
             }
             document.getElementById('quiz-subtitle').textContent = topic.subtitle;
             currentScoring = topic.scoring || null;
-            currentShuffle = { q: Object.assign({}, topic.shuffle && topic.shuffle.q), o: Object.assign({}, topic.shuffle && topic.shuffle.o) };
+            const _rawSh = (topic && topic.shuffle) || { q: { mc: true, tf: true, sa: true }, o: { mc: true, tf: true } };
+            const _shQ = Object.assign({}, _rawSh.q);
+            const _shO = Object.assign({}, _rawSh.o);
+            if (!topic.shuffle || isStudentMode) {
+                if (_shO.mc !== false) _shO.mc = true;
+                if (_shO.tf !== false) _shO.tf = true;
+            }
+            currentShuffle = { q: _shQ, o: _shO };
             baseQuestionsData = normalizeQuestionLetters(JSON.parse(JSON.stringify(topic.questions)));
             questionsData = buildAttemptQuestions();
             resetAll();
