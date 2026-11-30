@@ -1,7 +1,7 @@
 // === [anon_16] ===
 /* [CODE37] CHƠI TRỰC TIẾP: kết nối giáo viên - học sinh qua PeerJS (WebRTC), không cần tài khoản cho học sinh */
 (function () {
-    const VER = 'b57';
+    const VER = 'b59';
     const $ = id => document.getElementById(id);
     const E = s => _escHtml(String(s == null ? '' : s));
     const F = t => formatMathAndChemHTML(t || '');
@@ -4056,12 +4056,18 @@
         if (_primaryVerInflight && _primaryVerInflight.url === url) {
             return _primaryVerInflight.promise;
         }
-        var p = pingUrl(url, key).then(function (r) {
+        var cfgAll = getConfig();
+        var url2 = (cfgAll.urls && cfgAll.urls.length > 1 && cfgAll.urls[1] !== url) ? cfgAll.urls[1] : '';
+        var p2 = url2 ? pingUrl(url2, key).catch(function () { return null; }) : Promise.resolve(null);
+        var p = Promise.all([pingUrl(url, key), p2]).then(function (pair) {
+            var r = pair[0], r2 = pair[1];
             _primaryVerInflight = null;
             if (!r || !r.ok) {
                 return { ok: false, error: (r && r.error) || 'Không kết nối được Link GAS #1.' };
             }
-            var verOk = (r.gasVersion === REQUIRED_PRIMARY_GAS_VERSION);
+            var ver1Ok = (r.gasVersion === REQUIRED_PRIMARY_GAS_VERSION);
+            var ver2Ok = (!url2 || !r2 || !r2.ok) ? true : (r2.gasVersion === REQUIRED_PRIMARY_GAS_VERSION);
+            var verOk = ver1Ok && ver2Ok;
             _primaryVerCache = {
                 url: url,
                 checkedAt: Date.now(),
@@ -4069,13 +4075,15 @@
                 gasVersion: r.gasVersion || '',
                 driveHealth: r.driveHealth || null
             };
-            if (!verOk) {
-                var warnMsg = 'Link GAS #1 đang chạy bản cũ (' + (r.gasVersion || 'không rõ') + '). Đã tạm khóa ghi Drive để bảo vệ cấu trúc 3 vùng — hãy cập nhật lên v20.3!';
+            if (!ver1Ok || !ver2Ok) {
+                var badIdx = !ver1Ok ? '#1' : '#2';
+                var badVer = !ver1Ok ? (r.gasVersion || 'không rõ') : (r2.gasVersion || 'không rõ');
+                var warnMsg = 'Link GAS ' + badIdx + ' đang chạy bản cũ (' + badVer + '). Đã tạm khóa ghi Drive để tránh đẻ thư mục cũ — thầy hãy triển khai lại Thi_Online_LTD_Cloud_v20.gs!';
                 if (typeof toast === 'function' && (Date.now() - _verWarnShownAt) > 12000) {
                     _verWarnShownAt = Date.now();
                     try { toast('⛔ ' + warnMsg); } catch (eT) {}
                 }
-                return { ok: false, blockedByVersionGate: true, gasVersion: r.gasVersion || '', error: warnMsg };
+                return { ok: false, blockedByVersionGate: true, gasVersion: badVer, badGasIndex: badIdx, error: warnMsg };
             }
             return { ok: true, gasVersion: r.gasVersion, driveHealth: r.driveHealth || null };
         });
@@ -4773,12 +4781,48 @@
             var remoteDeleted = Array.isArray(idxData.deletedTopicIds) ? idxData.deletedTopicIds.slice() : [];
             var remoteList = Array.isArray(idxData.topics) ? idxData.topics : [];
 
-            // [MT-54B-Fix4] Làm sạch có chọn lọc cây thư mục: thay thế 1-1 bằng bản chuẩn Drive khi Drive có thư mục
+            // [MT-59-Fix] Ánh xạ lại folderId của các đề trên máy sang ID mới tương ứng theo đường dẫn tên trước khi thay cây thư mục
             if (remoteFolders.length > 0) {
+                var prevFolders = getGlobalVarSafe('libraryFolders', []);
+                var normFNm = function (s) { return String(s || '').normalize('NFC').toLowerCase().replace(/\s+/g, ' ').trim(); };
+                var buildMap = function (arr) {
+                    var m = {};
+                    (Array.isArray(arr) ? arr : []).forEach(function (f) { if (f && f.id) m[String(f.id)] = f; });
+                    return m;
+                };
+                var pathKeyOf = function (fid, byId) {
+                    var f = byId[String(fid || '')];
+                    if (!f) return '';
+                    var p = f.parentId ? byId[String(f.parentId)] : null;
+                    return (p ? normFNm(p.name) + '>' : '') + normFNm(f.name);
+                };
+                var prevById = buildMap(prevFolders);
+                var remById = buildMap(remoteFolders);
+                var remPathToId = {};
+                remoteFolders.forEach(function (rf) {
+                    if (!rf || !rf.id) return;
+                    var pk = pathKeyOf(rf.id, remById);
+                    if (pk && !remPathToId[pk]) remPathToId[pk] = String(rf.id);
+                });
+                var locTopicsPre = getGlobalVarSafe('savedTopics', []);
+                var remappedAny = false;
+                if (Array.isArray(locTopicsPre) && locTopicsPre.length) {
+                    locTopicsPre.forEach(function (lt) {
+                        if (!lt || !lt.folderId) return;
+                        var pk = pathKeyOf(lt.folderId, prevById);
+                        if (pk && remPathToId[pk] && String(lt.folderId) !== remPathToId[pk]) {
+                            lt.folderId = remPathToId[pk];
+                            remappedAny = true;
+                        }
+                    });
+                }
                 clearDeletedFoldersSafe(remoteFolders);
                 setGlobalVarSafe('libraryFolders', remoteFolders);
                 try { if (typeof localStorage !== 'undefined') localStorage.setItem('matrix_library_folders_v1', JSON.stringify(remoteFolders)); } catch (e) {}
                 try { if (typeof window !== 'undefined' && typeof window.saveFolders === 'function') window.saveFolders(); } catch (e) {}
+                if (remappedAny) {
+                    try { if (typeof window !== 'undefined' && typeof window.saveToStorage === 'function') window.saveToStorage(); } catch (e) {}
+                }
             }
 
             // Lọc bỏ các đề đã nằm trong deletedTopicIds trên Drive (giữ nguyên câu hỏi của đề hợp lệ)
