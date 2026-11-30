@@ -13256,10 +13256,15 @@ const COLS = 24;
                     var localHash = (lt && typeof gb.computeTopicSyncHash === 'function') ? gb.computeTopicSyncHash(lt) : '';
                     var badgeHtml = '';
                     var autoChk = false;
+                    var localHasPayload = Boolean(lt && ((Array.isArray(lt.questions) && lt.questions.length > 0) || (Array.isArray(lt.hsSlideKeys) && lt.hsSlideKeys.length > 0)));
                     if (!lt) {
                         newCnt++;
                         autoChk = true;
                         badgeHtml = '<span style="background:#dcfce7;color:#166534;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:800;">Mới trên Drive</span>';
+                    } else if (!localHasPayload) {
+                        updCnt++;
+                        autoChk = true;
+                        badgeHtml = '<span style="background:#fef3c7;color:#92400e;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:800;">Chưa tải nội dung</span>';
                     } else if (!rt.syncHash || !localHash || rt.syncHash !== localHash) {
                         updCnt++;
                         autoChk = true;
