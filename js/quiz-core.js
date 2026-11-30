@@ -11942,7 +11942,7 @@ const COLS = 24;
                 title: questions.length + ' CÂU HỎI ÔN LUYỆN',
                 subtitle: ('ÔN LUYỆN: ' + String(ctx.title || '')).toUpperCase(),
                 subject: ctx.subject, grade: 'Lớp ' + ctx.grade, secretMessage: 'ÔN LUYỆN', timeLimit: minutes,
-                shuffle: { q: {}, o: { mc: true, tf: true } },
+                shuffle: { q: { mc: true, tf: true, sa: true }, o: { mc: true, tf: true } },
                 matrixConfig: { palette: JSON.parse(JSON.stringify(activePalette)), pattern: [...activeSlotPattern], gridChars: [...grid] },
                 questions: questions, isPublished: false, practice: true
             });
@@ -14054,14 +14054,12 @@ const COLS = 24;
             }
             document.getElementById('quiz-subtitle').textContent = topic.subtitle;
             currentScoring = topic.scoring || null;
-            const _rawSh = (topic && topic.shuffle) || { q: { mc: true, tf: true, sa: true }, o: { mc: true, tf: true } };
-            const _shQ = Object.assign({}, _rawSh.q);
-            const _shO = Object.assign({}, _rawSh.o);
-            if (!topic.shuffle || isStudentMode) {
-                if (_shO.mc !== false) _shO.mc = true;
-                if (_shO.tf !== false) _shO.tf = true;
+            if (isStudentMode) {
+                currentShuffle = { q: { mc: true, tf: true, sa: true }, o: { mc: true, tf: true } };
+            } else {
+                const _rawSh = (topic && topic.shuffle) || { q: { mc: true, tf: true, sa: true }, o: { mc: true, tf: true } };
+                currentShuffle = { q: Object.assign({}, _rawSh.q), o: Object.assign({}, _rawSh.o) };
             }
-            currentShuffle = { q: _shQ, o: _shO };
             baseQuestionsData = normalizeQuestionLetters(JSON.parse(JSON.stringify(topic.questions)));
             questionsData = buildAttemptQuestions();
             resetAll();
