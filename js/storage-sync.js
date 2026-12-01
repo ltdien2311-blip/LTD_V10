@@ -1,7 +1,7 @@
 // === [anon_16] ===
 /* [CODE37] CHƠI TRỰC TIẾP: kết nối giáo viên - học sinh qua PeerJS (WebRTC), không cần tài khoản cho học sinh */
 (function () {
-    const VER = 'b60';
+    const VER = 'b61';
     const $ = id => document.getElementById(id);
     const E = s => _escHtml(String(s == null ? '' : s));
     const F = t => formatMathAndChemHTML(t || '');
@@ -3648,12 +3648,20 @@
             return Promise.resolve({ ok: false, skipped: true });
         }
         var url = pickUrl(seed);
+        var primaryUrl = pickPrimaryUrl() || url;
         var bodyObj = Object.assign({}, payload, cfg.key ? { key: cfg.key } : {});
-        return fetch(url, {
-            method: 'POST',
-            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-            body: JSON.stringify(bodyObj),
-            redirect: 'follow'
+        return ensurePrimaryGasVersion(primaryUrl, cfg.key).catch(function () { return null; }).then(function (gate) {
+            if (gate && gate.blockedByVersionGate) {
+                var gErr = new Error(gate.error || 'Chặn gửi dữ liệu do Link GAS đang chạy bản cũ (< v20.3).');
+                gErr.blockedByVersionGate = true;
+                throw gErr;
+            }
+            return fetch(url, {
+                method: 'POST',
+                headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+                body: JSON.stringify(bodyObj),
+                redirect: 'follow'
+            });
         }).then(function (res) {
             return res.text().then(function (txt) {
                 var data = safeJsonParse(txt, null);
@@ -3663,6 +3671,7 @@
                 return data;
             });
         }).catch(function (err) {
+            if (err && err.blockedByVersionGate) throw err;
             if ((retryLeft || 0) > 0) {
                 var att = attemptIdx || 0;
                 var backoffMs = Math.min(12000, 800 * Math.pow(2, att)) + Math.floor(Math.random() * 500);
@@ -3842,6 +3851,7 @@
         var cfg = getConfig();
         if (!isGasEnabled()) return Promise.resolve({ ok: false, error: 'Chưa gắn link Apps Script.' });
         var url = pickUrl();
+        var primaryUrl = pickPrimaryUrl() || url;
         var sep = url.indexOf('?') >= 0 ? '&' : '?';
         var qs = 'action=' + encodeURIComponent(action) + (cfg.key ? '&key=' + encodeURIComponent(cfg.key) : '');
         if (extraParams) {
@@ -3851,7 +3861,11 @@
                 }
             });
         }
-        return fetch(url + sep + qs + '&_t=' + Date.now(), { method: 'GET', redirect: 'follow' }).then(function (res) {
+        return ensurePrimaryGasVersion(primaryUrl, cfg.key).catch(function () { return null; }).then(function (gate) {
+            if (gate && gate.blockedByVersionGate) {
+                return { ok: false, blockedByVersionGate: true, error: gate.error || 'Chặn đọc dữ liệu do Link GAS đang chạy bản cũ (< v20.3).' };
+            }
+            return fetch(url + sep + qs + '&_t=' + Date.now(), { method: 'GET', redirect: 'follow' }).then(function (res) {
             return res.text().then(function (txt) {
                 var data = safeJsonParse(txt, null);
                 if (!res.ok || !data || !data.ok) {
@@ -3859,8 +3873,9 @@
                 }
                 return data;
             });
-        }).catch(function (err) {
-            return { ok: false, error: (err && err.message) || 'Lỗi mạng' };
+            }).catch(function (err) {
+                return { ok: false, error: (err && err.message) || 'Lỗi mạng' };
+            });
         });
     }
 
