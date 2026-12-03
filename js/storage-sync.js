@@ -1,7 +1,7 @@
 // === [anon_16] ===
 /* [CODE37] CHƠI TRỰC TIẾP: kết nối giáo viên - học sinh qua PeerJS (WebRTC), không cần tài khoản cho học sinh */
 (function () {
-    const VER = 'b61';
+    const VER = 'b63';
     const $ = id => document.getElementById(id);
     const E = s => _escHtml(String(s == null ? '' : s));
     const F = t => formatMathAndChemHTML(t || '');
@@ -4049,6 +4049,7 @@
         saveFileToDrive: true,
         deleteFileFromDrive: true,
         pruneDriveTopics: true,
+        resolveMinMapDeckTarget: true,
         saveMinMapDeckToDrive: true,
         deleteMinMapDeckFromDrive: true,
         saveMinMapImageToDrive: true,
@@ -5082,7 +5083,16 @@
     function quickImgSig(url) {
         var s = String(url || '');
         if (!s) return '';
-        return s.length + ':' + s.slice(0, 48) + ':' + s.slice(-48);
+        var h1 = 2166136261 >>> 0;
+        var h2 = 33554467 >>> 0;
+        for (var i = 0; i < s.length; i++) {
+            var c = s.charCodeAt(i);
+            h1 ^= c;
+            h1 = Math.imul(h1, 16777619) >>> 0;
+            h2 ^= (c + (i & 255));
+            h2 = Math.imul(h2, 16777619) >>> 0;
+        }
+        return s.length + ':' + h1.toString(16) + '_' + h2.toString(16);
     }
     function readUploadedImgCache() {
         try {
@@ -5131,89 +5141,134 @@
         if (!isGasEnabled()) return Promise.resolve({ ok: false, error: 'Chưa gắn link Apps Script.' });
         var meta = Array.isArray(decksMeta) ? { activeId: (decksMeta[0] && decksMeta[0].id) || '', decks: decksMeta } : (decksMeta && typeof decksMeta === 'object' ? decksMeta : { activeId: '', decks: [] });
         var decks = Array.isArray(meta.decks) ? meta.decks : [];
-        var allSlides = [];
-        decks.forEach(function (dk) {
-            if (!dk || !dk.id) return;
-            var dId = String(dk.id);
-            var dName = String(dk.name || 'Bài giảng');
-            (Array.isArray(dk.slides) ? dk.slides : []).forEach(function (s) { if (s && s.id) allSlides.push({ id: s.id, deckId: dId, deckName: dName }); });
-            (Array.isArray(dk.hsSlides) ? dk.hsSlides : []).forEach(function (s) { if (s && s.id) allSlides.push({ id: s.id, deckId: dId, deckName: dName }); });
-        });
         var uploadedCache = readUploadedImgCache();
-        var totalImgs = allSlides.length;
-        var doneImgs = 0;
         var okImgs = 0;
         var skippedImgs = 0;
         var IMG_BATCH = 4;
 
+        // [MT-61] Khóa định danh thư mục (deckId + tên bài) trước khi đẩy ảnh để tránh trộn bài & chặn trùng thư mục
+        var resolvedIdMap = {};
+        var resolvedDecks = [];
+        var resolveChain = Promise.resolve();
+        decks.forEach(function (dk) {
+            if (!dk || !dk.id) return;
+            var hasSlides = Array.isArray(dk.slides) && dk.slides.length > 0;
+            var hasHsSlides = Array.isArray(dk.hsSlides) && dk.hsSlides.length > 0;
+            var hasMd = !!String(dk.minMapMarkdown || '').trim();
+            if (!hasSlides && !hasHsSlides && !hasMd) return;
+            var origId = String(dk.id);
+            var dName = String(dk.name || 'Bài giảng').trim() || 'Bài giảng';
+            var dGrade = String(dk.grade || '');
+            resolveChain = resolveChain.then(function () {
+                return postToPrimaryGas({
+                    action: 'resolveMinMapDeckTarget',
+                    deckId: origId,
+                    deckName: dName,
+                    grade: dGrade
+                }, 1).then(function (rRes) {
+                    var finalId = (rRes && rRes.ok && rRes.resolvedDeckId) ? String(rRes.resolvedDeckId) : origId;
+                    resolvedIdMap[origId] = finalId;
+                    if (finalId !== origId) {
+                        resolvedDecks.push({
+                            oldId: origId,
+                            newId: finalId,
+                            name: dName,
+                            grade: (rRes && rRes.grade) || dGrade,
+                            folderId: (rRes && rRes.folderId) || '',
+                            folderName: (rRes && rRes.folderName) || ''
+                        });
+                    }
+                }).catch(function () {
+                    resolvedIdMap[origId] = origId;
+                });
+            });
+        });
+
         // [MT-54B-Fix6] Đối chiếu trực tiếp danh sách ảnh thực tế trên Drive trước khi bỏ qua ảnh cũ
         var remoteDeckImgs = {};
-        var verifyChain = getFromPrimaryGas('listMinMapDecksFromDrive').then(function (lRes) {
-            if (lRes && lRes.ok && Array.isArray(lRes.decks)) {
-                lRes.decks.forEach(function (rd) {
-                    if (!rd || !rd.id) return;
-                    var map = {};
-                    if (Array.isArray(rd.imageIds)) {
-                        rd.imageIds.forEach(function (id) { if (id) map[String(id)] = true; });
-                    }
-                    remoteDeckImgs[String(rd.id)] = { exists: true, imgs: map, hasImgList: Array.isArray(rd.imageIds) };
-                });
-                // Xóa cache dấu vân tay cho các deck đã bị xóa khỏi Drive
-                decks.forEach(function (dk) {
-                    if (!dk || !dk.id) return;
-                    var dId = String(dk.id);
-                    if (!remoteDeckImgs[dId]) {
-                        Object.keys(uploadedCache).forEach(function (ck) {
-                            if (ck.indexOf(dId + ':') === 0) delete uploadedCache[ck];
-                        });
-                    }
-                });
-            }
-        }).catch(function () {});
-
-        var imgChain = verifyChain;
-        for (var i = 0; i < totalImgs; i += IMG_BATCH) {
-            (function (slice) {
-                imgChain = imgChain.then(function () {
-                    return Promise.all(slice.map(function (sl) {
-                        return Promise.resolve(typeof getSlideDataUrlFn === 'function' ? getSlideDataUrlFn(sl.id) : '').then(function (url) {
-                            if (!url || String(url).indexOf('data:image/') !== 0) return { ok: false };
-                            var cacheKey = sl.deckId + ':' + sl.id;
-                            var sig = quickImgSig(url);
-                            var rDeck = remoteDeckImgs[sl.deckId];
-                            var existsOnDrive = !!(rDeck && rDeck.exists && (!rDeck.hasImgList || rDeck.imgs[String(sl.id)]));
-                            if (sig && uploadedCache[cacheKey] === sig && existsOnDrive) {
-                                skippedImgs++;
-                                return { ok: true, skipped: true };
-                            }
-                            return postToPrimaryGas({
-                                action: 'saveMinMapImageToDrive',
-                                deckId: sl.deckId,
-                                deckName: sl.deckName,
-                                imageId: sl.id,
-                                dataUrl: url
-                            }, 1).then(function (r) {
-                                if (r && r.ok && (r.folderId || r.fileId)) return r;
-                                return saveImageToDrive(sl.id, url);
-                            }).then(function (r) {
-                                if (r && r.ok) {
-                                    okImgs++;
-                                    uploadedCache[cacheKey] = sig;
-                                }
-                                return r;
-                            }).catch(function () { return { ok: false }; });
-                        });
-                    })).then(function () {
-                        doneImgs += slice.length;
-                        if (typeof onProgress === 'function') {
-                            try { onProgress({ phase: 'images', done: doneImgs, total: totalImgs, skipped: skippedImgs }); } catch (e) {}
+        var allSlides = [];
+        var verifyChain = resolveChain.then(function () {
+            decks.forEach(function (dk) {
+                if (!dk || !dk.id) return;
+                var origId = String(dk.id);
+                var dId = resolvedIdMap[origId] || origId;
+                var dName = String(dk.name || 'Bài giảng').trim() || 'Bài giảng';
+                var dGrade = String(dk.grade || '');
+                (Array.isArray(dk.slides) ? dk.slides : []).forEach(function (s) { if (s && s.id) allSlides.push({ id: s.id, deckId: dId, deckName: dName, grade: dGrade }); });
+                (Array.isArray(dk.hsSlides) ? dk.hsSlides : []).forEach(function (s) { if (s && s.id) allSlides.push({ id: s.id, deckId: dId, deckName: dName, grade: dGrade }); });
+            });
+            return getFromPrimaryGas('listMinMapDecksFromDrive').then(function (lRes) {
+                if (lRes && lRes.ok && Array.isArray(lRes.decks)) {
+                    lRes.decks.forEach(function (rd) {
+                        if (!rd || !rd.id) return;
+                        var map = {};
+                        if (Array.isArray(rd.imageIds)) {
+                            rd.imageIds.forEach(function (id) { if (id) map[String(id)] = true; });
+                        }
+                        remoteDeckImgs[String(rd.id)] = { exists: true, imgs: map, hasImgList: Array.isArray(rd.imageIds) };
+                    });
+                    // Xóa cache dấu vân tay cho các deck đã bị xóa khỏi Drive
+                    decks.forEach(function (dk) {
+                        if (!dk || !dk.id) return;
+                        var dId = resolvedIdMap[String(dk.id)] || String(dk.id);
+                        if (!remoteDeckImgs[dId]) {
+                            Object.keys(uploadedCache).forEach(function (ck) {
+                                if (ck.indexOf(dId + ':') === 0) delete uploadedCache[ck];
+                            });
                         }
                     });
-                });
-            })(allSlides.slice(i, i + IMG_BATCH));
-        }
+                }
+            }).catch(function () {});
+        });
+
+        var doneImgs = 0;
+        var imgChain = verifyChain.then(function () {
+            var totalImgs = allSlides.length;
+            var batchChain = Promise.resolve();
+            for (var i = 0; i < totalImgs; i += IMG_BATCH) {
+                (function (slice) {
+                    batchChain = batchChain.then(function () {
+                        return Promise.all(slice.map(function (sl) {
+                            return Promise.resolve(typeof getSlideDataUrlFn === 'function' ? getSlideDataUrlFn(sl.id) : '').then(function (url) {
+                                if (!url || String(url).indexOf('data:image/') !== 0) return { ok: false };
+                                var cacheKey = sl.deckId + ':' + sl.id;
+                                var sig = quickImgSig(url);
+                                var rDeck = remoteDeckImgs[sl.deckId];
+                                var existsOnDrive = !!(rDeck && rDeck.exists && (!rDeck.hasImgList || rDeck.imgs[String(sl.id)]));
+                                if (sig && uploadedCache[cacheKey] === sig && existsOnDrive) {
+                                    skippedImgs++;
+                                    return { ok: true, skipped: true };
+                                }
+                                return postToPrimaryGas({
+                                    action: 'saveMinMapImageToDrive',
+                                    deckId: sl.deckId,
+                                    deckName: sl.deckName,
+                                    grade: sl.grade || '',
+                                    imageId: sl.id,
+                                    dataUrl: url
+                                }, 1).then(function (r) {
+                                    if (r && r.ok && (r.folderId || r.fileId)) {
+                                        okImgs++;
+                                        uploadedCache[cacheKey] = sig;
+                                        return r;
+                                    }
+                                    return { ok: false, error: (r && r.error) || 'Lỗi lưu ảnh MinMap lên Drive.' };
+                                }).catch(function () { return { ok: false }; });
+                            });
+                        })).then(function () {
+                            doneImgs += slice.length;
+                            if (typeof onProgress === 'function') {
+                                try { onProgress({ phase: 'images', done: doneImgs, total: totalImgs, skipped: skippedImgs }); } catch (e) {}
+                            }
+                        });
+                    });
+                })(allSlides.slice(i, i + IMG_BATCH));
+            }
+            return batchChain;
+        });
 
         return imgChain.then(function () {
+            var totalImgs = allSlides.length;
             writeUploadedImgCache(uploadedCache);
             var saveJobs = Promise.resolve();
             var pushedCount = 0;
@@ -5224,9 +5279,12 @@
                 var hasHsSlides = Array.isArray(dk.hsSlides) && dk.hsSlides.length > 0;
                 var hasMd = !!String(dk.minMapMarkdown || '').trim();
                 if (!hasSlides && !hasHsSlides && !hasMd) return; // [MT-54B-Fix3] Bỏ qua bộ MinMap rỗng
+                var origId = String(dk.id);
+                var targetId = resolvedIdMap[origId] || origId;
                 var deckPayload = {
-                    id: String(dk.id),
+                    id: targetId,
                     name: String(dk.name || 'Bài giảng').trim() || 'Bài giảng',
+                    grade: String(dk.grade || ''),
                     minMapMarkdown: String(dk.minMapMarkdown || ''),
                     slides: Array.isArray(dk.slides) ? dk.slides : [],
                     hsSlides: Array.isArray(dk.hsSlides) ? dk.hsSlides : [],
@@ -5236,6 +5294,9 @@
                     return postToPrimaryGas({ action: 'saveMinMapDeckToDrive', deck: deckPayload }, 1).then(function (res) {
                         if (res && res.ok && (res.folderId || res.fileId)) {
                             pushedCount++;
+                            if (res.resolvedDeckId && String(res.resolvedDeckId) !== origId && !resolvedDecks.some(function (x) { return x.oldId === origId; })) {
+                                resolvedDecks.push({ oldId: origId, newId: String(res.resolvedDeckId), name: deckPayload.name, grade: deckPayload.grade, folderId: res.folderId || '', folderName: res.folderName || '' });
+                            }
                         } else {
                             fallbackDecks.push(deckPayload);
                         }
@@ -5244,7 +5305,7 @@
             });
             return saveJobs.then(function () {
                 if (!fallbackDecks.length) {
-                    return { ok: true, deckCount: pushedCount, imageCount: okImgs, skippedImages: skippedImgs, totalSlides: totalImgs };
+                    return { ok: true, deckCount: pushedCount, imageCount: okImgs, skippedImages: skippedImgs, totalSlides: totalImgs, resolvedDecks: resolvedDecks };
                 }
                 // Compatibility fallback for GAS v18
                 return getFromPrimaryGas('getBankData', { keyName: 'MINMAP_DRAFTS_INDEX' }).catch(function () { return null; }).then(function (remoteRes) {
@@ -5287,9 +5348,14 @@
 
     function listMinMapDraftsFromDrive() {
         if (!isGasEnabled()) return Promise.resolve({ ok: false, error: 'Chưa gắn link Apps Script.' });
+        var sortByUpdatedDesc = function (arr) {
+            return (Array.isArray(arr) ? arr.slice() : []).sort(function (a, b) {
+                return Number((b && (b.updatedAt || b.createdAt)) || 0) - Number((a && (a.updatedAt || a.createdAt)) || 0);
+            });
+        };
         return getFromPrimaryGas('listMinMapDecksFromDrive').then(function (res) {
             if (res && res.ok && Array.isArray(res.decks)) {
-                return { ok: true, activeId: '', decks: res.decks, updatedAt: res.updatedAt || Date.now() };
+                return { ok: true, activeId: '', decks: sortByUpdatedDesc(res.decks), updatedAt: res.updatedAt || Date.now() };
             }
             return getFromPrimaryGas('getBankData', { keyName: 'MINMAP_DRAFTS_INDEX' }).then(function (idxRes) {
                 if (!idxRes || !idxRes.ok || !idxRes.data || !Array.isArray(idxRes.data.decks)) {
@@ -5298,7 +5364,7 @@
                 return {
                     ok: true,
                     activeId: String(idxRes.data.activeId || ''),
-                    decks: idxRes.data.decks.map(function (d) { return Object.assign({}, d, { source: 'legacy' }); }),
+                    decks: sortByUpdatedDesc(idxRes.data.decks.map(function (d) { return Object.assign({}, d, { source: 'legacy' }); })),
                     updatedAt: idxRes.data.updatedAt || 0
                 };
             });

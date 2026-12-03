@@ -2070,10 +2070,25 @@
                 hsBar.style.display = isHsTab ? 'flex' : 'none';
             }
 
+            function formatDeckDateShort(ts) {
+                var n = Number(ts || 0);
+                if (!n || isNaN(n)) return '';
+                var dt = new Date(n);
+                var dd = String(dt.getDate()).padStart(2, '0');
+                var mm = String(dt.getMonth() + 1).padStart(2, '0');
+                var hh = String(dt.getHours()).padStart(2, '0');
+                var mi = String(dt.getMinutes()).padStart(2, '0');
+                return dd + '/' + mm + ' ' + hh + ':' + mi;
+            }
             var sel = $('#mm-deck-select');
             if (sel) {
-                sel.innerHTML = _deckState.decks.map(function (dk) {
-                    return '<option value="' + escapeHtml(dk.id) + '"' + (dk.id === d.id ? ' selected' : '') + '>' + escapeHtml(dk.name) + ' (' + dk.slides.length + ' GV · ' + dk.hsSlides.length + ' HS)</option>';
+                var sortedDecks = (_deckState.decks || []).slice().sort(function (a, b) {
+                    return Number((b && (b.updatedAt || b.createdAt)) || 0) - Number((a && (a.updatedAt || a.createdAt)) || 0);
+                });
+                sel.innerHTML = sortedDecks.map(function (dk) {
+                    var dtLabel = formatDeckDateShort(dk.updatedAt || dk.createdAt);
+                    var dtSuffix = dtLabel ? (' · ' + dtLabel) : '';
+                    return '<option value="' + escapeHtml(dk.id) + '"' + (dk.id === d.id ? ' selected' : '') + '>' + escapeHtml(dk.name) + ' (' + dk.slides.length + ' GV · ' + dk.hsSlides.length + ' HS' + dtSuffix + ')</option>';
                 }).join('');
             }
             var arr = d ? (isHsTab ? d.hsSlides : d.slides) : [];
@@ -2761,6 +2776,26 @@
                     if (stEl && p) stEl.textContent = '⏳ Ảnh: ' + (p.done || 0) + '/' + (p.total || 0) + (p.skipped ? (' (bỏ qua ' + p.skipped + ' ảnh cũ)') : '') + '...';
                 }).then(function (r) {
                     if (r && r.ok) {
+                        if (Array.isArray(r.resolvedDecks) && r.resolvedDecks.length) {
+                            var changedId = false;
+                            r.resolvedDecks.forEach(function (rd) {
+                                if (!rd || !rd.oldId || !rd.newId) return;
+                                (_deckState.decks || []).forEach(function (dkItem) {
+                                    if (dkItem && String(dkItem.id) === String(rd.oldId)) {
+                                        dkItem.id = String(rd.newId);
+                                        changedId = true;
+                                    }
+                                });
+                                if (String(_deckState.activeId) === String(rd.oldId)) {
+                                    _deckState.activeId = String(rd.newId);
+                                    changedId = true;
+                                }
+                            });
+                            if (changedId) {
+                                saveDecksMeta();
+                                renderDeckDrawer();
+                            }
+                        }
                         var skipTxt = r.skippedImages ? (' · bỏ qua ' + r.skippedImages + ' ảnh cũ') : '';
                         if (stEl) { stEl.style.color = '#6ee7b7'; stEl.textContent = '✅ Đã đẩy "' + dName + '" (' + (r.imageCount || 0) + ' ảnh mới' + skipTxt + ')!'; }
                         showToast('Đã đẩy bài giảng "' + dName + '" lên Drive!', 'success');
@@ -2838,7 +2873,10 @@
             var dlg = document.createElement('div');
             dlg.id = 'mm-pull-picker-modal';
             dlg.style.cssText = 'position:fixed;inset:0;z-index:10050;background:rgba(2,6,23,.72);display:flex;align-items:center;justify-content:center;padding:16px;';
-            var rowsHtml = remoteDecks.map(function (dk, idx) {
+            var sortedRemoteDecks = (Array.isArray(remoteDecks) ? remoteDecks.slice() : []).sort(function (a, b) {
+                return Number((b && (b.updatedAt || b.createdAt)) || 0) - Number((a && (a.updatedAt || a.createdAt)) || 0);
+            });
+            var rowsHtml = sortedRemoteDecks.map(function (dk, idx) {
                 var isDup = !!localByNorm[normDeckTitle(dk.name)];
                 var cnt = Number(dk.slideCount != null ? dk.slideCount : 0);
                 var hsCnt = Number(dk.hsSlideCount != null ? dk.hsSlideCount : 0);
