@@ -1808,13 +1808,118 @@
                 if (!Array.isArray(d.slides)) d.slides = [];
                 if (!Array.isArray(d.hsSlides)) d.hsSlides = [];
             });
+            _deckState.decks.forEach(function (d) {
+                d.slides.forEach(function (s) { if (s && (!s.settings || typeof s.settings !== 'object')) s.settings = {}; });
+                d.hsSlides.forEach(function (s) { if (s && (!s.settings || typeof s.settings !== 'object')) s.settings = {}; });
+            });
             if (!_deckState.activeId || !_deckState.decks.some(function (d) { return d.id === _deckState.activeId; })) {
                 _deckState.activeId = _deckState.decks[0].id;
             }
+            hydrateDecksFromIdb();
             return _deckState.decks;
         }
+        var IDB_DECKS_META_KEY = '__DECKS_META_FULL__';
+        function stripHeavyBranchImagesForLs(decks) {
+            if (!Array.isArray(decks)) return [];
+            return decks.map(function (dk) {
+                if (!dk || typeof dk !== 'object') return dk;
+                var cloneDeck = Object.assign({}, dk);
+                var mapSlides = function (arr) {
+                    if (!Array.isArray(arr)) return [];
+                    return arr.map(function (sl) {
+                        if (!sl || typeof sl !== 'object') return sl;
+                        var bi = sl.settings && sl.settings.branchImages;
+                        var hasHeavy = false;
+                        if (bi && typeof bi === 'object') {
+                            Object.keys(bi).forEach(function (k) {
+                                var v = bi[k];
+                                if (v && typeof v.src === 'string' && v.src.indexOf('data:image/') === 0 && v.src.length > 256) {
+                                    hasHeavy = true;
+                                }
+                            });
+                        }
+                        if (!hasHeavy) return sl;
+                        var slimBi = {};
+                        Object.keys(bi).forEach(function (k) {
+                            var v = bi[k];
+                            if (v && typeof v.src === 'string' && v.src.indexOf('data:image/') === 0 && v.src.length > 256) {
+                                slimBi[k] = { __idb: true };
+                            } else {
+                                slimBi[k] = v;
+                            }
+                        });
+                        return Object.assign({}, sl, {
+                            settings: Object.assign({}, sl.settings, { branchImages: slimBi })
+                        });
+                    });
+                };
+                cloneDeck.slides = mapSlides(dk.slides);
+                cloneDeck.hsSlides = mapSlides(dk.hsSlides);
+                return cloneDeck;
+            });
+        }
+        function saveDecksToIdb(decks, activeId) {
+            return openObsDb().then(function (db) {
+                return new Promise(function (resolve, reject) {
+                    var tx = db.transaction('slides', 'readwrite');
+                    tx.objectStore('slides').put({
+                        id: IDB_DECKS_META_KEY,
+                        decks: Array.isArray(decks) ? decks : [],
+                        activeId: String(activeId || ''),
+                        updatedAt: Date.now()
+                    });
+                    tx.oncomplete = function () { resolve(true); };
+                    tx.onerror = function () { reject(tx.error); };
+                });
+            }).catch(function () { return false; });
+        }
+        function loadDecksFromIdb() {
+            return openObsDb().then(function (db) {
+                return new Promise(function (resolve) {
+                    var tx = db.transaction('slides', 'readonly');
+                    var req = tx.objectStore('slides').get(IDB_DECKS_META_KEY);
+                    req.onsuccess = function () { resolve(req.result || null); };
+                    req.onerror = function () { resolve(null); };
+                });
+            }).catch(function () { return null; });
+        }
+        var _idbHydrated = false;
+        function hydrateDecksFromIdb() {
+            if (_idbHydrated) return Promise.resolve(_deckState.decks);
+            _idbHydrated = true;
+            return loadDecksFromIdb().then(function (rec) {
+                if (!rec || !Array.isArray(rec.decks) || !rec.decks.length) return _deckState.decks;
+                var lsMissingOrStripped = false;
+                try {
+                    var lsRaw = localStorage.getItem(OBS_LS_DECKS) || '';
+                    if (!lsRaw || lsRaw === '[]' || lsRaw.indexOf('"__idb":true') >= 0 || rec.decks.length > _deckState.decks.length) {
+                        lsMissingOrStripped = true;
+                    }
+                } catch (e) { lsMissingOrStripped = true; }
+                if (lsMissingOrStripped) {
+                    _deckState.decks = rec.decks;
+                    _deckState.decks.forEach(function (d) {
+                        if (!Array.isArray(d.slides)) d.slides = [];
+                        if (!Array.isArray(d.hsSlides)) d.hsSlides = [];
+                        d.slides.forEach(function (s) { if (s && (!s.settings || typeof s.settings !== 'object')) s.settings = {}; });
+                        d.hsSlides.forEach(function (s) { if (s && (!s.settings || typeof s.settings !== 'object')) s.settings = {}; });
+                    });
+                    if (rec.activeId && _deckState.decks.some(function (d) { return d.id === rec.activeId; })) {
+                        _deckState.activeId = rec.activeId;
+                    }
+                    _deckState.loaded = true;
+                    try { if (typeof renderDeckDrawer === 'function') renderDeckDrawer(); } catch (eR) {}
+                }
+                return _deckState.decks;
+            });
+        }
         function saveDecksMeta() {
-            try { localStorage.setItem(OBS_LS_DECKS, JSON.stringify(_deckState.decks)); } catch (e) {}
+            saveDecksToIdb(_deckState.decks, _deckState.activeId);
+            try {
+                localStorage.setItem(OBS_LS_DECKS, JSON.stringify(stripHeavyBranchImagesForLs(_deckState.decks)));
+            } catch (e) {
+                try { console.warn('[MT-65] localStorage quota exceeded, full decks saved in IndexedDB:', e && e.message); } catch (e2) {}
+            }
         }
         function getActiveDeck() {
             loadDecksMeta();
@@ -2838,8 +2943,14 @@
                     }
                     return true;
                 });
-                var newSlides = Array.isArray(dk.slides) ? dk.slides : [];
-                var newHsSlides = Array.isArray(dk.hsSlides) ? dk.hsSlides : [];
+                var newSlides = (Array.isArray(dk.slides) ? dk.slides : []).map(function (s) {
+                    if (s && (!s.settings || typeof s.settings !== 'object')) s.settings = {};
+                    return s;
+                });
+                var newHsSlides = (Array.isArray(dk.hsSlides) ? dk.hsSlides : []).map(function (s) {
+                    if (s && (!s.settings || typeof s.settings !== 'object')) s.settings = {};
+                    return s;
+                });
                 var keepIds = {};
                 newSlides.concat(newHsSlides).forEach(function (s) { if (s && s.id) keepIds[s.id] = true; });
                 oldList.forEach(function (oldDk) {
@@ -2966,6 +3077,8 @@
                     showToast('Hãy tick chọn ít nhất 1 bài giảng để kéo.', 'warning');
                     return;
                 }
+                var repChk = dlg.querySelector('#mm-pull-replace-only');
+                var replaceOnly = !!(repChk && repChk.checked);
                 closeDlg();
                 var stEl = $('#mm-deck-sync-status');
                 if (stEl) { stEl.style.color = '#93c5fd'; stEl.textContent = '⏳ Đang kéo ' + selectedIds.length + ' bài giảng từ Drive...'; }
@@ -2973,7 +3086,7 @@
                     if (stEl && p) stEl.textContent = '⏳ Đang tải ảnh: ' + (p.done || 0) + '/' + (p.total || 0) + '...';
                 }, selectedIds).then(function (r) {
                     if (r && r.ok && r.data && Array.isArray(r.data.decks) && r.data.decks.length) {
-                        var repChk = dlg.querySelector('#mm-pull-replace-only'); mergePulledDecksIntoLocal(r.data.decks, { replaceOnly: !!(repChk && repChk.checked) });
+                        mergePulledDecksIntoLocal(r.data.decks, { replaceOnly: replaceOnly });
                         if (stEl) { stEl.style.color = '#6ee7b7'; stEl.textContent = '✅ Đã kéo ' + (r.deckCount || 0) + ' bài & ' + (r.imageCount || 0) + ' ảnh về máy!'; }
                         showToast('Đã kéo bài giảng về soạn tiếp!', 'success');
                     } else {

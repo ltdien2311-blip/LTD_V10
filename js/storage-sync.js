@@ -4585,6 +4585,7 @@
             var done = 0;
             var pulledCount = 0;
             var pulledTopics = [];
+            var failedTopics = [];
             var chain = Promise.resolve();
 
             for (var start = 0; start < total; start += SAFE_BATCH) {
@@ -4592,10 +4593,16 @@
                     chain = chain.then(function () {
                         return (isFirst ? Promise.resolve() : sleepMs(150)).then(function () {
                             return Promise.all(slice.map(function (tid) { return loadTopicFromDrive(tid); })).then(function (tResList) {
-                                tResList.forEach(function (tr) {
+                                tResList.forEach(function (tr, sIdx) {
+                                    var reqId = slice[sIdx];
                                     if (tr && tr.ok && tr.data && tr.data.id) {
                                         pulledTopics.push(tr.data);
                                         pulledCount++;
+                                    } else {
+                                        failedTopics.push({
+                                            id: reqId,
+                                            error: (tr && tr.error) || 'Không tải được nội dung topic.json từ Drive'
+                                        });
                                     }
                                 });
                                 done += slice.length;
@@ -4622,7 +4629,22 @@
                 setGlobalVarSafe('savedTopics', list);
                 try { if (typeof window !== 'undefined' && typeof window.saveToStorage === 'function') window.saveToStorage(); } catch (e) { }
                 try { if (typeof window !== 'undefined' && typeof window.renderLibraryList === 'function') window.renderLibraryList(); } catch (e) { }
-                return { ok: true, pulledCount: pulledCount, totalLocalTopics: list.length };
+                if (pulledCount === 0 && failedTopics.length > 0) {
+                    return {
+                        ok: false,
+                        pulledCount: 0,
+                        failedCount: failedTopics.length,
+                        failedTopics: failedTopics,
+                        error: 'Không kéo được ' + failedTopics.length + ' đề: ' + failedTopics.map(function (ft) { return ft.id + ' (' + ft.error + ')'; }).join('; ')
+                    };
+                }
+                var outRes = { ok: true, pulledCount: pulledCount, totalLocalTopics: list.length };
+                if (failedTopics.length > 0) {
+                    outRes.failedCount = failedTopics.length;
+                    outRes.failedTopics = failedTopics;
+                    outRes.warning = 'Kéo xong ' + pulledCount + ' đề, nhưng ' + failedTopics.length + ' đề bị lỗi: ' + failedTopics.map(function (ft) { return ft.id + ' (' + ft.error + ')'; }).join('; ');
+                }
+                return outRes;
             });
         });
     }

@@ -13308,7 +13308,10 @@ const COLS = 24;
                         if (p) stEl.textContent = '⏳ Đang kéo: ' + (p.done || 0) + '/' + (p.total || 0) + ' đề...';
                     }).then(function (r) {
                         btnOk.disabled = false;
-                        if (r && r.ok) {
+                        if (r && r.ok && r.warning) {
+                            stEl.style.color = '#b45309'; stEl.style.background = '#fef3c7';
+                            stEl.textContent = '⚠️ ' + r.warning;
+                        } else if (r && r.ok) {
                             stEl.style.color = '#047857'; stEl.style.background = '#ecfdf5';
                             stEl.textContent = '✅ Đã kéo xong ' + (r.pulledCount || 0) + ' đề về thư mục!';
                         } else {
