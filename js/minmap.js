@@ -2874,6 +2874,10 @@
                     return;
                 }
                 var activeDk = getActiveDeck();
+                if (!activeDk) {
+                    showToast('Chưa có bài giảng nào để đẩy lên Drive!', 'warning');
+                    return;
+                }
                 var dName = (activeDk && activeDk.name) ? activeDk.name : 'Bài giảng';
                 var rawG = String((activeDk && activeDk.grade) || '').trim();
                 var mG = rawG.match(/(10|11|12)/);
@@ -2886,7 +2890,7 @@
                 dlg.innerHTML =
                     '<div style="width:min(440px,100%);background:#0f172a;color:#e2e8f0;border:1px solid #334155;border-radius:14px;padding:18px 20px;box-shadow:0 20px 50px rgba(0,0,0,.5);font-family:Segoe UI,sans-serif;">' +
                     '  <div style="font-size:16px;font-weight:700;margin-bottom:8px;color:#38bdf8;">☁️ Đẩy bài giảng lên Google Drive</div>' +
-                    '  <div style="font-size:13px;color:#cbd5e1;margin-bottom:12px;">Bài giảng: <strong style="color:#fff;">' + esc(dName) + '</strong></div>' +
+                    '  <div style="font-size:13px;color:#cbd5e1;margin-bottom:12px;">Bài giảng: <strong style="color:#fff;">' + escapeHtml(dName) + '</strong></div>' +
                     '  <label style="display:block;font-size:12px;color:#94a3b8;margin-bottom:6px;">Chọn thư mục Khối lớp lưu trên Drive (02_MinMap_BaiGiang):</label>' +
                     '  <select id="mm-drive-push-grade" style="width:100%;padding:9px 10px;border-radius:8px;border:1px solid #475569;background:#1e293b;color:#f8fafc;font-size:13px;margin-bottom:14px;">' +
                     '    <option value="10"' + (initG === '10' ? ' selected' : '') + '>Khối 10 (Khoi_10)</option>' +
@@ -2942,7 +2946,12 @@
                         showToast('Đã đẩy bài giảng "' + dName + '" lên Drive!', 'success');
                     } else {
                         if (stEl) { stEl.style.color = '#fca5a5'; stEl.textContent = '⚠️ ' + ((r && r.error) || 'Lỗi đẩy Drive'); }
+                        showToast('Lỗi đẩy Drive: ' + ((r && r.error) || 'Không rõ nguyên nhân'), 'error');
                     }
+                }).catch(function (err) {
+                    var msg = (err && err.message) || 'Lỗi kết nối GAS';
+                    if (stEl) { stEl.style.color = '#fca5a5'; stEl.textContent = '⚠️ ' + msg; }
+                    showToast('Lỗi đẩy Drive: ' + msg, 'error');
                 });
                 });
             });
