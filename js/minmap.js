@@ -2903,7 +2903,7 @@
                     '    <button id="mm-drive-push-confirm" type="button" style="padding:8px 16px;border-radius:8px;border:none;background:#0284c7;color:#fff;font-weight:600;cursor:pointer;">☁️ Xác nhận đẩy</button>' +
                     '  </div>' +
                     '</div>';
-                document.body.appendChild(dlg);
+                (modalEl || document.body).appendChild(dlg);
                 var closeDrivePushDlg = function () { try { dlg.remove(); } catch (e) {} };
                 dlg.querySelector('#mm-drive-push-cancel').addEventListener('click', closeDrivePushDlg);
                 dlg.addEventListener('click', function (ev) { if (ev.target === dlg) closeDrivePushDlg(); });
@@ -3689,6 +3689,8 @@
     }
 
     function close() {
+        var pm = document.getElementById('mm-drive-push-modal');
+        if (pm) try { pm.remove(); } catch (e) {}
         if (modalEl) modalEl.classList.remove('open');
     }
 
