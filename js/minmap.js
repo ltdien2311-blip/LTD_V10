@@ -2687,6 +2687,8 @@
             saveDecksMeta();
             var gVal = ($('#mm-dest-grade') && $('#mm-dest-grade').value) || 'Lớp 12';
             var grade = gVal === 'ALL' ? 'Lớp 12' : gVal;
+            deck.grade = grade;
+            saveDecksMeta();
             var folderId = ($('#mm-dest-folder') && $('#mm-dest-folder').value) || null;
             var now = Date.now();
             var rawMarkdown = ($('#markdown-editor') && $('#markdown-editor').value) ? String($('#markdown-editor').value) : (deck.minMapMarkdown || '');
@@ -2873,8 +2875,42 @@
                 }
                 var activeDk = getActiveDeck();
                 var dName = (activeDk && activeDk.name) ? activeDk.name : 'Bài giảng';
-                if (typeof global.confirm === 'function' && !global.confirm('Đẩy bài giảng "' + dName + '" lên Google Drive (tự ghi đè nếu đã có bài cùng tên, giữ nguyên các bài khác)?')) return;
-                var stEl = $('#mm-deck-sync-status');
+                var rawG = String((activeDk && activeDk.grade) || '').trim();
+                var mG = rawG.match(/(10|11|12)/);
+                var initG = mG ? mG[1] : '';
+                var oldM = document.getElementById('mm-drive-push-modal');
+                if (oldM) oldM.remove();
+                var dlg = document.createElement('div');
+                dlg.id = 'mm-drive-push-modal';
+                dlg.style.cssText = 'position:fixed;inset:0;z-index:10060;background:rgba(2,6,23,.72);display:flex;align-items:center;justify-content:center;padding:16px;';
+                dlg.innerHTML =
+                    '<div style="width:min(440px,100%);background:#0f172a;color:#e2e8f0;border:1px solid #334155;border-radius:14px;padding:18px 20px;box-shadow:0 20px 50px rgba(0,0,0,.5);font-family:Segoe UI,sans-serif;">' +
+                    '  <div style="font-size:16px;font-weight:700;margin-bottom:8px;color:#38bdf8;">☁️ Đẩy bài giảng lên Google Drive</div>' +
+                    '  <div style="font-size:13px;color:#cbd5e1;margin-bottom:12px;">Bài giảng: <strong style="color:#fff;">' + esc(dName) + '</strong></div>' +
+                    '  <label style="display:block;font-size:12px;color:#94a3b8;margin-bottom:6px;">Chọn thư mục Khối lớp lưu trên Drive (02_MinMap_BaiGiang):</label>' +
+                    '  <select id="mm-drive-push-grade" style="width:100%;padding:9px 10px;border-radius:8px;border:1px solid #475569;background:#1e293b;color:#f8fafc;font-size:13px;margin-bottom:14px;">' +
+                    '    <option value="10"' + (initG === '10' ? ' selected' : '') + '>Khối 10 (Khoi_10)</option>' +
+                    '    <option value="11"' + (initG === '11' ? ' selected' : '') + '>Khối 11 (Khoi_11)</option>' +
+                    '    <option value="12"' + (initG === '12' ? ' selected' : '') + '>Khối 12 (Khoi_12)</option>' +
+                    '    <option value=""' + (!initG ? ' selected' : '') + '>Khác (Khac)</option>' +
+                    '  </select>' +
+                    '  <div style="display:flex;gap:8px;justify-content:flex-end;">' +
+                    '    <button id="mm-drive-push-cancel" type="button" style="padding:8px 14px;border-radius:8px;border:1px solid #475569;background:#1e293b;color:#cbd5e1;cursor:pointer;">Hủy</button>' +
+                    '    <button id="mm-drive-push-confirm" type="button" style="padding:8px 16px;border-radius:8px;border:none;background:#0284c7;color:#fff;font-weight:600;cursor:pointer;">☁️ Xác nhận đẩy</button>' +
+                    '  </div>' +
+                    '</div>';
+                document.body.appendChild(dlg);
+                var closeDrivePushDlg = function () { try { dlg.remove(); } catch (e) {} };
+                dlg.querySelector('#mm-drive-push-cancel').addEventListener('click', closeDrivePushDlg);
+                dlg.addEventListener('click', function (ev) { if (ev.target === dlg) closeDrivePushDlg(); });
+                dlg.querySelector('#mm-drive-push-confirm').addEventListener('click', function () {
+                    var selG = (dlg.querySelector('#mm-drive-push-grade') && dlg.querySelector('#mm-drive-push-grade').value) || '';
+                    if (activeDk) {
+                        activeDk.grade = selG;
+                        saveDecksMeta();
+                    }
+                    closeDrivePushDlg();
+                    var stEl = $('#mm-deck-sync-status');
                 if (stEl) { stEl.style.color = '#93c5fd'; stEl.textContent = '⏳ Đang đẩy "' + dName + '" lên Drive...'; }
                 var meta = { activeId: activeDk.id, decks: [activeDk] };
                 global.GasBridge.pushMinMapDraftsToDrive(meta, getSlideDataUrl, function (p) {
@@ -2907,6 +2943,7 @@
                     } else {
                         if (stEl) { stEl.style.color = '#fca5a5'; stEl.textContent = '⚠️ ' + ((r && r.error) || 'Lỗi đẩy Drive'); }
                     }
+                });
                 });
             });
         }
