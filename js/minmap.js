@@ -3038,7 +3038,10 @@
                 var cnt = Number(dk.slideCount != null ? dk.slideCount : 0);
                 var hsCnt = Number(dk.hsSlideCount != null ? dk.hsSlideCount : 0);
                 var ts = dk.updatedAt ? new Date(dk.updatedAt).toLocaleString('vi-VN') : 'Chưa rõ';
-                var badge = isDup ? '<span style="background:#b45309;color:#fef3c7;padding:1px 6px;border-radius:999px;font-size:10px;font-weight:700;margin-left:6px;">Trùng tên · Ghi đè</span>' : '<span style="background:#065f46;color:#d1fae5;padding:1px 6px;border-radius:999px;font-size:10px;font-weight:700;margin-left:6px;">Mới</span>';
+                var gRaw = String(dk.bucket || dk.grade || '').trim();
+                var gLabel = /10/.test(gRaw) ? 'Khối 10' : (/11/.test(gRaw) ? 'Khối 11' : (/12/.test(gRaw) ? 'Khối 12' : (gRaw === 'Khac' ? 'Khác' : '')));
+                var gBadge = gLabel ? ('<span style="background:#1e40af;color:#dbeafe;padding:1px 6px;border-radius:999px;font-size:10px;font-weight:700;margin-left:6px;">' + escapeHtml(gLabel) + '</span>') : '';
+                var badge = gBadge + (isDup ? '<span style="background:#b45309;color:#fef3c7;padding:1px 6px;border-radius:999px;font-size:10px;font-weight:700;margin-left:6px;">Trùng tên · Ghi đè</span>' : '<span style="background:#065f46;color:#d1fae5;padding:1px 6px;border-radius:999px;font-size:10px;font-weight:700;margin-left:6px;">Mới</span>');
                 return '<div style="display:flex;align-items:center;gap:8px;padding:8px 10px;border-radius:8px;background:#1e293b;border:1px solid #334155;">' +
                     '<label style="display:flex;align-items:flex-start;gap:10px;flex:1;min-width:0;cursor:pointer;">' +
                     '<input type="checkbox" class="mm-pull-chk" value="' + escapeHtml(dk.id) + '" style="margin-top:3px;width:16px;height:16px;">' +
@@ -3138,6 +3141,10 @@
                     } else {
                         if (stEl) { stEl.style.color = '#fca5a5'; stEl.textContent = '⚠️ ' + ((r && r.error) || 'Không tải được bài giảng'); }
                     }
+                }).catch(function (err) {
+                    var msg = (err && err.message) || 'Lỗi kết nối GAS';
+                    if (stEl) { stEl.style.color = '#fca5a5'; stEl.textContent = '⚠️ ' + msg; }
+                    showToast('Lỗi kéo bài giảng: ' + msg, 'error');
                 });
             });
         }
@@ -3157,6 +3164,10 @@
                     }
                     if (stEl) { stEl.style.color = '#93c5fd'; stEl.textContent = '✓ Có ' + res.decks.length + ' bài giảng trên Drive. Hãy tick chọn!'; }
                     openPullPickerDialog(res.decks);
+                }).catch(function (err) {
+                    var msg = (err && err.message) || 'Lỗi kết nối GAS';
+                    if (stEl) { stEl.style.color = '#fca5a5'; stEl.textContent = '⚠️ ' + msg; }
+                    showToast('Lỗi đọc danh sách Drive: ' + msg, 'error');
                 });
             });
         }

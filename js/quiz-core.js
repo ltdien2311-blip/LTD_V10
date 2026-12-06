@@ -13047,9 +13047,10 @@ const COLS = 24;
                 '    <button type="button" id="lfs-close-x" style="padding:4px 10px;border-radius:8px;border:1px solid #cbd5e1;background:#f8fafc;font-weight:800;cursor:pointer;">✕</button>' +
                 '  </div>' +
                 '  <div id="lfs-status" style="font-size:12px;font-weight:700;color:#1d4ed8;background:#eff6ff;padding:8px 10px;border-radius:8px;">⏳ Đang đối chiếu với Google Drive...</div>' +
-                '  <div style="display:flex;gap:8px;">' +
+                '  <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;">' +
                 '    <button type="button" id="lfs-sel-all" style="padding:5px 10px;border-radius:8px;border:1px solid #cbd5e1;background:#f8fafc;font-size:12px;font-weight:700;cursor:pointer;">✓ Chọn tất cả</button>' +
                 '    <button type="button" id="lfs-sel-none" style="padding:5px 10px;border-radius:8px;border:1px solid #cbd5e1;background:#f8fafc;font-size:12px;font-weight:700;cursor:pointer;">Bỏ chọn</button>' +
+                '    <label style="margin-left:auto;display:flex;align-items:center;gap:6px;font-size:12px;font-weight:800;color:#0f766e;cursor:pointer;"><input type="checkbox" id="lfs-show-all" style="width:15px;height:15px;"> 🌐 Hiện tất cả đề trên Drive</label>' +
                 '  </div>' +
                 '  <div id="lfs-list" style="display:flex;flex-direction:column;gap:8px;overflow:auto;max-height:46vh;padding-right:4px;"></div>' +
                 '  <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px;">' +
@@ -13238,18 +13239,20 @@ const COLS = 24;
             var localMap = {};
             savedTopics.forEach(function (lt) { if (lt && lt.id) localMap[String(lt.id)] = lt; });
 
-            gb.listDriveTopicsInFolder(folder.id).then(function (res) {
-                if (!res || !res.ok) {
-                    stEl.style.color = '#b91c1c'; stEl.style.background = '#fef2f2';
-                    stEl.textContent = '❌ ' + ((res && res.error) || 'Không tải được danh sách từ Drive.');
-                    return;
-                }
-                var rList = Array.isArray(res.topics) ? res.topics : [];
+            var showAllChk = dlg.querySelector('#lfs-show-all');
+            var _matchedDriveList = [];
+            var _allDriveList = [];
+            function renderPullRows(useAll) {
+                var rList = useAll ? _allDriveList : _matchedDriveList;
                 if (!rList.length) {
+                    listEl.innerHTML = '';
                     stEl.style.color = '#b45309'; stEl.style.background = '#fef3c7';
-                    stEl.textContent = 'Thư mục này chưa có đề nào trên Google Drive.';
+                    stEl.textContent = _allDriveList.length
+                        ? ('Thư mục này chưa có đề khớp trên Drive (toàn Drive đang có ' + _allDriveList.length + ' đề — tích "Hiện tất cả đề trên Drive" để xem).')
+                        : 'Chưa có đề nào trên Google Drive.';
                     return;
                 }
+                stEl.style.color = '#1d4ed8'; stEl.style.background = '#eff6ff';
                 var newCnt = 0, updCnt = 0, sameCnt = 0;
                 listEl.innerHTML = rList.map(function (rt) {
                     var lt = localMap[String(rt.id)];
@@ -13259,29 +13262,45 @@ const COLS = 24;
                     var localHasPayload = Boolean(lt && ((Array.isArray(lt.questions) && lt.questions.length > 0) || (Array.isArray(lt.hsSlideKeys) && lt.hsSlideKeys.length > 0)));
                     if (!lt) {
                         newCnt++;
-                        autoChk = true;
+                        autoChk = !useAll;
                         badgeHtml = '<span style="background:#dcfce7;color:#166534;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:800;">Mới trên Drive</span>';
                     } else if (!localHasPayload) {
                         updCnt++;
-                        autoChk = true;
+                        autoChk = !useAll;
                         badgeHtml = '<span style="background:#fef3c7;color:#92400e;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:800;">Chưa tải nội dung</span>';
                     } else if (!rt.syncHash || !localHash || rt.syncHash !== localHash) {
                         updCnt++;
-                        autoChk = true;
+                        autoChk = !useAll;
                         badgeHtml = '<span style="background:#fef3c7;color:#92400e;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:800;">Cập nhật mới</span>';
                     } else {
                         sameCnt++;
                         autoChk = false;
                         badgeHtml = '<span style="background:#e2e8f0;color:#475569;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:800;">Đã có (khớp)</span>';
                     }
+                    var originTag = (useAll && rt._driveFolderLabel) ? (' · 📁 ' + escFolderSyncHtml(rt._driveFolderLabel)) : '';
                     return '<label style="display:flex;align-items:center;gap:10px;padding:8px 10px;border-radius:10px;border:1px solid #e2e8f0;background:#f8fafc;cursor:pointer;">' +
                         '<input type="checkbox" class="lfs-chk" value="' + escFolderSyncHtml(rt.id) + '"' + (autoChk ? ' checked' : '') + ' style="width:17px;height:17px;">' +
                         '<div style="flex:1;min-width:0;">' +
                         '  <div style="font-size:13px;font-weight:800;color:#0f172a;word-break:break-word;">' + escFolderSyncHtml(rt.subtitle || rt.title || 'Đề trên Drive') + '</div>' +
-                        '  <div style="font-size:11px;color:#64748b;">' + (rt.qCount || 0) + ' câu' + (rt.isMinMapDeck ? ' · MinMap' : '') + '</div>' +
+                        '  <div style="font-size:11px;color:#64748b;">' + (rt.qCount || 0) + ' câu' + (rt.isMinMapDeck ? ' · MinMap' : '') + originTag + '</div>' +
                         '</div>' + badgeHtml + '</label>';
                 }).join('');
-                stEl.textContent = '✓ Có ' + rList.length + ' đề trên Drive · Mới: ' + newCnt + ' · Cập nhật mới: ' + updCnt + ' · Đã có (khớp): ' + sameCnt + '.';
+                stEl.textContent = '✓ Đang hiện ' + rList.length + ' đề trên Drive · Mới: ' + newCnt + ' · Cập nhật mới: ' + updCnt + ' · Đã có (khớp): ' + sameCnt + '.';
+            }
+            if (showAllChk) {
+                showAllChk.onchange = function () { renderPullRows(!!showAllChk.checked); };
+            }
+            gb.listDriveTopicsInFolder(folder.id, folder.name).then(function (res) {
+                if (!res || !res.ok) {
+                    stEl.style.color = '#b91c1c'; stEl.style.background = '#fef2f2';
+                    stEl.textContent = '❌ ' + ((res && res.error) || 'Không tải được danh sách từ Drive.');
+                    return;
+                }
+                _matchedDriveList = Array.isArray(res.topics) ? res.topics : [];
+                _allDriveList = Array.isArray(res.allTopics) ? res.allTopics : _matchedDriveList;
+                var autoAll = (_matchedDriveList.length === 0 && _allDriveList.length > 0);
+                if (showAllChk) showAllChk.checked = autoAll;
+                renderPullRows(autoAll);
             });
 
             dlg.querySelector('#lfs-sel-all').onclick = function () {
@@ -13306,7 +13325,7 @@ const COLS = 24;
                 try {
                     gb.pullSelectedTopicsFromDrive(selectedIds, function (p) {
                         if (p) stEl.textContent = '⏳ Đang kéo: ' + (p.done || 0) + '/' + (p.total || 0) + ' đề...';
-                    }).then(function (r) {
+                    }, folder.id).then(function (r) {
                         btnOk.disabled = false;
                         if (r && r.ok && r.warning) {
                             stEl.style.color = '#b45309'; stEl.style.background = '#fef3c7';

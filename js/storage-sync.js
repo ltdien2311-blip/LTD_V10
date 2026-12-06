@@ -4183,8 +4183,9 @@
         }, 1);
     }
 
-    function loadLibIndexFromDrive() {
-        return getFromPrimaryGas('getLibIndex');
+    function loadLibIndexFromDrive(opts) {
+        var extra = (opts && opts.scanDrive) ? { scanDrive: '1' } : undefined;
+        return getFromPrimaryGas('getLibIndex', extra);
     }
 
     function isUnloadedTopicStub(t) {
@@ -4418,22 +4419,45 @@
     }
 
 
-    function listDriveTopicsInFolder(folderId) {
+    function normLibFolderName(s) {
+        return String(s || '').trim().toLowerCase().replace(/\s+/g, ' ');
+    }
+
+    function listDriveTopicsInFolder(folderId, folderName) {
         if (!isGasEnabled()) return Promise.resolve({ ok: false, error: 'Chưa gắn link Apps Script.' });
         var targetFid = String(folderId || '');
-        return loadLibIndexFromDrive().then(function (res) {
+        var targetNameNorm = normLibFolderName(folderName);
+        return loadLibIndexFromDrive({ scanDrive: true }).then(function (res) {
             if (!res || !res.ok || !res.data) {
                 return { ok: false, error: (res && res.error) || 'Chưa có Mục lục LIB_INDEX_V2 trên Drive.' };
             }
             var idxData = res.data;
-            var allTopics = Array.isArray(idxData.topics) ? idxData.topics : [];
-            var matched = allTopics.filter(function (rt) {
-                return rt && rt.id && String(rt.folderId || '') === targetFid;
+            var allTopics = (Array.isArray(idxData.topics) ? idxData.topics : []).filter(function (rt) { return rt && rt.id; });
+            var allFolders = Array.isArray(idxData.folders) ? idxData.folders : [];
+            var folderNameById = {};
+            var matchedFolderIds = {};
+            if (targetFid) matchedFolderIds[targetFid] = true;
+            allFolders.forEach(function (f) {
+                if (!f || !f.id) return;
+                folderNameById[String(f.id)] = String(f.name || '');
+                if (targetNameNorm && normLibFolderName(f.name) === targetNameNorm) {
+                    matchedFolderIds[String(f.id)] = true;
+                }
+            });
+            var enrichedAll = allTopics.map(function (rt) {
+                var fid = String(rt.folderId || '');
+                return Object.assign({}, rt, {
+                    _driveFolderLabel: folderNameById[fid] || rt.grade || (fid ? 'Thư mục khác' : 'Chưa phân thư mục')
+                });
+            });
+            var matched = enrichedAll.filter(function (rt) {
+                return !!matchedFolderIds[String(rt.folderId || '')];
             });
             return {
                 ok: true,
                 topics: matched,
-                folders: Array.isArray(idxData.folders) ? idxData.folders : [],
+                allTopics: enrichedAll,
+                folders: allFolders,
                 updatedAt: idxData.updatedAt || 0
             };
         }).catch(function (err) {
@@ -4556,7 +4580,7 @@
         });
     }
 
-    function pullSelectedTopicsFromDrive(topicIds, onProgress) {
+    function pullSelectedTopicsFromDrive(topicIds, onProgress, targetFolderId) {
         if (!isGasEnabled()) return Promise.resolve({ ok: false, error: 'Chưa gắn link Apps Script.' });
         var ids = (Array.isArray(topicIds) ? topicIds : []).map(function (id) { return String(id || ''); }).filter(Boolean);
         if (!ids.length) return Promise.resolve({ ok: false, error: 'Chưa chọn đề nào để kéo từ Drive.' });
@@ -4621,7 +4645,7 @@
                 pulledTopics.forEach(function (pt) {
                     var idx = list.findIndex(function (x) { return x && String(x.id) === String(pt.id); });
                     var existing = idx >= 0 ? list[idx] : null;
-                    var resolvedFolderId = idxTopicFolderMap[String(pt.id)] || (existing && existing.folderId) || pt.folderId || '';
+                    var resolvedFolderId = (targetFolderId ? String(targetFolderId) : '') || idxTopicFolderMap[String(pt.id)] || (existing && existing.folderId) || pt.folderId || '';
                     if (resolvedFolderId) pt.folderId = resolvedFolderId;
                     if (idx >= 0) list[idx] = pt;
                     else list.push(pt);
