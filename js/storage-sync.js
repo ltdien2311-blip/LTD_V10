@@ -5603,7 +5603,26 @@
         return out;
     }
 
-    function syncAfterDelete() {
+    function deleteTopicsFromDrive(deletedItems) {
+        var list = Array.isArray(deletedItems) ? deletedItems : (deletedItems ? [deletedItems] : []);
+        var normalized = [];
+        for (var i = 0; i < list.length; i++) {
+            var item = list[i];
+            if (!item) continue;
+            if (typeof item === 'string') {
+                if (item.trim()) normalized.push({ id: item.trim(), driveFolderId: '' });
+            } else if (item.id) {
+                normalized.push({ id: String(item.id).trim(), driveFolderId: String(item.driveFolderId || '').trim() });
+            }
+        }
+        if (!normalized.length) return Promise.resolve({ ok: true, skipped: true, trashedCount: 0 });
+        return postToPrimaryGas({
+            action: 'deleteTopicsFromDrive',
+            topics: normalized
+        }, 1);
+    }
+
+    function syncAfterDelete(deletedItems) {
         if (!isGasEnabled()) return Promise.resolve({ ok: false, error: 'Chưa gắn link Apps Script.' });
         var topics = getGlobalVarSafe('savedTopics', []);
         var folders = getGlobalVarSafe('libraryFolders', []);
@@ -5624,15 +5643,19 @@
             var pubPayload = buildPubIndexPayload(topics, safeFolders);
             return Promise.all([
                 saveLibIndexToDrive(libPayload),
-                savePubIndexToDrive(pubPayload)
+                savePubIndexToDrive(pubPayload),
+                deleteTopicsFromDrive(deletedItems)
             ]).then(function (results) {
                 var rLib = results[0] || {};
                 var rPub = results[1] || {};
+                var rDel = results[2] || { ok: true };
                 return {
-                    ok: !!(rLib.ok && rPub.ok),
+                    ok: !!(rLib.ok && rPub.ok && rDel.ok),
                     libOk: !!rLib.ok,
                     pubOk: !!rPub.ok,
-                    error: (!rPub.ok && rPub.error) || (!rLib.ok && rLib.error) || ''
+                    driveDeleteOk: !!rDel.ok,
+                    trashedCount: Number(rDel.trashedCount || 0),
+                    error: (!rPub.ok && rPub.error) || (!rLib.ok && rLib.error) || (!rDel.ok && rDel.error) || ''
                 };
             });
         });

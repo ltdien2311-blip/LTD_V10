@@ -1125,7 +1125,6 @@
     function P(inner, o) {
         o = o || {};
         var pp = '';
-        if (o.keepNext) pp += '<w:keepNext/>';
         if (o.pageBreakBefore) pp += '<w:pageBreakBefore/>';
         if (o.tabs) pp += '<w:tabs>' + o.tabs.map(function (t) { return '<w:tab w:val="' + (t.v || 'left') + '" w:pos="' + t.pos + '"/>'; }).join('') + '</w:tabs>';
         if (o.before != null || o.after != null || o.line) pp += '<w:spacing' + (o.before != null ? ' w:before="' + o.before + '"' : '') + (o.after != null ? ' w:after="' + o.after + '"' : '') + (o.line ? ' w:line="' + o.line + '" w:lineRule="' + (o.lineRule || 'auto') + '"' : '') + '/>';
@@ -1249,7 +1248,6 @@
             }
         }
         if (!out.length) { out.push(P(labelRuns || '', po)); return out; }
-        if (po && po.keepNext && lastP >= 0) out[lastP] = P(lastArgs[0], Object.assign({}, lastArgs[1], { keepNext: true }));
         return out;
     }
 

@@ -12857,8 +12857,9 @@ const COLS = 24;
             if (delTopicIdSet.has(currentTopicId)) clearToBlankState();
             if (delFolderIds.includes(libCurrentFolderId)) libCurrentFolderId = f.parentId || null;
             renderLibraryList();
+            const deletedItemsForDrive = delTopics.map(t => ({ id: t.id, driveFolderId: t.driveFolderId || '' }));
             if (window.GasBridge && window.GasBridge.isGasEnabled && window.GasBridge.isGasEnabled() && typeof window.GasBridge.syncAfterDelete === 'function') {
-                Promise.resolve(window.GasBridge.syncAfterDelete()).catch(() => {});
+                Promise.resolve(window.GasBridge.syncAfterDelete(deletedItemsForDrive)).catch(() => {});
             }
         }
 
@@ -13935,6 +13936,8 @@ const COLS = 24;
         }
 
         function deleteTopic(id) {
+            const targetTopic = savedTopics.find(t => t && t.id === id);
+            const deletedItemsForDrive = [{ id: id, driveFolderId: (targetTopic && targetTopic.driveFolderId) ? targetTopic.driveFolderId : '' }];
             if (!deletedTopicIds.includes(id)) {
                 deletedTopicIds.push(id);
             }
@@ -13952,7 +13955,7 @@ const COLS = 24;
             }
             renderLibraryList();
             if (window.GasBridge && window.GasBridge.isGasEnabled && window.GasBridge.isGasEnabled() && typeof window.GasBridge.syncAfterDelete === 'function') {
-                Promise.resolve(window.GasBridge.syncAfterDelete()).then(res => {
+                Promise.resolve(window.GasBridge.syncAfterDelete(deletedItemsForDrive)).then(res => {
                     if (res && res.ok) {
                         showModal('Đã xóa & Đồng bộ Học sinh', `Chủ đề đã bị xóa khỏi Thư viện Giáo viên và Học sinh (Còn lại ${savedTopics.length} chủ đề).`, 'info');
                     } else {
