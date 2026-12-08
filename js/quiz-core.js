@@ -13197,6 +13197,61 @@ const COLS = 24;
             };
         }
 
+        function formatPullTimeLabel(ts) {
+            var n = Number(ts || 0);
+            if (!n || !isFinite(n)) return '';
+            try {
+                var d = new Date(n);
+                var pad = function (x) { return x < 10 ? '0' + x : String(x); };
+                return pad(d.getHours()) + ':' + pad(d.getMinutes()) + ' ' + pad(d.getDate()) + '/' + pad(d.getMonth() + 1) + '/' + d.getFullYear();
+            } catch (e) { return ''; }
+        }
+
+        function classifyDrivePullItem(rt, lt, useAll, gb) {
+            var localHasPayload = Boolean(lt && ((Array.isArray(lt.questions) && lt.questions.length > 0) || (Array.isArray(lt.hsSlideKeys) && lt.hsSlideKeys.length > 0)));
+            var localSyncHash = (lt && gb && typeof gb.computeTopicSyncHash === 'function') ? gb.computeTopicSyncHash(lt) : '';
+            var localContentHash = (lt && gb && typeof gb.computeTopicContentHash === 'function') ? gb.computeTopicContentHash(lt) : '';
+            var driveStatus = 'matched';
+            if (!lt) {
+                driveStatus = 'new';
+            } else if (!localHasPayload) {
+                driveStatus = 'empty_local';
+            } else if (rt.contentHash && localContentHash) {
+                driveStatus = (rt.contentHash !== localContentHash) ? 'updated' : 'matched';
+            } else if (!rt.syncHash || !localSyncHash || rt.syncHash !== localSyncHash) {
+                driveStatus = 'updated';
+            }
+            var localPubStatus = !lt ? 'none' : (lt.isPublished ? 'published' : 'unpublished');
+            var localQ = (lt && Array.isArray(lt.questions)) ? lt.questions.length : 0;
+            var localHs = (lt && Array.isArray(lt.hsSlideKeys)) ? lt.hsSlideKeys.length : 0;
+            var localCountLabel = localQ > 0 ? (localQ + ' câu') : (localHs > 0 ? (localHs + ' phiếu HS') : '0 câu');
+            var pubLabel = lt ? (lt.isPublished ? 'Đã xuất bản' : 'Chưa xuất bản') : '';
+            var driveTime = formatPullTimeLabel(rt.updatedAt);
+            var machineNote = '';
+            if (driveStatus === 'new') {
+                machineNote = 'Máy này chưa có đề này trên thư viện.' + (driveTime ? ' (Drive: ' + driveTime + ')' : '');
+            } else if (driveStatus === 'empty_local') {
+                machineNote = 'Máy này mới có vỏ đề (' + pubLabel + '), chưa tải nội dung câu hỏi/tài liệu.';
+            } else if (driveStatus === 'updated') {
+                machineNote = 'Drive có bản cập nhật nội dung mới · Máy này đang để ' + pubLabel + ' (' + localCountLabel + ').' + (driveTime ? ' · Drive: ' + driveTime : '');
+            } else {
+                var pubDiffNote = (rt.isPublished !== undefined && !!rt.isPublished !== !!lt.isPublished)
+                    ? (' · Khác trạng thái Xuất bản trên Drive (' + (rt.isPublished ? 'Đã xuất bản' : 'Chưa xuất bản') + ')')
+                    : '';
+                machineNote = 'Nội dung trên máy khớp 100% với Drive · Máy này đang để ' + pubLabel + ' (' + localCountLabel + ')' + pubDiffNote + '.';
+            }
+            return {
+                driveStatus: driveStatus,
+                localPubStatus: localPubStatus,
+                localHasPayload: localHasPayload,
+                localQ: localQ,
+                localHs: localHs,
+                machineNote: machineNote,
+                driveTime: driveTime,
+                defaultChecked: (!useAll && driveStatus !== 'matched')
+            };
+        }
+
         function openFolderPullDialog(folder) {
             if (!folder || !folder.id) return;
             var gb = window.GasBridge;
@@ -13210,22 +13265,50 @@ const COLS = 24;
 
             var dlg = document.createElement('div');
             dlg.id = 'lib-folder-sync-modal';
-            dlg.style.cssText = 'position:fixed;inset:0;z-index:10060;background:rgba(15,23,42,.65);display:flex;align-items:center;justify-content:center;padding:16px;';
+            dlg.style.cssText = 'position:fixed;inset:0;z-index:10060;background:rgba(15,23,42,.65);display:flex;align-items:center;justify-content:center;padding:14px;';
             dlg.innerHTML =
-                '<div style="width:min(580px,96vw);max-height:86vh;background:#fff;border-radius:16px;padding:18px;box-shadow:0 24px 60px rgba(0,0,0,.35);display:flex;flex-direction:column;gap:10px;color:#0f172a;">' +
+                '<div style="width:min(680px,96vw);max-height:90vh;background:#fff;border-radius:16px;padding:18px;box-shadow:0 24px 60px rgba(0,0,0,.35);display:flex;flex-direction:column;gap:10px;color:#0f172a;">' +
                 '  <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">' +
                 '    <div style="font-size:16px;font-weight:900;color:#0f766e;">⬇️ Kéo đề từ Drive · ' + escFolderSyncHtml(folder.name || 'Thư mục') + '</div>' +
                 '    <button type="button" id="lfs-close-x" style="padding:4px 10px;border-radius:8px;border:1px solid #cbd5e1;background:#f8fafc;font-weight:800;cursor:pointer;">✕</button>' +
                 '  </div>' +
                 '  <div id="lfs-status" style="font-size:12px;font-weight:700;color:#1d4ed8;background:#eff6ff;padding:8px 10px;border-radius:8px;">⏳ Đang tải danh sách đề trên Drive...</div>' +
-                '  <div style="display:flex;gap:8px;">' +
-                '    <button type="button" id="lfs-sel-all" style="padding:5px 10px;border-radius:8px;border:1px solid #cbd5e1;background:#f8fafc;font-size:12px;font-weight:700;cursor:pointer;">✓ Chọn tất cả</button>' +
-                '    <button type="button" id="lfs-sel-none" style="padding:5px 10px;border-radius:8px;border:1px solid #cbd5e1;background:#f8fafc;font-size:12px;font-weight:700;cursor:pointer;">Bỏ chọn</button>' +
+                '  <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;">' +
+                '    <input type="text" id="lfs-search" placeholder="🔍 Tìm nhanh tên đề..." style="flex:1;min-width:180px;padding:6px 10px;border-radius:8px;border:1px solid #cbd5e1;font-size:12px;outline:none;">' +
+                '    <label style="display:flex;align-items:center;gap:5px;font-size:12px;font-weight:700;color:#334155;cursor:pointer;user-select:none;">' +
+                '      <input type="checkbox" id="lfs-show-all" style="width:15px;height:15px;"> Hiện tất cả đề trên Drive' +
+                '    </label>' +
                 '  </div>' +
-                '  <div id="lfs-list" style="display:flex;flex-direction:column;gap:8px;overflow:auto;max-height:46vh;padding-right:4px;"></div>' +
-                '  <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px;">' +
+                '  <div id="lfs-filter-drive" style="display:flex;flex-wrap:wrap;gap:5px;align-items:center;">' +
+                '    <span style="font-size:11px;font-weight:800;color:#64748b;margin-right:2px;">So với Drive:</span>' +
+                '    <button type="button" class="lfs-df-btn" data-df="all" style="padding:4px 9px;border-radius:999px;border:1px solid #0f766e;background:#0f766e;color:#fff;font-size:11px;font-weight:800;cursor:pointer;">Tất cả</button>' +
+                '    <button type="button" class="lfs-df-btn" data-df="new" style="padding:4px 9px;border-radius:999px;border:1px solid #cbd5e1;background:#f8fafc;color:#334155;font-size:11px;font-weight:700;cursor:pointer;">Mới trên Drive</button>' +
+                '    <button type="button" class="lfs-df-btn" data-df="updated" style="padding:4px 9px;border-radius:999px;border:1px solid #cbd5e1;background:#f8fafc;color:#334155;font-size:11px;font-weight:700;cursor:pointer;">Cập nhật mới</button>' +
+                '    <button type="button" class="lfs-df-btn" data-df="empty_local" style="padding:4px 9px;border-radius:999px;border:1px solid #cbd5e1;background:#f8fafc;color:#334155;font-size:11px;font-weight:700;cursor:pointer;">Chưa tải nội dung</button>' +
+                '    <button type="button" class="lfs-df-btn" data-df="matched" style="padding:4px 9px;border-radius:999px;border:1px solid #cbd5e1;background:#f8fafc;color:#334155;font-size:11px;font-weight:700;cursor:pointer;">Đã khớp</button>' +
+                '  </div>' +
+                '  <div id="lfs-filter-local" style="display:flex;flex-wrap:wrap;gap:5px;align-items:center;">' +
+                '    <span style="font-size:11px;font-weight:800;color:#64748b;margin-right:2px;">Trên máy này:</span>' +
+                '    <button type="button" class="lfs-lf-btn" data-lf="all" style="padding:4px 9px;border-radius:999px;border:1px solid #1d4ed8;background:#1d4ed8;color:#fff;font-size:11px;font-weight:800;cursor:pointer;">Tất cả máy</button>' +
+                '    <button type="button" class="lfs-lf-btn" data-lf="unpublished" style="padding:4px 9px;border-radius:999px;border:1px solid #cbd5e1;background:#f8fafc;color:#334155;font-size:11px;font-weight:700;cursor:pointer;">Chưa xuất bản</button>' +
+                '    <button type="button" class="lfs-lf-btn" data-lf="published" style="padding:4px 9px;border-radius:999px;border:1px solid #cbd5e1;background:#f8fafc;color:#334155;font-size:11px;font-weight:700;cursor:pointer;">Đã xuất bản</button>' +
+                '    <button type="button" class="lfs-lf-btn" data-lf="has_content" style="padding:4px 9px;border-radius:999px;border:1px solid #cbd5e1;background:#f8fafc;color:#334155;font-size:11px;font-weight:700;cursor:pointer;">Đã có nội dung</button>' +
+                '    <button type="button" class="lfs-lf-btn" data-lf="no_content" style="padding:4px 9px;border-radius:999px;border:1px solid #cbd5e1;background:#f8fafc;color:#334155;font-size:11px;font-weight:700;cursor:pointer;">Chưa có nội dung</button>' +
+                '  </div>' +
+                '  <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;">' +
+                '    <div style="display:flex;gap:8px;">' +
+                '      <button type="button" id="lfs-sel-all" style="padding:5px 10px;border-radius:8px;border:1px solid #cbd5e1;background:#f8fafc;font-size:12px;font-weight:700;cursor:pointer;">✓ Chọn tất cả (đang lọc)</button>' +
+                '      <button type="button" id="lfs-sel-none" style="padding:5px 10px;border-radius:8px;border:1px solid #cbd5e1;background:#f8fafc;font-size:12px;font-weight:700;cursor:pointer;">Bỏ chọn</button>' +
+                '    </div>' +
+                '    <span id="lfs-visible-count" style="font-size:11px;font-weight:700;color:#64748b;"></span>' +
+                '  </div>' +
+                '  <div id="lfs-list" style="display:flex;flex-direction:column;gap:8px;overflow:auto;max-height:42vh;padding-right:4px;"></div>' +
+                '  <label style="display:flex;align-items:center;gap:7px;padding:7px 10px;border-radius:8px;background:#f0fdf4;border:1px solid #bbf7d0;font-size:12px;font-weight:700;color:#166534;cursor:pointer;">' +
+                '    <input type="checkbox" id="lfs-preserve-pub" checked style="width:16px;height:16px;"> Giữ nguyên trạng thái Xuất bản/Chưa xuất bản hiện tại của máy này khi kéo đề đã có' +
+                '  </label>' +
+                '  <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:2px;">' +
                 '    <button type="button" id="lfs-cancel" style="padding:8px 14px;border-radius:10px;border:1px solid #cbd5e1;background:#f1f5f9;font-weight:800;cursor:pointer;">Đóng</button>' +
-                '    <button type="button" id="lfs-confirm" style="padding:8px 16px;border-radius:10px;border:none;background:linear-gradient(90deg,#0d9488,#059669);color:#fff;font-weight:800;cursor:pointer;">⬇️ Kéo các đề đã chọn</button>' +
+                '    <button type="button" id="lfs-confirm" style="padding:8px 16px;border-radius:10px;border:none;background:linear-gradient(90deg,#0d9488,#059669);color:#fff;font-weight:800;cursor:pointer;">⬇️ Kéo các đề đã chọn (0)</button>' +
                 '  </div>' +
                 '</div>';
             document.body.appendChild(dlg);
@@ -13236,60 +13319,172 @@ const COLS = 24;
 
             var listEl = dlg.querySelector('#lfs-list');
             var stEl = dlg.querySelector('#lfs-status');
+            var visCountEl = dlg.querySelector('#lfs-visible-count');
+            var btnOk = dlg.querySelector('#lfs-confirm');
+            var showAllChk = dlg.querySelector('#lfs-show-all');
+            var searchEl = dlg.querySelector('#lfs-search');
 
             var localMap = {};
-            savedTopics.forEach(function (lt) { if (lt && lt.id) localMap[String(lt.id)] = lt; });
+            function rebuildLocalMap() {
+                localMap = {};
+                var cur = (typeof savedTopics !== 'undefined' && Array.isArray(savedTopics)) ? savedTopics : [];
+                cur.forEach(function (lt) { if (lt && lt.id) localMap[String(lt.id)] = lt; });
+            }
+            rebuildLocalMap();
 
-            var showAllChk = dlg.querySelector('#lfs-show-all');
             var _matchedDriveList = [];
             var _allDriveList = [];
+            var _driveFilter = 'all';
+            var _localFilter = 'all';
+            var _searchQuery = '';
+            var _selectedIds = {};
+            var _initializedChecks = false;
+
+            function updateConfirmBtnLabel() {
+                var cnt = Object.keys(_selectedIds).filter(function (k) { return !!_selectedIds[k]; }).length;
+                btnOk.textContent = '⬇️ Kéo các đề đã chọn (' + cnt + ')';
+            }
+
+            function styleFilterButtons() {
+                Array.prototype.slice.call(dlg.querySelectorAll('.lfs-df-btn')).forEach(function (b) {
+                    var active = b.getAttribute('data-df') === _driveFilter;
+                    b.style.background = active ? '#0f766e' : '#f8fafc';
+                    b.style.color = active ? '#fff' : '#334155';
+                    b.style.borderColor = active ? '#0f766e' : '#cbd5e1';
+                    b.style.fontWeight = active ? '800' : '700';
+                });
+                Array.prototype.slice.call(dlg.querySelectorAll('.lfs-lf-btn')).forEach(function (b) {
+                    var active = b.getAttribute('data-lf') === _localFilter;
+                    b.style.background = active ? '#1d4ed8' : '#f8fafc';
+                    b.style.color = active ? '#fff' : '#334155';
+                    b.style.borderColor = active ? '#1d4ed8' : '#cbd5e1';
+                    b.style.fontWeight = active ? '800' : '700';
+                });
+            }
+
             function renderPullRows(useAll) {
                 var rList = useAll ? _allDriveList : _matchedDriveList;
                 if (!rList.length) {
                     listEl.innerHTML = '';
+                    visCountEl.textContent = '0 đề';
                     stEl.style.color = '#b45309'; stEl.style.background = '#fef3c7';
                     stEl.textContent = _allDriveList.length
                         ? ('Thư mục này chưa có đề khớp trên Drive (toàn Drive đang có ' + _allDriveList.length + ' đề — tích "Hiện tất cả đề trên Drive" để xem).')
                         : 'Chưa có đề nào trên Google Drive.';
+                    updateConfirmBtnLabel();
                     return;
                 }
                 stEl.style.color = '#1d4ed8'; stEl.style.background = '#eff6ff';
-                var newCnt = 0, updCnt = 0, sameCnt = 0;
-                listEl.innerHTML = rList.map(function (rt) {
+                var counts = { new: 0, updated: 0, empty_local: 0, matched: 0, pub: 0, unpub: 0 };
+                var enriched = rList.map(function (rt) {
                     var lt = localMap[String(rt.id)];
-                    var localHash = (lt && typeof gb.computeTopicSyncHash === 'function') ? gb.computeTopicSyncHash(lt) : '';
-                    var badgeHtml = '';
-                    var autoChk = false;
-                    var localHasPayload = Boolean(lt && ((Array.isArray(lt.questions) && lt.questions.length > 0) || (Array.isArray(lt.hsSlideKeys) && lt.hsSlideKeys.length > 0)));
-                    if (!lt) {
-                        newCnt++;
-                        autoChk = !useAll;
-                        badgeHtml = '<span style="background:#dcfce7;color:#166534;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:800;">Mới trên Drive</span>';
-                    } else if (!localHasPayload) {
-                        updCnt++;
-                        autoChk = !useAll;
-                        badgeHtml = '<span style="background:#fef3c7;color:#92400e;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:800;">Chưa tải nội dung</span>';
-                    } else if (!rt.syncHash || !localHash || rt.syncHash !== localHash) {
-                        updCnt++;
-                        autoChk = !useAll;
-                        badgeHtml = '<span style="background:#fef3c7;color:#92400e;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:800;">Cập nhật mới</span>';
+                    var info = classifyDrivePullItem(rt, lt, useAll, gb);
+                    counts[info.driveStatus] = (counts[info.driveStatus] || 0) + 1;
+                    if (info.localPubStatus === 'published') counts.pub++;
+                    else if (info.localPubStatus === 'unpublished') counts.unpub++;
+                    if (!_initializedChecks && info.defaultChecked) {
+                        _selectedIds[String(rt.id)] = true;
+                    }
+                    return { rt: rt, lt: lt, info: info };
+                });
+                _initializedChecks = true;
+
+                var qNorm = String(_searchQuery || '').trim().toLowerCase();
+                var filtered = enriched.filter(function (row) {
+                    var info = row.info;
+                    if (_driveFilter !== 'all' && info.driveStatus !== _driveFilter) return false;
+                    if (_localFilter === 'unpublished' && info.localPubStatus !== 'unpublished') return false;
+                    if (_localFilter === 'published' && info.localPubStatus !== 'published') return false;
+                    if (_localFilter === 'has_content' && !info.localHasPayload) return false;
+                    if (_localFilter === 'no_content' && info.localHasPayload) return false;
+                    if (qNorm) {
+                        var nameText = String((row.rt.subtitle || row.rt.title || '') + ' ' + (row.rt._driveFolderLabel || '')).toLowerCase();
+                        if (nameText.indexOf(qNorm) === -1) return false;
+                    }
+                    return true;
+                });
+
+                stEl.textContent = '✓ Drive: ' + rList.length + ' đề (Mới: ' + counts.new + ' · Cập nhật: ' + counts.updated + ' · Chưa tải ND: ' + counts.empty_local + ' · Khớp: ' + counts.matched + ') · Trên máy: Đã XB ' + counts.pub + ' / Chưa XB ' + counts.unpub + '.';
+                visCountEl.textContent = 'Đang hiện ' + filtered.length + '/' + rList.length + ' đề';
+
+                if (!filtered.length) {
+                    listEl.innerHTML = '<div style="padding:18px;text-align:center;font-size:12px;color:#64748b;background:#f8fafc;border-radius:10px;border:1px dashed #cbd5e1;">Không có đề nào khớp bộ lọc đang chọn.</div>';
+                    updateConfirmBtnLabel();
+                    return;
+                }
+
+                listEl.innerHTML = filtered.map(function (row) {
+                    var rt = row.rt;
+                    var info = row.info;
+                    var tid = String(rt.id);
+                    var isChecked = !!_selectedIds[tid];
+                    var driveBadge = '';
+                    if (info.driveStatus === 'new') {
+                        driveBadge = '<span style="background:#dcfce7;color:#166534;padding:2px 8px;border-radius:999px;font-size:10px;font-weight:800;">Mới trên Drive</span>';
+                    } else if (info.driveStatus === 'empty_local') {
+                        driveBadge = '<span style="background:#ffedd5;color:#9a3412;padding:2px 8px;border-radius:999px;font-size:10px;font-weight:800;">Chưa tải nội dung</span>';
+                    } else if (info.driveStatus === 'updated') {
+                        driveBadge = '<span style="background:#fef3c7;color:#92400e;padding:2px 8px;border-radius:999px;font-size:10px;font-weight:800;">Cập nhật mới</span>';
                     } else {
-                        sameCnt++;
-                        autoChk = false;
-                        badgeHtml = '<span style="background:#e2e8f0;color:#475569;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:800;">Đã có (khớp)</span>';
+                        driveBadge = '<span style="background:#e2e8f0;color:#475569;padding:2px 8px;border-radius:999px;font-size:10px;font-weight:800;">Đã khớp nội dung</span>';
+                    }
+                    var machineBadges = '';
+                    if (info.localPubStatus === 'published') {
+                        machineBadges += '<span style="background:#dbeafe;color:#1e40af;padding:2px 7px;border-radius:999px;font-size:10px;font-weight:800;">Máy: Đã xuất bản</span>';
+                    } else if (info.localPubStatus === 'unpublished') {
+                        machineBadges += '<span style="background:#fef9c3;color:#854d0e;padding:2px 7px;border-radius:999px;font-size:10px;font-weight:800;">Máy: Chưa xuất bản</span>';
+                    } else {
+                        machineBadges += '<span style="background:#f1f5f9;color:#64748b;padding:2px 7px;border-radius:999px;font-size:10px;font-weight:800;">Máy: Chưa có</span>';
                     }
                     var originTag = (useAll && rt._driveFolderLabel) ? (' · 📁 ' + escFolderSyncHtml(rt._driveFolderLabel)) : '';
-                    return '<label style="display:flex;align-items:center;gap:10px;padding:8px 10px;border-radius:10px;border:1px solid #e2e8f0;background:#f8fafc;cursor:pointer;">' +
-                        '<input type="checkbox" class="lfs-chk" value="' + escFolderSyncHtml(rt.id) + '"' + (autoChk ? ' checked' : '') + ' style="width:17px;height:17px;">' +
+                    return '<label style="display:flex;align-items:flex-start;gap:10px;padding:9px 10px;border-radius:10px;border:1px solid #e2e8f0;background:#f8fafc;cursor:pointer;">' +
+                        '<input type="checkbox" class="lfs-chk" value="' + escFolderSyncHtml(tid) + '"' + (isChecked ? ' checked' : '') + ' style="width:17px;height:17px;margin-top:2px;">' +
                         '<div style="flex:1;min-width:0;">' +
-                        '  <div style="font-size:13px;font-weight:800;color:#0f172a;word-break:break-word;">' + escFolderSyncHtml(rt.subtitle || rt.title || 'Đề trên Drive') + '</div>' +
-                        '  <div style="font-size:11px;color:#64748b;">' + (rt.qCount || 0) + ' câu' + (rt.isMinMapDeck ? ' · MinMap' : '') + originTag + '</div>' +
-                        '</div>' + badgeHtml + '</label>';
+                        '  <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px;">' +
+                        '    <div style="font-size:13px;font-weight:800;color:#0f172a;word-break:break-word;">' + escFolderSyncHtml(rt.subtitle || rt.title || 'Đề trên Drive') + '</div>' +
+                        '    <div style="display:flex;flex-wrap:wrap;gap:4px;">' + driveBadge + machineBadges + '</div>' +
+                        '  </div>' +
+                        '  <div style="font-size:11px;color:#64748b;margin-top:2px;">Drive: ' + (rt.qCount || 0) + ' câu' + (rt.isMinMapDeck ? ' · MinMap' : '') + originTag + '</div>' +
+                        '  <div style="font-size:11px;color:#0f766e;margin-top:3px;font-weight:600;">📝 ' + escFolderSyncHtml(info.machineNote) + '</div>' +
+                        '</div></label>';
                 }).join('');
-                stEl.textContent = '✓ Đang hiện ' + rList.length + ' đề trên Drive · Mới: ' + newCnt + ' · Cập nhật mới: ' + updCnt + ' · Đã có (khớp): ' + sameCnt + '.';
+
+                Array.prototype.slice.call(listEl.querySelectorAll('.lfs-chk')).forEach(function (chk) {
+                    chk.onchange = function () {
+                        if (chk.checked) _selectedIds[chk.value] = true;
+                        else delete _selectedIds[chk.value];
+                        updateConfirmBtnLabel();
+                    };
+                });
+                updateConfirmBtnLabel();
+            }
+
+            Array.prototype.slice.call(dlg.querySelectorAll('.lfs-df-btn')).forEach(function (b) {
+                b.onclick = function () {
+                    _driveFilter = b.getAttribute('data-df') || 'all';
+                    styleFilterButtons();
+                    renderPullRows(!!showAllChk.checked);
+                };
+            });
+            Array.prototype.slice.call(dlg.querySelectorAll('.lfs-lf-btn')).forEach(function (b) {
+                b.onclick = function () {
+                    _localFilter = b.getAttribute('data-lf') || 'all';
+                    styleFilterButtons();
+                    renderPullRows(!!showAllChk.checked);
+                };
+            });
+            if (searchEl) {
+                searchEl.oninput = function () {
+                    _searchQuery = searchEl.value || '';
+                    renderPullRows(!!showAllChk.checked);
+                };
             }
             if (showAllChk) {
-                showAllChk.onchange = function () { renderPullRows(!!showAllChk.checked); };
+                showAllChk.onchange = function () {
+                    _initializedChecks = false;
+                    _selectedIds = {};
+                    renderPullRows(!!showAllChk.checked);
+                };
             }
             gb.listDriveTopicsInFolder(folder.id, folder.name).then(function (res) {
                 if (!res || !res.ok) {
@@ -13305,35 +13500,47 @@ const COLS = 24;
             });
 
             dlg.querySelector('#lfs-sel-all').onclick = function () {
-                Array.prototype.slice.call(dlg.querySelectorAll('.lfs-chk')).forEach(function (c) { c.checked = true; });
+                Array.prototype.slice.call(listEl.querySelectorAll('.lfs-chk')).forEach(function (c) {
+                    c.checked = true;
+                    _selectedIds[c.value] = true;
+                });
+                updateConfirmBtnLabel();
             };
             dlg.querySelector('#lfs-sel-none').onclick = function () {
-                Array.prototype.slice.call(dlg.querySelectorAll('.lfs-chk')).forEach(function (c) { c.checked = false; });
+                Array.prototype.slice.call(listEl.querySelectorAll('.lfs-chk')).forEach(function (c) {
+                    c.checked = false;
+                    delete _selectedIds[c.value];
+                });
+                updateConfirmBtnLabel();
             };
             dlg.querySelector('#lfs-confirm').onclick = function () {
-                var selectedIds = Array.prototype.slice.call(dlg.querySelectorAll('.lfs-chk'))
-                    .filter(function (c) { return c.checked; })
-                    .map(function (c) { return c.value; });
+                var selectedIds = Object.keys(_selectedIds).filter(function (k) { return !!_selectedIds[k]; });
                 if (!selectedIds.length) {
                     stEl.style.color = '#b45309'; stEl.style.background = '#fef3c7';
                     stEl.textContent = '⚠️ Hãy tick chọn ít nhất 1 đề để kéo về máy.';
                     return;
                 }
-                var btnOk = dlg.querySelector('#lfs-confirm');
+                var preservePubChk = dlg.querySelector('#lfs-preserve-pub');
+                var preserveLocalPub = preservePubChk ? !!preservePubChk.checked : true;
                 btnOk.disabled = true;
                 stEl.style.color = '#1d4ed8'; stEl.style.background = '#eff6ff';
                 stEl.textContent = '⏳ Đang kéo ' + selectedIds.length + ' đề từ Drive...';
                 try {
                     gb.pullSelectedTopicsFromDrive(selectedIds, function (p) {
                         if (p) stEl.textContent = '⏳ Đang kéo: ' + (p.done || 0) + '/' + (p.total || 0) + ' đề...';
-                    }, folder.id).then(function (r) {
+                    }, folder.id, { preserveLocalPublished: preserveLocalPub }).then(function (r) {
                         btnOk.disabled = false;
+                        if (r && r.ok) {
+                            rebuildLocalMap();
+                            _selectedIds = {};
+                            renderPullRows(!!showAllChk.checked);
+                        }
                         if (r && r.ok && r.warning) {
                             stEl.style.color = '#b45309'; stEl.style.background = '#fef3c7';
                             stEl.textContent = '⚠️ ' + r.warning;
                         } else if (r && r.ok) {
                             stEl.style.color = '#047857'; stEl.style.background = '#ecfdf5';
-                            stEl.textContent = '✅ Đã kéo xong ' + (r.pulledCount || 0) + ' đề về thư mục!';
+                            stEl.textContent = '✅ Đã kéo xong ' + (r.pulledCount || 0) + ' đề về thư mục! (Trạng thái Xuất bản máy: ' + (preserveLocalPub ? 'đã giữ nguyên' : 'đã lấy theo Drive') + ')';
                         } else {
                             stEl.style.color = '#b91c1c'; stEl.style.background = '#fef2f2';
                             stEl.textContent = '❌ ' + ((r && r.error) || 'Lỗi kéo đề từ Drive');
@@ -13377,7 +13584,8 @@ const COLS = 24;
 
         window.LTDFolderSync = {
             openFolderPushDialog: openFolderPushDialog,
-            openFolderPullDialog: openFolderPullDialog
+            openFolderPullDialog: openFolderPullDialog,
+            classifyDrivePullItem: classifyDrivePullItem
         };
 
         function renderLibraryList() {

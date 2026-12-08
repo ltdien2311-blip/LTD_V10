@@ -4358,6 +4358,31 @@
         return core.length + '_' + fnv1a32(core);
     }
 
+    function computeTopicContentHash(t) {
+        if (!t || typeof t !== 'object') return '';
+        var img = String(t.minMapImgDataUrl || '');
+        var imgSig = img ? (img.length + ':' + img.slice(0, 32) + ':' + img.slice(-32)) : '';
+        var core = JSON.stringify({
+            title: String(t.title || ''),
+            subtitle: String(t.subtitle || ''),
+            subject: String(t.subject || ''),
+            grade: String(t.grade || ''),
+            folderId: t.folderId || null,
+            allowStudentPdf: !!t.allowStudentPdf,
+            studentPdfKey: t.studentPdfKey || '',
+            studentPdfUrl: t.studentPdfUrl || '',
+            teacherDocxKey: t.teacherDocxKey || '',
+            videoUrl: t.videoUrl || '',
+            isMinMapDeck: !!t.isMinMapDeck,
+            minMapRole: t.minMapRole || '',
+            minMapMarkdown: String(t.minMapMarkdown || ''),
+            hsSlideKeys: Array.isArray(t.hsSlideKeys) ? t.hsSlideKeys : [],
+            questions: Array.isArray(t.questions) ? t.questions : [],
+            imgSig: imgSig
+        });
+        return core.length + '_' + fnv1a32(core);
+    }
+
     function buildLightLibIndex(topics, folders, deletedIds) {
         var lightTopics = (Array.isArray(topics) ? topics : []).filter(Boolean).map(function (t) {
             return {
@@ -4371,7 +4396,9 @@
                 isMinMapDeck: !!t.isMinMapDeck,
                 minMapRole: t.minMapRole || '',
                 updatedAt: Number(t.updatedAt || 0),
+                isPublished: !!t.isPublished,
                 syncHash: computeTopicSyncHash(t),
+                contentHash: computeTopicContentHash(t),
                 qCount: Array.isArray(t.questions) ? t.questions.length : 0,
                 hsCount: Array.isArray(t.hsSlideKeys) ? t.hsSlideKeys.length : 0
             };
@@ -4580,7 +4607,7 @@
         });
     }
 
-    function pullSelectedTopicsFromDrive(topicIds, onProgress, targetFolderId) {
+    function pullSelectedTopicsFromDrive(topicIds, onProgress, targetFolderId, options) {
         if (!isGasEnabled()) return Promise.resolve({ ok: false, error: 'Chưa gắn link Apps Script.' });
         var ids = (Array.isArray(topicIds) ? topicIds : []).map(function (id) { return String(id || ''); }).filter(Boolean);
         if (!ids.length) return Promise.resolve({ ok: false, error: 'Chưa chọn đề nào để kéo từ Drive.' });
@@ -4647,6 +4674,11 @@
                     var existing = idx >= 0 ? list[idx] : null;
                     var resolvedFolderId = (targetFolderId ? String(targetFolderId) : '') || idxTopicFolderMap[String(pt.id)] || (existing && existing.folderId) || pt.folderId || '';
                     if (resolvedFolderId) pt.folderId = resolvedFolderId;
+                    var preserveLocalPub = !(options && options.preserveLocalPublished === false);
+                    if (existing && preserveLocalPub) {
+                        pt.isPublished = !!existing.isPublished;
+                        if (existing.publishScope !== undefined) pt.publishScope = existing.publishScope;
+                    }
                     if (idx >= 0) list[idx] = pt;
                     else list.push(pt);
                 });
@@ -5874,6 +5906,7 @@
         getTopicOutboxCount: getTopicOutboxCount,
         flushTopicOutbox: flushTopicOutbox,
         computeTopicSyncHash: computeTopicSyncHash,
+        computeTopicContentHash: computeTopicContentHash,
         listDriveTopicsInFolder: listDriveTopicsInFolder,
         pushSelectedTopicsToDrive: pushSelectedTopicsToDrive,
         pullSelectedTopicsFromDrive: pullSelectedTopicsFromDrive,

@@ -3021,58 +3021,114 @@
             saveDecksMeta();
             renderDeckDrawer();
         }
+        function classifyMinMapPullItem(dk, localDeck) {
+            var driveGv = Number(dk && dk.slideCount != null ? dk.slideCount : 0);
+            var driveHs = Number(dk && dk.hsSlideCount != null ? dk.hsSlideCount : 0);
+            var gRaw = String((dk && (dk.bucket || dk.grade)) || '').trim();
+            var gradeKey = /10/.test(gRaw) ? '10' : (/11/.test(gRaw) ? '11' : (/12/.test(gRaw) ? '12' : 'other'));
+            var gradeLabel = gradeKey === '10' ? 'Khối 10' : (gradeKey === '11' ? 'Khối 11' : (gradeKey === '12' ? 'Khối 12' : (gRaw === 'Khac' ? 'Khác' : '')));
+            var isDup = !!localDeck;
+            var localGv = 0, localHs = 0, isPageDiff = false, status = 'new', machineNote = '';
+            if (!localDeck) {
+                machineNote = 'Máy này chưa có bài giảng này.';
+            } else {
+                localGv = Array.isArray(localDeck.slides) ? localDeck.slides.length : Number(localDeck.slideCount || 0);
+                localHs = Array.isArray(localDeck.hsSlides) ? localDeck.hsSlides.length : Number(localDeck.hsSlideCount || 0);
+                isPageDiff = (localGv !== driveGv || localHs !== driveHs);
+                status = isPageDiff ? 'diff' : 'matched';
+                machineNote = 'Trên máy: ' + localGv + ' GV · ' + localHs + ' HS (' + (isPageDiff ? 'lệch số trang với Drive' : 'khớp số trang Drive') + ').';
+            }
+            return {
+                gradeKey: gradeKey,
+                gradeLabel: gradeLabel,
+                isDup: isDup,
+                isPageDiff: isPageDiff,
+                status: status,
+                driveGv: driveGv,
+                driveHs: driveHs,
+                localGv: localGv,
+                localHs: localHs,
+                machineNote: machineNote
+            };
+        }
+
         function openPullPickerDialog(remoteDecks) {
             var oldDlg = $('#mm-pull-picker-modal');
             if (oldDlg && oldDlg.parentNode) oldDlg.parentNode.removeChild(oldDlg);
             var localDecks = loadDecksMeta();
             var localByNorm = {};
-            localDecks.forEach(function (ld) { if (ld && ld.name) localByNorm[normDeckTitle(ld.name)] = true; });
+            localDecks.forEach(function (ld) { if (ld && ld.name) localByNorm[normDeckTitle(ld.name)] = ld; });
             var dlg = document.createElement('div');
             dlg.id = 'mm-pull-picker-modal';
             dlg.style.cssText = 'position:fixed;inset:0;z-index:10050;background:rgba(2,6,23,.72);display:flex;align-items:center;justify-content:center;padding:16px;';
             var sortedRemoteDecks = (Array.isArray(remoteDecks) ? remoteDecks.slice() : []).sort(function (a, b) {
                 return Number((b && (b.updatedAt || b.createdAt)) || 0) - Number((a && (a.updatedAt || a.createdAt)) || 0);
             });
-            var rowsHtml = sortedRemoteDecks.map(function (dk, idx) {
-                var isDup = !!localByNorm[normDeckTitle(dk.name)];
-                var cnt = Number(dk.slideCount != null ? dk.slideCount : 0);
-                var hsCnt = Number(dk.hsSlideCount != null ? dk.hsSlideCount : 0);
-                var ts = dk.updatedAt ? new Date(dk.updatedAt).toLocaleString('vi-VN') : 'Chưa rõ';
-                var gRaw = String(dk.bucket || dk.grade || '').trim();
-                var gLabel = /10/.test(gRaw) ? 'Khối 10' : (/11/.test(gRaw) ? 'Khối 11' : (/12/.test(gRaw) ? 'Khối 12' : (gRaw === 'Khac' ? 'Khác' : '')));
-                var gBadge = gLabel ? ('<span style="background:#1e40af;color:#dbeafe;padding:1px 6px;border-radius:999px;font-size:10px;font-weight:700;margin-left:6px;">' + escapeHtml(gLabel) + '</span>') : '';
-                var badge = gBadge + (isDup ? '<span style="background:#b45309;color:#fef3c7;padding:1px 6px;border-radius:999px;font-size:10px;font-weight:700;margin-left:6px;">Trùng tên · Ghi đè</span>' : '<span style="background:#065f46;color:#d1fae5;padding:1px 6px;border-radius:999px;font-size:10px;font-weight:700;margin-left:6px;">Mới</span>');
-                return '<div style="display:flex;align-items:center;gap:8px;padding:8px 10px;border-radius:8px;background:#1e293b;border:1px solid #334155;">' +
-                    '<label style="display:flex;align-items:flex-start;gap:10px;flex:1;min-width:0;cursor:pointer;">' +
-                    '<input type="checkbox" class="mm-pull-chk" value="' + escapeHtml(dk.id) + '" style="margin-top:3px;width:16px;height:16px;">' +
-                    '<div style="flex:1;min-width:0;">' +
-                    '<div style="font-size:13px;font-weight:700;color:#f8fafc;word-break:break-word;">' + escapeHtml(dk.name || 'Bài giảng') + badge + '</div>' +
-                    '<div style="font-size:11px;color:#94a3b8;margin-top:2px;">Slide GV: ' + cnt + ' · Phiếu HS: ' + hsCnt + ' · Cập nhật: ' + escapeHtml(ts) + '</div>' +
-                    '</div></label>' +
-                    '<button type="button" class="vp-btn-sm mm-pull-del-one" data-deck-id="' + escapeHtml(dk.id) + '" data-deck-name="' + escapeHtml(dk.name || 'Bài giảng') + '" title="Xóa bài giảng này khỏi Drive" style="background:#7f1d1d;border-color:#ef4444;color:#fecaca;flex-shrink:0;">🗑</button>' +
-                    '</div>';
-            }).join('');
-            dlg.innerHTML = '<div style="width:min(540px,96vw);max-height:84vh;background:#0f172a;border:1px solid #334155;border-radius:14px;padding:16px;color:#f8fafc;display:flex;flex-direction:column;gap:10px;box-shadow:0 24px 60px rgba(0,0,0,.6);">' +
+
+            dlg.innerHTML = '<div style="width:min(640px,96vw);max-height:88vh;background:#0f172a;border:1px solid #334155;border-radius:14px;padding:16px;color:#f8fafc;display:flex;flex-direction:column;gap:10px;box-shadow:0 24px 60px rgba(0,0,0,.6);">' +
                 '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">' +
                 '<div style="font-size:15px;font-weight:800;color:#38bdf8;">⬇️ Chọn bài giảng kéo từ Google Drive</div>' +
                 '<button type="button" id="mm-pull-close-x" class="vp-btn-sm">✕</button></div>' +
-                '<div style="font-size:12px;color:#cbd5e1;">Tick chọn bài giảng cần kéo về soạn tiếp. Các bài giảng tên khác đang soạn trên máy được giữ nguyên 100%.</div>' +
-                '<div style="display:flex;gap:8px;"><button type="button" id="mm-pull-sel-all" class="vp-btn-sm">✓ Chọn tất cả</button><button type="button" id="mm-pull-sel-none" class="vp-btn-sm">Bỏ chọn</button></div>' +
-                '<div id="mm-pull-list" style="display:flex;flex-direction:column;gap:8px;overflow:auto;max-height:48vh;padding-right:4px;">' + rowsHtml + '</div>' +
+                '<div id="mm-pull-summary" style="font-size:12px;color:#cbd5e1;">Tick chọn bài giảng cần kéo về soạn tiếp. Các bài giảng tên khác đang soạn trên máy được giữ nguyên 100%.</div>' +
+                '<input type="text" id="mm-pull-search" placeholder="🔍 Tìm nhanh tên bài giảng..." style="width:100%;padding:6px 10px;border-radius:8px;border:1px solid #334155;background:#1e293b;color:#f8fafc;font-size:12px;outline:none;">' +
+                '<div style="display:flex;flex-wrap:wrap;gap:5px;align-items:center;">' +
+                '  <span style="font-size:11px;font-weight:700;color:#94a3b8;margin-right:2px;">Khối:</span>' +
+                '  <button type="button" class="vp-btn-sm mm-pf-grade" data-grade="all" style="background:#1d4ed8;color:#fff;border-color:#3b82f6;">Tất cả</button>' +
+                '  <button type="button" class="vp-btn-sm mm-pf-grade" data-grade="10">Khối 10</button>' +
+                '  <button type="button" class="vp-btn-sm mm-pf-grade" data-grade="11">Khối 11</button>' +
+                '  <button type="button" class="vp-btn-sm mm-pf-grade" data-grade="12">Khối 12</button>' +
+                '  <button type="button" class="vp-btn-sm mm-pf-grade" data-grade="other">Khác</button>' +
+                '</div>' +
+                '<div style="display:flex;flex-wrap:wrap;gap:5px;align-items:center;">' +
+                '  <span style="font-size:11px;font-weight:700;color:#94a3b8;margin-right:2px;">Trạng thái:</span>' +
+                '  <button type="button" class="vp-btn-sm mm-pf-status" data-st="all" style="background:#0f766e;color:#fff;border-color:#14b8a6;">Tất cả</button>' +
+                '  <button type="button" class="vp-btn-sm mm-pf-status" data-st="new">Mới</button>' +
+                '  <button type="button" class="vp-btn-sm mm-pf-status" data-st="dup">Trùng tên · Ghi đè</button>' +
+                '  <button type="button" class="vp-btn-sm mm-pf-status" data-st="diff">Lệch số trang</button>' +
+                '</div>' +
+                '<div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;">' +
+                '  <div style="display:flex;gap:8px;"><button type="button" id="mm-pull-sel-all" class="vp-btn-sm">✓ Chọn tất cả (đang lọc)</button><button type="button" id="mm-pull-sel-none" class="vp-btn-sm">Bỏ chọn</button></div>' +
+                '  <span id="mm-pull-vis-count" style="font-size:11px;color:#94a3b8;font-weight:700;"></span>' +
+                '</div>' +
+                '<div id="mm-pull-list" style="display:flex;flex-direction:column;gap:8px;overflow:auto;max-height:42vh;padding-right:4px;"></div>' +
                 '<label style="display:flex;align-items:center;gap:8px;font-size:12px;color:#fbbf24;font-weight:700;cursor:pointer;padding:6px 8px;border-radius:8px;background:rgba(245,158,11,.1);border:1px solid rgba(245,158,11,.35);"><input type="checkbox" id="mm-pull-replace-only" style="width:15px;height:15px;"> Chỉ giữ bài được chọn (dọn sạch các bài cũ khác trên máy)</label><div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:8px;margin-top:4px;">' +
                 '<button type="button" id="mm-pull-del-selected" class="vp-btn-sm" style="background:#991b1b;border-color:#ef4444;color:#fee2e2;margin-right:auto;">🗑 Xóa mục đã chọn trên Drive</button>' +
                 '<button type="button" id="mm-pull-cancel" class="vp-btn-sm">Hủy</button>' +
-                '<button type="button" id="mm-pull-confirm" class="vp-btn-sm accent">⬇️ Kéo bài đã chọn</button></div></div>';
+                '<button type="button" id="mm-pull-confirm" class="vp-btn-sm accent">⬇️ Kéo bài đã chọn (0)</button></div></div>';
             modalEl.appendChild(dlg);
+
+            var listEl = dlg.querySelector('#mm-pull-list');
+            var sumEl = dlg.querySelector('#mm-pull-summary');
+            var visEl = dlg.querySelector('#mm-pull-vis-count');
+            var confirmBtn = dlg.querySelector('#mm-pull-confirm');
+            var searchEl = dlg.querySelector('#mm-pull-search');
+            var _gradeFilter = 'all';
+            var _statusFilter = 'all';
+            var _searchQuery = '';
+            var _selectedIds = {};
+
+            function updateConfirmCount() {
+                var cnt = Object.keys(_selectedIds).filter(function (k) { return !!_selectedIds[k]; }).length;
+                confirmBtn.textContent = '⬇️ Kéo bài đã chọn (' + cnt + ')';
+            }
+
+            function styleMmFilters() {
+                Array.prototype.slice.call(dlg.querySelectorAll('.mm-pf-grade')).forEach(function (b) {
+                    var on = b.getAttribute('data-grade') === _gradeFilter;
+                    b.style.background = on ? '#1d4ed8' : '';
+                    b.style.color = on ? '#fff' : '';
+                    b.style.borderColor = on ? '#3b82f6' : '';
+                });
+                Array.prototype.slice.call(dlg.querySelectorAll('.mm-pf-status')).forEach(function (b) {
+                    var on = b.getAttribute('data-st') === _statusFilter;
+                    b.style.background = on ? '#0f766e' : '';
+                    b.style.color = on ? '#fff' : '';
+                    b.style.borderColor = on ? '#14b8a6' : '';
+                });
+            }
+
             function closeDlg() { if (dlg && dlg.parentNode) dlg.parentNode.removeChild(dlg); }
-            dlg.querySelector('#mm-pull-close-x').addEventListener('click', closeDlg);
-            dlg.querySelector('#mm-pull-cancel').addEventListener('click', closeDlg);
-            dlg.querySelector('#mm-pull-sel-all').addEventListener('click', function () {
-                Array.prototype.slice.call(dlg.querySelectorAll('.mm-pull-chk')).forEach(function (c) { c.checked = true; });
-            });
-            dlg.querySelector('#mm-pull-sel-none').addEventListener('click', function () {
-                Array.prototype.slice.call(dlg.querySelectorAll('.mm-pull-chk')).forEach(function (c) { c.checked = false; });
-            });
+
             function handleDeleteDriveDecks(ids, labelText) {
                 if (!ids || !ids.length) {
                     showToast('Hãy chọn ít nhất 1 bài giảng trên Drive để xóa.', 'warning');
@@ -3105,23 +3161,124 @@
                     }
                 });
             }
-            Array.prototype.slice.call(dlg.querySelectorAll('.mm-pull-del-one')).forEach(function (btn) {
-                btn.addEventListener('click', function () {
-                    var did = btn.getAttribute('data-deck-id');
-                    var dname = btn.getAttribute('data-deck-name') || 'bài giảng này';
-                    if (did) handleDeleteDriveDecks([did], 'bài giảng "' + dname + '"');
+
+            function renderDeckRows() {
+                var qNorm = String(_searchQuery || '').trim().toLowerCase();
+                var newCnt = 0, dupCnt = 0, diffCnt = 0;
+                var enriched = sortedRemoteDecks.map(function (dk) {
+                    var localDeck = localByNorm[normDeckTitle(dk.name)];
+                    var info = classifyMinMapPullItem(dk, localDeck);
+                    if (!info.isDup) newCnt++; else dupCnt++;
+                    if (info.isPageDiff) diffCnt++;
+                    return { dk: dk, info: info };
+                });
+                sumEl.textContent = 'Drive có ' + sortedRemoteDecks.length + ' bài giảng · Mới: ' + newCnt + ' · Trùng tên: ' + dupCnt + ' · Lệch số trang: ' + diffCnt + '.';
+
+                var filtered = enriched.filter(function (row) {
+                    var info = row.info;
+                    if (_gradeFilter !== 'all' && info.gradeKey !== _gradeFilter) return false;
+                    if (_statusFilter === 'new' && info.isDup) return false;
+                    if (_statusFilter === 'dup' && !info.isDup) return false;
+                    if (_statusFilter === 'diff' && !info.isPageDiff) return false;
+                    if (qNorm && String(row.dk.name || '').toLowerCase().indexOf(qNorm) === -1) return false;
+                    return true;
+                });
+
+                visEl.textContent = 'Đang hiện ' + filtered.length + '/' + sortedRemoteDecks.length + ' bài';
+
+                if (!filtered.length) {
+                    listEl.innerHTML = '<div style="padding:16px;text-align:center;color:#94a3b8;font-size:12px;border:1px dashed #334155;border-radius:8px;">Không có bài giảng nào khớp bộ lọc.</div>';
+                    updateConfirmCount();
+                    return;
+                }
+
+                listEl.innerHTML = filtered.map(function (row) {
+                    var dk = row.dk;
+                    var info = row.info;
+                    var did = String(dk.id || '');
+                    var ts = dk.updatedAt ? new Date(dk.updatedAt).toLocaleString('vi-VN') : 'Chưa rõ';
+                    var gBadge = info.gradeLabel ? ('<span style="background:#1e40af;color:#dbeafe;padding:1px 6px;border-radius:999px;font-size:10px;font-weight:700;margin-left:6px;">' + escapeHtml(info.gradeLabel) + '</span>') : '';
+                    var dupBadge = info.isDup
+                        ? '<span style="background:#b45309;color:#fef3c7;padding:1px 6px;border-radius:999px;font-size:10px;font-weight:700;margin-left:6px;">Trùng tên · Ghi đè</span>'
+                        : '<span style="background:#065f46;color:#d1fae5;padding:1px 6px;border-radius:999px;font-size:10px;font-weight:700;margin-left:6px;">Mới</span>';
+                    var diffBadge = info.isPageDiff
+                        ? '<span style="background:#7c2d12;color:#fed7aa;padding:1px 6px;border-radius:999px;font-size:10px;font-weight:700;margin-left:6px;">Lệch trang</span>'
+                        : '';
+                    var isChecked = !!_selectedIds[did];
+                    return '<div style="display:flex;align-items:center;gap:8px;padding:8px 10px;border-radius:8px;background:#1e293b;border:1px solid #334155;">' +
+                        '<label style="display:flex;align-items:flex-start;gap:10px;flex:1;min-width:0;cursor:pointer;">' +
+                        '<input type="checkbox" class="mm-pull-chk" value="' + escapeHtml(did) + '"' + (isChecked ? ' checked' : '') + ' style="margin-top:3px;width:16px;height:16px;">' +
+                        '<div style="flex:1;min-width:0;">' +
+                        '<div style="font-size:13px;font-weight:700;color:#f8fafc;word-break:break-word;">' + escapeHtml(dk.name || 'Bài giảng') + gBadge + dupBadge + diffBadge + '</div>' +
+                        '<div style="font-size:11px;color:#94a3b8;margin-top:2px;">Drive: ' + info.driveGv + ' GV · ' + info.driveHs + ' HS · Cập nhật: ' + escapeHtml(ts) + '</div>' +
+                        '<div style="font-size:11px;color:#38bdf8;margin-top:2px;font-weight:600;">📝 ' + escapeHtml(info.machineNote) + '</div>' +
+                        '</div></label>' +
+                        '<button type="button" class="vp-btn-sm mm-pull-del-one" data-deck-id="' + escapeHtml(did) + '" data-deck-name="' + escapeHtml(dk.name || 'Bài giảng') + '" title="Xóa bài giảng này khỏi Drive" style="background:#7f1d1d;border-color:#ef4444;color:#fecaca;flex-shrink:0;">🗑</button>' +
+                        '</div>';
+                }).join('');
+
+                Array.prototype.slice.call(listEl.querySelectorAll('.mm-pull-chk')).forEach(function (chk) {
+                    chk.addEventListener('change', function () {
+                        if (chk.checked) _selectedIds[chk.value] = true;
+                        else delete _selectedIds[chk.value];
+                        updateConfirmCount();
+                    });
+                });
+                Array.prototype.slice.call(listEl.querySelectorAll('.mm-pull-del-one')).forEach(function (btn) {
+                    btn.addEventListener('click', function () {
+                        var did = btn.getAttribute('data-deck-id');
+                        var dname = btn.getAttribute('data-deck-name') || 'bài giảng này';
+                        if (did) handleDeleteDriveDecks([did], 'bài giảng "' + dname + '"');
+                    });
+                });
+                updateConfirmCount();
+            }
+
+            renderDeckRows();
+
+            Array.prototype.slice.call(dlg.querySelectorAll('.mm-pf-grade')).forEach(function (b) {
+                b.addEventListener('click', function () {
+                    _gradeFilter = b.getAttribute('data-grade') || 'all';
+                    styleMmFilters();
+                    renderDeckRows();
                 });
             });
+            Array.prototype.slice.call(dlg.querySelectorAll('.mm-pf-status')).forEach(function (b) {
+                b.addEventListener('click', function () {
+                    _statusFilter = b.getAttribute('data-st') || 'all';
+                    styleMmFilters();
+                    renderDeckRows();
+                });
+            });
+            if (searchEl) {
+                searchEl.addEventListener('input', function () {
+                    _searchQuery = searchEl.value || '';
+                    renderDeckRows();
+                });
+            }
+
+            dlg.querySelector('#mm-pull-close-x').addEventListener('click', closeDlg);
+            dlg.querySelector('#mm-pull-cancel').addEventListener('click', closeDlg);
+            dlg.querySelector('#mm-pull-sel-all').addEventListener('click', function () {
+                Array.prototype.slice.call(listEl.querySelectorAll('.mm-pull-chk')).forEach(function (c) {
+                    c.checked = true;
+                    _selectedIds[c.value] = true;
+                });
+                updateConfirmCount();
+            });
+            dlg.querySelector('#mm-pull-sel-none').addEventListener('click', function () {
+                Array.prototype.slice.call(listEl.querySelectorAll('.mm-pull-chk')).forEach(function (c) {
+                    c.checked = false;
+                    delete _selectedIds[c.value];
+                });
+                updateConfirmCount();
+            });
             dlg.querySelector('#mm-pull-del-selected').addEventListener('click', function () {
-                var selectedIds = Array.prototype.slice.call(dlg.querySelectorAll('.mm-pull-chk'))
-                    .filter(function (c) { return c.checked; })
-                    .map(function (c) { return c.value || (c.getAttribute ? c.getAttribute('value') : ''); });
+                var selectedIds = Object.keys(_selectedIds).filter(function (k) { return !!_selectedIds[k]; });
                 handleDeleteDriveDecks(selectedIds, selectedIds.length + ' bài giảng đã chọn');
             });
             dlg.querySelector('#mm-pull-confirm').addEventListener('click', function () {
-                var selectedIds = Array.prototype.slice.call(dlg.querySelectorAll('.mm-pull-chk'))
-                    .filter(function (c) { return c.checked; })
-                    .map(function (c) { return c.value || (c.getAttribute ? c.getAttribute('value') : ''); });
+                var selectedIds = Object.keys(_selectedIds).filter(function (k) { return !!_selectedIds[k]; });
                 if (!selectedIds.length) {
                     showToast('Hãy tick chọn ít nhất 1 bài giảng để kéo.', 'warning');
                     return;
