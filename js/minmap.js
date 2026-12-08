@@ -3128,18 +3128,10 @@
             var visEl = dlg.querySelector('#mm-pull-vis-count');
             var confirmBtn = dlg.querySelector('#mm-pull-confirm');
             var searchEl = dlg.querySelector('#mm-pull-search');
-            var activeDk = (_deckState && Array.isArray(_deckState.decks) && _deckState.activeId)
-                ? _deckState.decks.filter(function (d) { return d && String(d.id) === String(_deckState.activeId); })[0]
-                : null;
-            var detectedGrade = detectActiveMinMapGradeKey(activeDk);
-            var hasGradeMatch = detectedGrade !== 'all' && sortedRemoteDecks.some(function (dk) {
-                return classifyMinMapPullItem(dk, null).gradeKey === detectedGrade;
-            });
-            var _gradeFilter = hasGradeMatch ? detectedGrade : 'all';
+            var _gradeFilter = '';
             var _statusFilter = 'all';
             var _searchQuery = '';
             var _selectedIds = {};
-            var _didSmartPreselect = false;
 
             function updateConfirmCount() {
                 var cnt = Object.keys(_selectedIds).filter(function (k) { return !!_selectedIds[k]; }).length;
@@ -3208,23 +3200,22 @@
                 });
                 sumEl.textContent = 'Drive có ' + sortedRemoteDecks.length + ' bài giảng · Mới: ' + newCnt + ' · Trùng tên: ' + dupCnt + ' · Lệch số trang: ' + diffCnt + '.';
 
+                if (!_gradeFilter && _statusFilter === 'all' && !qNorm) {
+                    visEl.textContent = 'Chưa chọn Khối (Drive có ' + sortedRemoteDecks.length + ' bài)';
+                    listEl.innerHTML = '<div style="padding:20px;text-align:center;color:#38bdf8;font-size:13px;font-weight:700;border:1px dashed #334155;border-radius:8px;background:rgba(15,23,42,.5);">👆 Chọn Khối bên trên (Khối 10 / Khối 11 / Khối 12 / Khác hoặc Tất cả) để hiện danh sách bài giảng cần kéo.</div>';
+                    updateConfirmCount();
+                    return;
+                }
+
                 var filtered = sortMinMapPullRowsSmart(enriched.filter(function (row) {
                     var info = row.info;
-                    if (_gradeFilter !== 'all' && info.gradeKey !== _gradeFilter) return false;
+                    if (_gradeFilter && _gradeFilter !== 'all' && info.gradeKey !== _gradeFilter) return false;
                     if (_statusFilter === 'new' && info.isDup) return false;
                     if (_statusFilter === 'dup' && !info.isDup) return false;
                     if (_statusFilter === 'diff' && !info.isPageDiff) return false;
                     if (qNorm && String(row.dk.name || '').toLowerCase().indexOf(qNorm) === -1) return false;
                     return true;
                 }));
-                if (!_didSmartPreselect) {
-                    _didSmartPreselect = true;
-                    filtered.forEach(function (row) {
-                        if (!row.info.isDup || row.info.isPageDiff) {
-                            _selectedIds[String(row.dk.id || '')] = true;
-                        }
-                    });
-                }
 
                 visEl.textContent = 'Đang hiện ' + filtered.length + '/' + sortedRemoteDecks.length + ' bài';
 

@@ -13412,6 +13412,9 @@ const COLS = 24;
             var localHasPayload = Boolean(lt && ((Array.isArray(lt.questions) && lt.questions.length > 0) || (Array.isArray(lt.hsSlideKeys) && lt.hsSlideKeys.length > 0)));
             var localSyncHash = (lt && gb && typeof gb.computeTopicSyncHash === 'function') ? gb.computeTopicSyncHash(lt) : '';
             var localContentHash = (lt && gb && typeof gb.computeTopicContentHash === 'function') ? gb.computeTopicContentHash(lt) : '';
+            var pulledTs = Number((lt && lt._pulledRemoteUpdatedAt) || 0);
+            var remoteTs = Number((rt && rt.updatedAt) || 0);
+            var isPulledCurrent = (pulledTs > 0 && (remoteTs === 0 || remoteTs <= pulledTs));
             var driveStatus = 'matched';
             if (!lt) {
                 driveStatus = 'new';
@@ -13419,6 +13422,8 @@ const COLS = 24;
                 driveStatus = 'empty_local';
             } else if (rt.contentHash && localContentHash) {
                 driveStatus = (rt.contentHash !== localContentHash) ? 'updated' : 'matched';
+            } else if (isPulledCurrent) {
+                driveStatus = 'matched';
             } else if (!rt.syncHash || !localSyncHash || rt.syncHash !== localSyncHash) {
                 driveStatus = 'updated';
             }

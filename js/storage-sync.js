@@ -4204,11 +4204,14 @@
             return Promise.resolve({ ok: false, error: 'Thiếu topic.id.' });
         }
         var pushCore = function (fullTopic) {
+            var cleanTopic = Object.assign({}, fullTopic);
+            delete cleanTopic._pulledRemoteUpdatedAt;
+            delete cleanTopic._pulledRemoteHash;
             return postToPrimaryGas({
                 action: 'saveTopicToDrive',
                 topicId: String(fullTopic.id),
                 driveFolderId: String(fullTopic.driveFolderId || ''),
-                topic: fullTopic
+                topic: cleanTopic
             }, 1).then(function (res) {
                 if (res && res.ok && (res.driveFolderId || res.folderId)) {
                     fullTopic.driveFolderId = String(res.driveFolderId || res.folderId);
@@ -4367,7 +4370,6 @@
             subtitle: String(t.subtitle || ''),
             subject: String(t.subject || ''),
             grade: String(t.grade || ''),
-            folderId: t.folderId || null,
             allowStudentPdf: !!t.allowStudentPdf,
             studentPdfKey: t.studentPdfKey || '',
             studentPdfUrl: t.studentPdfUrl || '',
@@ -4688,9 +4690,13 @@
         return loadLibIndexFromDrive().catch(function () { return null; }).then(function (idxRes) {
             var rFolders = (idxRes && idxRes.ok && idxRes.data && Array.isArray(idxRes.data.folders)) ? idxRes.data.folders : [];
             var idxTopicFolderMap = {};
+            var idxTopicMetaMap = {};
             var rIndexTopics = (idxRes && idxRes.ok && idxRes.data && Array.isArray(idxRes.data.topics)) ? idxRes.data.topics : [];
             rIndexTopics.forEach(function (rt) {
-                if (rt && rt.id && rt.folderId) idxTopicFolderMap[String(rt.id)] = String(rt.folderId);
+                if (rt && rt.id) {
+                    idxTopicMetaMap[String(rt.id)] = rt;
+                    if (rt.folderId) idxTopicFolderMap[String(rt.id)] = String(rt.folderId);
+                }
             });
             if (rFolders.length) {
                 var curFolders = getGlobalVarSafe('libraryFolders', []);
@@ -4752,6 +4758,9 @@
                         pt.isPublished = !!existing.isPublished;
                         if (existing.publishScope !== undefined) pt.publishScope = existing.publishScope;
                     }
+                    var rtMeta = idxTopicMetaMap[String(pt.id)] || {};
+                    pt._pulledRemoteUpdatedAt = Math.max(Number(rtMeta.updatedAt || 0), Number(pt.updatedAt || 0));
+                    pt._pulledRemoteHash = String(rtMeta.contentHash || rtMeta.syncHash || computeTopicContentHash(pt) || '');
                     if (idx >= 0) list[idx] = pt;
                     else list.push(pt);
                 });
