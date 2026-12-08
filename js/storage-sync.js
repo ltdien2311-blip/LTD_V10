@@ -4206,6 +4206,7 @@
         var pushCore = function (fullTopic) {
             var cleanTopic = Object.assign({}, fullTopic);
             delete cleanTopic._pulledRemoteUpdatedAt;
+            delete cleanTopic._pulledBaseUpdatedAt;
             delete cleanTopic._pulledRemoteHash;
             return postToPrimaryGas({
                 action: 'saveTopicToDrive',
@@ -4759,7 +4760,8 @@
                         if (existing.publishScope !== undefined) pt.publishScope = existing.publishScope;
                     }
                     var rtMeta = idxTopicMetaMap[String(pt.id)] || {};
-                    pt._pulledRemoteUpdatedAt = Math.max(Number(rtMeta.updatedAt || 0), Number(pt.updatedAt || 0));
+                    pt._pulledRemoteUpdatedAt = Math.max(Number(rtMeta.updatedAt || 0), Number(pt.updatedAt || 0), 1);
+                    pt._pulledBaseUpdatedAt = Number(pt.updatedAt || 0);
                     pt._pulledRemoteHash = String(rtMeta.contentHash || rtMeta.syncHash || computeTopicContentHash(pt) || '');
                     if (idx >= 0) list[idx] = pt;
                     else list.push(pt);

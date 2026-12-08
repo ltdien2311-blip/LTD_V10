@@ -13053,9 +13053,16 @@ const COLS = 24;
                 defaultChecked = true;
                 machineNote = 'Đề mới trên máy (' + pubLabel + ') — chưa có trên Google Drive.';
             } else {
-                var contentDiff = (rt.contentHash && localContentHash)
-                    ? (rt.contentHash !== localContentHash)
-                    : (!rt.syncHash || !localSyncHash || rt.syncHash !== localSyncHash);
+                var pulledRemoteTs = Number(lt._pulledRemoteUpdatedAt || 0);
+                var pulledBaseTs = Number(lt._pulledBaseUpdatedAt || 0);
+                var localUpdatedTs = Number(lt.updatedAt || 0);
+                var remoteUpdatedTs = Number(rt.updatedAt || 0);
+                var untouchedSincePull = (pulledRemoteTs > 0 && remoteUpdatedTs <= pulledRemoteTs && localUpdatedTs <= Math.max(pulledBaseTs, pulledRemoteTs));
+                var contentDiff = untouchedSincePull
+                    ? false
+                    : ((rt.contentHash && localContentHash)
+                        ? (rt.contentHash !== localContentHash)
+                        : (!rt.syncHash || !localSyncHash || rt.syncHash !== localSyncHash));
                 if (contentDiff) {
                     pushStatus = 'modified_local';
                     defaultChecked = true;
@@ -13420,10 +13427,10 @@ const COLS = 24;
                 driveStatus = 'new';
             } else if (!localHasPayload) {
                 driveStatus = 'empty_local';
-            } else if (rt.contentHash && localContentHash) {
-                driveStatus = (rt.contentHash !== localContentHash) ? 'updated' : 'matched';
             } else if (isPulledCurrent) {
                 driveStatus = 'matched';
+            } else if (rt.contentHash && localContentHash) {
+                driveStatus = (rt.contentHash !== localContentHash) ? 'updated' : 'matched';
             } else if (!rt.syncHash || !localSyncHash || rt.syncHash !== localSyncHash) {
                 driveStatus = 'updated';
             }
