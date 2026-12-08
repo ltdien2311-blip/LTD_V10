@@ -3052,6 +3052,32 @@
             };
         }
 
+        function detectActiveMinMapGradeKey(activeDeck) {
+            if (!activeDeck || typeof activeDeck !== 'object') return 'all';
+            var raw = String(activeDeck.grade || activeDeck.bucket || activeDeck.name || '').trim();
+            if (/10/.test(raw)) return '10';
+            if (/11/.test(raw)) return '11';
+            if (/12/.test(raw)) return '12';
+            return 'all';
+        }
+
+        function sortMinMapPullRowsSmart(rows) {
+            var rank = function (info) {
+                if (!info) return 9;
+                if (!info.isDup) return 0;
+                if (info.isPageDiff) return 1;
+                return 2;
+            };
+            return (Array.isArray(rows) ? rows.slice() : []).sort(function (a, b) {
+                var ra = rank(a && a.info);
+                var rb = rank(b && b.info);
+                if (ra !== rb) return ra - rb;
+                var ta = Number((a && a.dk && (a.dk.updatedAt || a.dk.createdAt)) || 0);
+                var tb = Number((b && b.dk && (b.dk.updatedAt || b.dk.createdAt)) || 0);
+                return tb - ta;
+            });
+        }
+
         function openPullPickerDialog(remoteDecks) {
             var oldDlg = $('#mm-pull-picker-modal');
             if (oldDlg && oldDlg.parentNode) oldDlg.parentNode.removeChild(oldDlg);
@@ -3102,10 +3128,18 @@
             var visEl = dlg.querySelector('#mm-pull-vis-count');
             var confirmBtn = dlg.querySelector('#mm-pull-confirm');
             var searchEl = dlg.querySelector('#mm-pull-search');
-            var _gradeFilter = 'all';
+            var activeDk = (_deckState && Array.isArray(_deckState.decks) && _deckState.activeId)
+                ? _deckState.decks.filter(function (d) { return d && String(d.id) === String(_deckState.activeId); })[0]
+                : null;
+            var detectedGrade = detectActiveMinMapGradeKey(activeDk);
+            var hasGradeMatch = detectedGrade !== 'all' && sortedRemoteDecks.some(function (dk) {
+                return classifyMinMapPullItem(dk, null).gradeKey === detectedGrade;
+            });
+            var _gradeFilter = hasGradeMatch ? detectedGrade : 'all';
             var _statusFilter = 'all';
             var _searchQuery = '';
             var _selectedIds = {};
+            var _didSmartPreselect = false;
 
             function updateConfirmCount() {
                 var cnt = Object.keys(_selectedIds).filter(function (k) { return !!_selectedIds[k]; }).length;
@@ -3174,7 +3208,7 @@
                 });
                 sumEl.textContent = 'Drive có ' + sortedRemoteDecks.length + ' bài giảng · Mới: ' + newCnt + ' · Trùng tên: ' + dupCnt + ' · Lệch số trang: ' + diffCnt + '.';
 
-                var filtered = enriched.filter(function (row) {
+                var filtered = sortMinMapPullRowsSmart(enriched.filter(function (row) {
                     var info = row.info;
                     if (_gradeFilter !== 'all' && info.gradeKey !== _gradeFilter) return false;
                     if (_statusFilter === 'new' && info.isDup) return false;
@@ -3182,7 +3216,15 @@
                     if (_statusFilter === 'diff' && !info.isPageDiff) return false;
                     if (qNorm && String(row.dk.name || '').toLowerCase().indexOf(qNorm) === -1) return false;
                     return true;
-                });
+                }));
+                if (!_didSmartPreselect) {
+                    _didSmartPreselect = true;
+                    filtered.forEach(function (row) {
+                        if (!row.info.isDup || row.info.isPageDiff) {
+                            _selectedIds[String(row.dk.id || '')] = true;
+                        }
+                    });
+                }
 
                 visEl.textContent = 'Đang hiện ' + filtered.length + '/' + sortedRemoteDecks.length + ' bài';
 
@@ -3234,6 +3276,7 @@
                 updateConfirmCount();
             }
 
+            styleMmFilters();
             renderDeckRows();
 
             Array.prototype.slice.call(dlg.querySelectorAll('.mm-pf-grade')).forEach(function (b) {

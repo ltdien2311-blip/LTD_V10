@@ -4450,10 +4450,88 @@
         return String(s || '').trim().toLowerCase().replace(/\s+/g, ' ');
     }
 
-    function listDriveTopicsInFolder(folderId, folderName) {
+    function buildFolderPathNormMap(folders) {
+        var byId = {};
+        (Array.isArray(folders) ? folders : []).forEach(function (f) {
+            if (f && f.id) byId[String(f.id)] = f;
+        });
+        var cache = {};
+        function getPath(fid) {
+            var key = String(fid || '');
+            if (!key || !byId[key]) return '';
+            if (cache[key] !== undefined) return cache[key];
+            var parts = [];
+            var seen = {};
+            var cur = byId[key];
+            while (cur && cur.id && !seen[String(cur.id)]) {
+                seen[String(cur.id)] = true;
+                parts.unshift(normLibFolderName(cur.name));
+                cur = cur.parentId ? byId[String(cur.parentId)] : null;
+            }
+            cache[key] = parts.join(' > ');
+            return cache[key];
+        }
+        Object.keys(byId).forEach(getPath);
+        return cache;
+    }
+
+    function resolveScopedFolderIds(targetFid, folderName, localFolders, remoteFolders) {
+        var fidStr = String(targetFid || '');
+        var rFolders = Array.isArray(remoteFolders) ? remoteFolders : [];
+        var lFolders = Array.isArray(localFolders) ? localFolders : [];
+        var rById = {};
+        var childrenMap = {};
+        rFolders.forEach(function (f) {
+            if (!f || !f.id) return;
+            var id = String(f.id);
+            rById[id] = f;
+            var pid = f.parentId ? String(f.parentId) : '';
+            if (pid) {
+                if (!childrenMap[pid]) childrenMap[pid] = [];
+                childrenMap[pid].push(id);
+            }
+        });
+        var localPathMap = buildFolderPathNormMap(lFolders);
+        var remotePathMap = buildFolderPathNormMap(rFolders);
+        var targetPath = (fidStr && (localPathMap[fidStr] || remotePathMap[fidStr])) || '';
+
+        var roots = {};
+        if (fidStr && rById[fidStr]) roots[fidStr] = true;
+        if (targetPath) {
+            rFolders.forEach(function (f) {
+                if (f && f.id && remotePathMap[String(f.id)] === targetPath) {
+                    roots[String(f.id)] = true;
+                }
+            });
+        } else if (!Object.keys(roots).length) {
+            var targetNameNorm = normLibFolderName(folderName);
+            if (targetNameNorm) {
+                rFolders.forEach(function (f) {
+                    if (f && f.id && normLibFolderName(f.name) === targetNameNorm) {
+                        roots[String(f.id)] = true;
+                    }
+                });
+            }
+        }
+
+        // Expand BFS to include all descendant subfolders inside the selected area
+        var matched = {};
+        var queue = Object.keys(roots);
+        while (queue.length) {
+            var curId = queue.shift();
+            if (matched[curId]) continue;
+            matched[curId] = true;
+            var kids = childrenMap[curId] || [];
+            for (var i = 0; i < kids.length; i++) {
+                if (!matched[kids[i]]) queue.push(kids[i]);
+            }
+        }
+        return matched;
+    }
+
+    function listDriveTopicsInFolder(folderId, folderName, localFolders) {
         if (!isGasEnabled()) return Promise.resolve({ ok: false, error: 'Chưa gắn link Apps Script.' });
         var targetFid = String(folderId || '');
-        var targetNameNorm = normLibFolderName(folderName);
         return loadLibIndexFromDrive({ scanDrive: true }).then(function (res) {
             if (!res || !res.ok || !res.data) {
                 return { ok: false, error: (res && res.error) || 'Chưa có Mục lục LIB_INDEX_V2 trên Drive.' };
@@ -4462,15 +4540,10 @@
             var allTopics = (Array.isArray(idxData.topics) ? idxData.topics : []).filter(function (rt) { return rt && rt.id; });
             var allFolders = Array.isArray(idxData.folders) ? idxData.folders : [];
             var folderNameById = {};
-            var matchedFolderIds = {};
-            if (targetFid) matchedFolderIds[targetFid] = true;
             allFolders.forEach(function (f) {
-                if (!f || !f.id) return;
-                folderNameById[String(f.id)] = String(f.name || '');
-                if (targetNameNorm && normLibFolderName(f.name) === targetNameNorm) {
-                    matchedFolderIds[String(f.id)] = true;
-                }
+                if (f && f.id) folderNameById[String(f.id)] = String(f.name || '');
             });
+            var matchedFolderIds = resolveScopedFolderIds(targetFid, folderName, localFolders, allFolders);
             var enrichedAll = allTopics.map(function (rt) {
                 var fid = String(rt.folderId || '');
                 return Object.assign({}, rt, {
@@ -5701,12 +5774,37 @@
             folders = window.LTDLibBridge.getFolders();
         }
         return loadLibIndexFromDrive().catch(function () { return null; }).then(function (remoteRes) {
-            var rFolders = (remoteRes && remoteRes.ok && remoteRes.data && Array.isArray(remoteRes.data.folders)) ? remoteRes.data.folders : [];
+            var rData = (remoteRes && remoteRes.ok && remoteRes.data) ? remoteRes.data : {};
+            var rFolders = Array.isArray(rData.folders) ? rData.folders : [];
+            var rTopics = Array.isArray(rData.topics) ? rData.topics.slice() : [];
             var safeFolders = mergeFoldersProtectRemote(folders, rFolders);
             var pubPayload = buildPubIndexPayload(topics, safeFolders);
-            var pTopic = (topicObj && topicObj.id && topicObj.isPublished) ? pushSingleTopicWithImages(topicObj) : Promise.resolve({ ok: true });
+            var pTopic = (topicObj && topicObj.id) ? pushSingleTopicWithImages(topicObj) : Promise.resolve({ ok: true });
+
+            var nextLibPayload = null;
+            if (topicObj && topicObj.id) {
+                var lightOne = buildLightLibIndex([topicObj], safeFolders, []).topics[0];
+                var tIdx = rTopics.findIndex(function (x) { return x && String(x.id) === String(topicObj.id); });
+                if (tIdx >= 0) rTopics[tIdx] = Object.assign({}, rTopics[tIdx], lightOne);
+                else rTopics.push(lightOne);
+                nextLibPayload = {
+                    version: 'LIB_INDEX_V2',
+                    updatedAt: Date.now(),
+                    topics: rTopics,
+                    folders: safeFolders,
+                    deletedTopicIds: Array.isArray(rData.deletedTopicIds) ? rData.deletedTopicIds : []
+                };
+            }
+
             return pTopic.then(function () {
-                return savePubIndexToDrive(pubPayload);
+                return savePubIndexToDrive(pubPayload).then(function (pubRes) {
+                    if (nextLibPayload && typeof saveLibIndexToDrive === 'function') {
+                        return saveLibIndexToDrive(nextLibPayload).catch(function () { return null; }).then(function () {
+                            return pubRes;
+                        });
+                    }
+                    return pubRes;
+                });
             });
         });
     }
@@ -5907,6 +6005,7 @@
         flushTopicOutbox: flushTopicOutbox,
         computeTopicSyncHash: computeTopicSyncHash,
         computeTopicContentHash: computeTopicContentHash,
+        resolveScopedFolderIds: resolveScopedFolderIds,
         listDriveTopicsInFolder: listDriveTopicsInFolder,
         pushSelectedTopicsToDrive: pushSelectedTopicsToDrive,
         pullSelectedTopicsFromDrive: pullSelectedTopicsFromDrive,
