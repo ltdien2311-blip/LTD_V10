@@ -400,6 +400,7 @@
                 state.msg = (e && e.message) || 'Không tải được danh sách lớp.';
                 /* Không xóa state.classes khi mạng lỗi: giữ danh sách đã tải trước đó để người học thử lại. */
             }).then(function () {
+                try { if (window.CODE193 && CODE193.fetchFor) CODE193.fetchFor(state.classes, myMap(), false); } catch (e193) {}
                 state.loading = false;
                 /* [CODE81] làm mới ngầm: chỉ vẽ lại khi danh sách lớp / trạng thái thay đổi (không giật, giữ vị trí cuộn) */
                 var sig = ''; try { sig = JSON.stringify([state.classes, myMap(), state.msg, state.noConn, state.view]); } catch (e) {}
@@ -566,6 +567,7 @@
                         '<button type="button" class="cm-btn bg-red-50 text-red-700 border-2 border-red-300" style="padding:7px 14px;border-radius:10px;font-weight:900;white-space:nowrap" onclick="ClassNet.leave(\'' + E(cl.id) + '\')">🚪 Rời lớp</button></div>';
                     var as = (cl.as || []).slice().sort(function (x, y) { return (y.at || 0) - (x.at || 0); });
                     h += as.length ? assignGroupsHtml(cl, as) : '<div class="text-slate-400 font-bold border-t pt-2">Chưa có đề nào được giao.</div>';
+                    try { if (window.CODE193 && CODE193.studentHtml) h += CODE193.studentHtml(cl); } catch (e193) {}
                     h += '</div>';
                 });
             } else {
@@ -594,7 +596,7 @@
         };
 
         window.ClassNet = {
-            bannerHtml: bannerHtml, pendingCount: pendingCount, approve: approve, join: join, open: open, useCode: useCode,
+            bannerHtml: bannerHtml, pendingCount: pendingCount, approve: approve, join: join, open: open, useCode: useCode, redraw: render,
             leave: leave, viewResult: viewResult, ctxFor: ctxFor, closeStep: closeStep,   /* [CODE78] */
             studentRemoved: studentRemoved, classDeleted: classDeleted,   /* [CODE79] */
             setView: function (v) { state.view = v; state.q = ''; render(); },

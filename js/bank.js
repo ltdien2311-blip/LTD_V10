@@ -365,6 +365,7 @@ try { if (!isStu() && !localStorage.getItem(LSK0 + '_c137')) { st.lessons = {}; 
         var key = path.join('|'), qs = getQuestions(key), q = qs[editIdx], f = body.querySelector('[data-edit-form]'), j;
         if (!q || !f) return;
         function g(n) { var e = f.querySelector('[data-f="' + n + '"]'); return e ? unmaskT(e.value) : ''; }
+        var __old178 = null; try { __old178 = JSON.parse(JSON.stringify(q)); } catch (e) {}
         var t = (q.type === 'tf' || q.type === 'sa') ? q.type : 'mc';
         if (!g('text').trim()) { alert('Nội dung câu hỏi không được để trống.'); return; }
         if (t === 'sa' && !g('sa').trim()) { alert('Hãy nhập đáp án của câu trả lời ngắn.'); return; }
@@ -386,8 +387,10 @@ try { if (!isStu() && !localStorage.getItem(LSK0 + '_c137')) { st.lessons = {}; 
         } else { q.shortAnswer = g('sa').trim(); }
         var so = g('sol').trim(); if (so) q.solution = so; else delete q.solution;
         if (!saveQuestions(key, qs)) { alert('Không lưu được thay đổi (bộ nhớ trình duyệt đầy).'); return; }
+        var __sy178 = null; try { __sy178 = window.CODE178 && window.CODE178.onBankEdit(key, __old178, q); } catch (e178) { console.error(e178); }
         editIdx = -1; editDirty = false; render(true);
-        status('Đã lưu câu hỏi.'); setTimeout(unstatus, 1800);
+        var __n178 = __sy178 && (__sy178.topics || __sy178.results);
+        status('Đã lưu câu hỏi.' + (__sy178 && __sy178.topics ? ' Đã cập nhật ' + __sy178.topics + ' đề thi.' : '') + (__sy178 && __sy178.results ? ' Đã chấm lại ' + __sy178.results + ' bài làm của học sinh.' : '')); setTimeout(unstatus, __n178 ? 6000 : 1800);
     }
     function delAllQ() {
         var key = path.join('|'), qs = getQuestions(key);
@@ -1791,3 +1794,21 @@ try { if (!isStu() && !localStorage.getItem(LSK0 + '_c137')) { st.lessons = {}; 
     window.CODE162 = { open: open, close: close, closeNote: closeNote, onInfo: onInfo, renderTree: renderTree,
         toggleAll: toggleAll, expandAll: expandAll, updateSummary: updateSummary, doExport: doExport };
 })();
+
+    /* [MT-86] Tạo thư mục Ngân hàng câu hỏi tự tạo (hỗ trợ cả chế độ Khách GV tạm thời) */
+    function createCustomBankFolder(subject, folderName) {
+        var s = String(subject || '').trim() || 'Hóa học';
+        var n = String(folderName || '').trim().replace(/\s+/g, ' ').slice(0, 80);
+        if (!n) return { ok: false, err: 'Tên thư mục ngân hàng không được trống.' };
+        var key = 'bk_custom_folders_v1';
+        var arr = [];
+        try { arr = JSON.parse(localStorage.getItem(key) || '[]') || []; } catch (e) { arr = []; }
+        if (arr.some(function (f) { return f && f.subject === s && String(f.name || '').toLowerCase() === n.toLowerCase(); })) {
+            return { ok: false, err: 'Thư mục "' + n + '" đã tồn tại trong môn ' + s + '.' };
+        }
+        var rec = { id: 'bkf_' + Date.now().toString(36), subject: s, name: n, ts: Date.now() };
+        arr.push(rec);
+        try { localStorage.setItem(key, JSON.stringify(arr)); } catch (e) { }
+        return { ok: true, folder: rec, list: arr };
+    }
+    window.CODE129BankCustom = { createCustomBankFolder: createCustomBankFolder };

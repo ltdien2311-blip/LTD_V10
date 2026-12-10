@@ -1401,7 +1401,7 @@
             out = out.concat(richBlock(doc, g.info || '', g.gm ? '' : C.textRun('Sử dụng thông tin sau để trả lời ' + ref + (g.info ? ': ' : '.'), { b: true, i: true }), { before: 80, keepNext: true }, {}));   // [CODE121] nhóm English: dòng dẫn đã nằm trong đề dẫn
         }
         var label = C.textRun(((q.en || q.gm) ? 'Question ' + num + '. ' : 'Câu ' + num + ': '), { b: true });
-        var stem = richBlock(doc, q.text, label, { jc: 'both', before: 80, after: 0, keepNext: q.type !== 'sa' || (withAns && !!q.sa) });
+        var stem = richBlock(doc, q.text, label, { jc: 'both', before: 80, after: 0, keepNext: (q.type !== 'sa' && q.type !== 'es') || (withAns && (q.type === 'es' ? !!(q.solution && q.solution.trim()) : !!q.sa)) });
         out = out.concat(stem);
         if (q.type === 'mc') {
             out = out.concat(optionsBlock(doc, q, withAns));
@@ -1412,7 +1412,7 @@
                 out.push(P(C.textRun('abcd'[i] + ') ', Object.assign({}, f, { b: true })) + inlineXml(doc, o, f), { jc: 'both', firstLine: 283, before: 40, after: 40, keepNext: i === 0 || i === 2 || (withAns && !!q.tfSol[i]) }));
                 if (withAns && q.tfSol[i] && q.tfSol[i].trim()) out = out.concat(richBlock(doc, q.tfSol[i], C.textRun('Giải thích ý ' + 'abcd'[i] + '): ', { i: true, b: true }), { left: 284, before: 0, after: 0 }, { i: true }));
             });
-        } else if (withAns) {
+        } else if (q.type === 'sa' && withAns) {
             out.push(P(C.textRun('A. ' + (q.sa != null && String(q.sa).trim() ? String(q.sa).trim() : '?'), { b: true }), { jc: 'left', before: 20, after: 20 }));
         }
         if (withAns) {
@@ -1420,6 +1420,9 @@
             if (solTxt) {
                 out.push(P(C.textRun('Lời giải', { b: true }), { jc: 'both', firstLine: 283, before: 60, after: 0, keepNext: true }));
                 out = out.concat(richBlock(doc, solTxt, '', { jc: 'both', firstLine: 283, before: 0, after: 0 }, {}));
+            }
+            if (q.type === 'es' && !solTxt) {
+                out.push(P(C.textRun('Hướng dẫn chấm: ', { b: true }) + C.textRun('(chưa có lời giải / hướng dẫn chấm)', { i: true }), { jc: 'left', before: 20, after: 40 }));
             }
             if (q.type === 'sa' && !hasTrailingAnswerLine(solTxt)) {
                 out.push(P(C.textRun('Đáp án: ' + (q.sa != null && String(q.sa).trim() ? String(q.sa).trim() : '?'), { b: true }), { jc: 'left', before: 0, after: 40 }));
@@ -1483,10 +1486,18 @@
     function hasTrailingAnswerLine(solTxt) {
         return /(?:^|\n)\s*Đáp\s*án\s*:/i.test(String(solTxt || ''));
     }
+    function mixRomanFor(parts, type) {
+        var romans = ['I', 'II', 'III', 'IV'], active = (parts || []).filter(function (p) { return p && p.list && p.list.length > 0; });
+        var idx = -1;
+        for (var i = 0; i < active.length; i++) if (active[i].type === type) { idx = i; break; }
+        if (idx >= 0 && romans[idx]) return romans[idx];
+        return type === 'mc' ? 'I' : type === 'tf' ? 'II' : type === 'sa' ? 'III' : 'IV';
+    }
     var PART_HEAD = {
-        mc: function (n) { return 'PHẦN I. Câu trắc nghiệm nhiều phương án lựa chọn. Thí sinh trả lời ' + (n > 1 ? 'từ câu 1 đến câu ' + n : 'câu 1') + '. Mỗi câu hỏi thí sinh chỉ chọn một phương án.'; },
-        tf: function (n) { return 'PHẦN II. Câu trắc nghiệm đúng sai. Thí sinh trả lời ' + (n > 1 ? 'từ câu 1 đến câu ' + n : 'câu 1') + '. Trong mỗi ý a), b), c), d) ở mỗi câu, thí sinh chọn đúng hoặc sai.'; },
-        sa: function (n) { return 'PHẦN III. Câu trắc nghiệm trả lời ngắn. Thí sinh trả lời ' + (n > 1 ? 'từ câu 1 đến câu ' + n : 'câu 1') + '.'; }
+        mc: function (n, r) { return 'PHẦN ' + (r || 'I') + '. Câu trắc nghiệm nhiều phương án lựa chọn. Thí sinh trả lời ' + (n > 1 ? 'từ câu 1 đến câu ' + n : 'câu 1') + '. Mỗi câu hỏi thí sinh chỉ chọn một phương án.'; },
+        tf: function (n, r) { return 'PHẦN ' + (r || 'II') + '. Câu trắc nghiệm đúng sai. Thí sinh trả lời ' + (n > 1 ? 'từ câu 1 đến câu ' + n : 'câu 1') + '. Trong mỗi ý a), b), c), d) ở mỗi câu, thí sinh chọn đúng hoặc sai.'; },
+        sa: function (n, r) { return 'PHẦN ' + (r || 'III') + '. Câu trắc nghiệm trả lời ngắn. Thí sinh trả lời ' + (n > 1 ? 'từ câu 1 đến câu ' + n : 'câu 1') + '.'; },
+        es: function (n, r) { return 'PHẦN ' + (r || 'IV') + '. Tự luận. Thí sinh trả lời ' + (n > 1 ? 'từ câu 1 đến câu ' + n : 'câu 1') + '. Trình bày lời giải đầy đủ vào giấy làm bài.'; }
     };
     async function buildExamDocx(ver, cfg, withAns) {
         var texts = [];
@@ -1506,7 +1517,7 @@
         headerBlock(doc, cfg, ver, total, withAns).forEach(function (x) { doc.body.push(x); });
         ver.parts.forEach(function (p) {
             if (!p.list.length) return;
-            doc.body.push(P(C.textRun(PART_HEAD[p.type](p.list.length), { b: true }), { jc: 'left', before: 120, after: 40, keepNext: true }));
+            doc.body.push(P(C.textRun(PART_HEAD[p.type](p.list.length, mixRomanFor(ver.parts, p.type)), { b: true }), { jc: 'left', before: 120, after: 40, keepNext: true }));
             p.list.forEach(function (q, i) { questionBlock(doc, q, i + 1, withAns).forEach(function (x) { doc.body.push(x); }); });
         });
         doc.body.push(P(C.textRun('----------- HẾT -----------', { b: true }), { jc: 'center', before: 200, after: 0 }));
@@ -1671,7 +1682,8 @@
             if (v.code) doc.body.push(P(C.textRun('MÃ ĐỀ ' + v.code, { b: true, sz: 28 }), { jc: 'center', before: vi ? 0 : 120, after: 80, pageBreakBefore: vi > 0, keepNext: true }));
             v.parts.forEach(function (p) {
                 if (!p.list.length) return;
-                if (!en) doc.body.push(P(C.textRun(p.type === 'mc' ? 'Phần I. Trắc nghiệm nhiều lựa chọn' : p.type === 'tf' ? 'Phần II. Trắc nghiệm đúng – sai' : 'Phần III. Trả lời ngắn', { b: true }), { jc: 'left', before: 100, after: 40, keepNext: true }));
+                var _rm = mixRomanFor(v.parts, p.type);
+                if (!en) doc.body.push(P(C.textRun(p.type === 'mc' ? ('Phần ' + _rm + '. Trắc nghiệm nhiều lựa chọn') : p.type === 'tf' ? ('Phần ' + _rm + '. Trắc nghiệm đúng – sai') : p.type === 'sa' ? ('Phần ' + _rm + '. Trả lời ngắn') : ('Phần ' + _rm + '. Tự luận (Hướng dẫn chấm)'), { b: true }), { jc: 'left', before: 100, after: 40, keepNext: true }));
                 if (p.type === 'mc') {
                     for (var i = 0; i < p.list.length; i += 10) {
                         var ch = p.list.slice(i, i + 10), w0 = 1100, wc = Math.floor((TEXT_W - w0) / 10);
@@ -1684,6 +1696,12 @@
                     p.list.forEach(function (q, i) { rows.push([{ t: String(i + 1), f: B }].concat([0, 1, 2, 3].map(function (j) { return { t: q.tfKnown ? (q.tf[j] ? 'Đúng' : 'Sai') : '?' }; }))); });
                     var wq = 1200, wx = Math.floor((TEXT_W - wq) / 4);
                     doc.body.push(gridTable(doc, rows, [wq, wx, wx, wx, wx])); doc.body.push(SPACER);
+                } else if (p.type === 'es') {
+                    p.list.forEach(function (q, i) {
+                        var sol = (q.solution && q.solution.trim()) ? q.solution : '(chưa có lời giải / hướng dẫn chấm)';
+                        doc.body.push(richBlock(doc, sol, C.textRun('Câu ' + (i + 1) + ': ', { b: true }), { jc: 'both', before: 40, after: 40 }, {}));
+                    });
+                    doc.body.push(SPACER);
                 } else {
                     for (var s = 0; s < p.list.length; s += 6) {
                         var c6 = p.list.slice(s, s + 6), w1 = 1100, w6 = Math.floor((TEXT_W - w1) / 6);
@@ -1926,14 +1944,14 @@ function enHeader(doc, cfg, ver, withAns, total) {
         var n = parseInt(g('mx-n'), 10);
         MIX.cfg = {
             fmt: (g('mx-fmt') === 'omml' ? 'omml' : 'mathtype'), sgd: g('mx-sgd'), school: g('mx-school'), exam: g('mx-exam'), subject: g('mx-subject'), grade: g('mx-grade'), year: g('mx-year'), time: g('mx-time'),
-            mon: String(g('mx-mon')).replace(/\D/g, '').slice(0, 2), n: isFinite(n) ? n : 1, mI: k('mx-mI'), oI: k('mx-oI'), mII: k('mx-mII'), oII: k('mx-oII'), mIII: k('mx-mIII')
+            mon: String(g('mx-mon')).replace(/\D/g, '').slice(0, 2), n: isFinite(n) ? n : 1, mI: k('mx-mI'), oI: k('mx-oI'), mII: k('mx-mII'), oII: k('mx-oII'), mIII: k('mx-mIII'), mIV: k('mx-mIV')
         };
         return MIX.cfg;
     }
     function writeCfg() {
         var c = MIX.cfg, set = function (id, v) { var el = $(id); if (el) el.value = v; }, chk = function (id, v) { var el = $(id); if (el) el.checked = !!v; };
         set('mx-fmt', c.fmt === 'omml' ? 'omml' : 'mathtype'); set('mx-sgd', c.sgd); set('mx-school', c.school); set('mx-exam', c.exam); set('mx-subject', c.subject); set('mx-grade', c.grade); set('mx-year', c.year); set('mx-time', c.time);
-        set('mx-mon', c.mon); set('mx-n', c.n); chk('mx-mI', c.mI); chk('mx-oI', c.oI); chk('mx-mII', c.mII); chk('mx-oII', c.oII); chk('mx-mIII', c.mIII);
+        set('mx-mon', c.mon); set('mx-n', c.n); chk('mx-mI', c.mI); chk('mx-oI', c.oI); chk('mx-mII', c.mII); chk('mx-oII', c.oII); chk('mx-mIII', c.mIII); chk('mx-mIV', c.mIV);
     }
     function effMon(cfg) { return (cfg.mon && cfg.mon.length === 2) ? cfg.mon : (subjectCode(cfg.subject) || '00'); }
     function codesFor(cfg) {
@@ -1979,7 +1997,7 @@ function enHeader(doc, cfg, ver, withAns, total) {
             o.tfKnown = !!q.detectedByStyle || (Array.isArray(q.tfAnswers) && q.tfAnswers.length > 0) || o.tf.some(Boolean);
             o.tfSol = [0, 1, 2, 3].map(function (i) { return String((q.tfSol && q.tfSol[i]) || ''); });
         } else {
-            o.sa = String(q.shortAnswer != null ? q.shortAnswer : (q.saAnswer != null ? q.saAnswer : (q.sa != null ? q.sa : (q.answer || '')))).trim();
+            o.sa = t === 'es' ? '' : String(q.shortAnswer != null ? q.shortAnswer : (q.saAnswer != null ? q.saAnswer : (q.sa != null ? q.sa : (q.answer || '')))).trim();
         }
         return o;
     }
@@ -1988,7 +2006,7 @@ function enHeader(doc, cfg, ver, withAns, total) {
             .replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ').replace(/\s+/g, ' ').trim();
         return s.length > n ? s.slice(0, n - 1) + '…' : s;
     }
-    var unresolved = function (q) { return q.type === 'mc' ? q.correct < 0 : q.type === 'tf' ? !q.tfKnown : !q.sa; };
+    var unresolved = function (q) { return q.type === 'mc' ? q.correct < 0 : q.type === 'tf' ? !q.tfKnown : q.type === 'es' ? false : !q.sa; };
 
     /* ---------- thuật toán trộn ---------- */
     function seedRng() {
@@ -2037,10 +2055,10 @@ function enHeader(doc, cfg, ver, withAns, total) {
     }
     function makeVersion(cfg, rnd, code, srcList) {
         var parts = [], sig = '';
-        ['mc', 'tf', 'sa'].forEach(function (t) {
+        ['mc', 'tf', 'sa', 'es'].forEach(function (t) {
             var blocks = [];
             var srcT = (srcList || MIX.src).filter(function (q) { return q.type === t; });
-            var doShuf = (t === 'mc' ? cfg.mI : t === 'tf' ? cfg.mII : cfg.mIII);
+            var doShuf = (t === 'mc' ? cfg.mI : t === 'tf' ? cfg.mII : t === 'sa' ? cfg.mIII : cfg.mIV);
             var enT = !!(window.CODE121EN && srcT.some(function (q) { return q.gm; }));   // [CODE121] đề English
             if (enT) {
                 var flat = doShuf ? CODE121EN.shuffleList(srcT, function (a) { return shuffle(a.slice(), rnd); }) : srcT;
@@ -2069,6 +2087,7 @@ function enHeader(doc, cfg, ver, withAns, total) {
     function keyOf(q) {
         if (q.type === 'mc') return q.correct >= 0 ? 'ABCD'[q.correct] : '?';
         if (q.type === 'tf') return q.tfKnown ? q.tf.map(function (v) { return v ? 'Đ' : 'S'; }).join('') : '????';
+        if (q.type === 'es') return 'Tự luận';
         return q.sa || '?';
     }
 
@@ -2158,6 +2177,7 @@ function enHeader(doc, cfg, ver, withAns, total) {
         '<label class="mx-chk"><input type="checkbox" id="mx-mII" onchange="CODE93Mix.onCfg()"> Trộn thứ tự các câu Phần II (đúng – sai)</label>' +
         '<label class="mx-chk sub"><input type="checkbox" id="mx-oII" onchange="CODE93Mix.onCfg()"> Đảo vị trí các ý a), b), c), d) trong mỗi câu</label>' +
         '<label class="mx-chk"><input type="checkbox" id="mx-mIII" onchange="CODE93Mix.onCfg()"> Trộn thứ tự các câu Phần III (trả lời ngắn)</label>' +
+        '<label class="mx-chk"><input type="checkbox" id="mx-mIV" onchange="CODE93Mix.onCfg()"> Trộn thứ tự các câu Tự luận</label>' +
         '<div class="mx-f" style="margin-top:10px"><label>Định dạng công thức Toán – Lý – Hóa trong file Word</label><select id="mx-fmt" onchange="CODE93Mix.onCfg()"><option value="mathtype">MathType (đối tượng công thức MathType, bấm đúp để sửa)</option><option value="omml">Equation của Word (OMML – dự phòng)</option></select></div>' +
         '<div id="mx-lock-note"></div></div>' +
 
@@ -2232,16 +2252,22 @@ function enHeader(doc, cfg, ver, withAns, total) {
         var st = $('mx-src-status'), box = $('mx-lock-note');
         if (!st) return;
         if (!MIX.src.length) { st.innerHTML = '<div class="mx-warn">Chưa có đề gốc. Bấm “Nhập đề từ file Word” để nạp đề.</div>'; if (box) box.innerHTML = ''; return; }
-        var cnt = { mc: 0, tf: 0, sa: 0 }, un = 0, rows = '';
-        var seq = { mc: 0, tf: 0, sa: 0 }, locked = [];
+        var cnt = { mc: 0, tf: 0, sa: 0, es: 0 }, un = 0, rows = '';
+        var seq = { mc: 0, tf: 0, sa: 0, es: 0 }, locked = [];
+        var srcParts = ['mc', 'tf', 'sa', 'es'].map(function (t) { return { type: t, list: MIX.src.filter(function (q) { return q.type === t; }) }; });
         MIX.src.forEach(function (q) {
             cnt[q.type]++; seq[q.type]++;
             var bad = unresolved(q); if (bad) un++;
             if (q.type === 'mc' && q.lock) locked.push(seq.mc);
-            var ans = q.type === 'mc' ? (q.correct >= 0 ? 'ABCD'[q.correct] : '?') : q.type === 'tf' ? (q.tfKnown ? q.tf.map(function (v) { return v ? 'Đ' : 'S'; }).join('') : '????') : (q.sa || '?');
-            rows += '<div class="mx-li"><b>' + (q.type === 'mc' ? 'Phần I' : q.type === 'tf' ? 'Phần II' : 'Phần III') + ' – Câu ' + seq[q.type] + '</b><span>' + esc(snippet(q.text, 110)) + '</span><em class="' + (bad ? 'q' : '') + '">' + esc(ans) + '</em></div>';
+            var ans = q.type === 'mc' ? (q.correct >= 0 ? 'ABCD'[q.correct] : '?') : q.type === 'tf' ? (q.tfKnown ? q.tf.map(function (v) { return v ? 'Đ' : 'S'; }).join('') : '????') : q.type === 'es' ? 'Tự luận' : (q.sa || '?');
+            rows += '<div class="mx-li"><b>Phần ' + mixRomanFor(srcParts, q.type) + ' – Câu ' + seq[q.type] + '</b><span>' + esc(snippet(q.text, 110)) + '</span><em class="' + (bad ? 'q' : '') + '">' + esc(ans) + '</em></div>';
         });
-        st.innerHTML = '<div class="mx-ok">✓ Đã nạp ' + MIX.src.length + ' câu' + (MIX.fileName ? ' từ “' + esc(MIX.fileName) + '”' : '') + ': Phần I = ' + cnt.mc + ', Phần II = ' + cnt.tf + ', Phần III = ' + cnt.sa + '.</div>' +
+        var sumParts = [];
+        if (cnt.mc) sumParts.push('Phần ' + mixRomanFor(srcParts, 'mc') + ' = ' + cnt.mc);
+        if (cnt.tf) sumParts.push('Phần ' + mixRomanFor(srcParts, 'tf') + ' = ' + cnt.tf);
+        if (cnt.sa) sumParts.push('Phần ' + mixRomanFor(srcParts, 'sa') + ' = ' + cnt.sa);
+        if (cnt.es) sumParts.push('Phần ' + mixRomanFor(srcParts, 'es') + ' (Tự luận) = ' + cnt.es);
+        st.innerHTML = '<div class="mx-ok">✓ Đã nạp ' + MIX.src.length + ' câu' + (MIX.fileName ? ' từ “' + esc(MIX.fileName) + '”' : '') + ': ' + (sumParts.join(', ') || '0 câu') + '.</div>' +
             (un ? '<div class="mx-warn">⚠ Có ' + un + ' câu chưa có đáp án đúng (hiện dấu “?”). Đề vẫn trộn được nhưng bảng đáp án sẽ để “?” ở các câu này. Bấm “Nhập đề từ file Word” lần nữa để chọn đáp án ở màn hình kiểm tra, hoặc dùng ô “Nhập nhanh đáp án”.</div>' : '');   /* [CODE104] bỏ danh sách câu để tiết kiệm chỗ (xem bằng nút “Xem lại đề gốc”) */
         if (box) box.innerHTML = '';   /* [CODE108] không hiện cảnh báo “câu giữ nguyên thứ tự phương án” */
     }
@@ -2249,7 +2275,8 @@ function enHeader(doc, cfg, ver, withAns, total) {
         var h = '';
         ver.parts.forEach(function (p) {
             if (!p.list.length) return;
-            var label = p.type === 'mc' ? 'Phần I' : p.type === 'tf' ? 'Phần II' : 'Phần III';
+            var label = 'Phần ' + mixRomanFor(ver.parts, p.type);
+            if (p.type === 'es') { h += '<div class="mx-key"><u>' + label + ' (Tự luận):</u> hướng dẫn chấm nằm trong file “đề có đáp án” và bảng đáp án.</div>'; return; }
             var sep = p.type === 'sa' ? ' | ' : ' ';
             var s = p.list.map(function (q, i) { return (p.type === 'mc' ? (i + 1) + '.' : p.type === 'sa' ? (i + 1) + ': ' : (i + 1) + ':') + esc(keyOf(q)); }).join(sep);
             h += '<div class="mx-key"><u>' + label + ':</u> ' + s + '</div>';
@@ -2260,7 +2287,7 @@ function enHeader(doc, cfg, ver, withAns, total) {
         var h = '';
         ver.parts.forEach(function (p) {
             if (!p.list.length) return;
-            h += '<h4>' + (p.type === 'mc' ? 'PHẦN I' : p.type === 'tf' ? 'PHẦN II' : 'PHẦN III') + '</h4>';
+            h += '<h4>PHẦN ' + mixRomanFor(ver.parts, p.type) + (p.type === 'es' ? ' (TỰ LUẬN)' : '') + '</h4>';
             p.list.forEach(function (q, i) {
                 h += '<div class="pq">';
                 if (q.gFirst && q.gFirst.info) h += '<div><i>Thông tin chung (câu ' + q.gFirst.from + '–' + q.gFirst.to + '):</i> ' + formatMathAndChemHTML(q.gFirst.info, { center: true }) + '</div>';
@@ -2269,6 +2296,8 @@ function enHeader(doc, cfg, ver, withAns, total) {
                     h += '<div>' + q.opts.map(function (o, k) { return '<span class="po' + (q.correct === k ? ' ok' : '') + '"><b>' + 'ABCD'[k] + '.</b> ' + formatMathAndChemHTML(o) + '</span>'; }).join('') + '</div>';
                 } else if (q.type === 'tf') {
                     h += q.opts.map(function (o, k) { return '<div class="' + (q.tfKnown && q.tf[k] ? 'ok' : '') + '" style="margin-left:14px">' + '<b>' + 'abcd'[k] + ')</b> ' + formatMathAndChemHTML(o) + '</div>'; }).join('');
+                } else if (q.type === 'es') {
+                    h += '<div class="ok">Lời giải / hướng dẫn chấm: ' + (q.solution && q.solution.trim() ? formatMathAndChemHTML(q.solution) : '<i>(chưa có)</i>') + '</div>';
                 } else {
                     h += '<div class="ok">Trả lời: ' + formatMathAndChemHTML(q.sa || '?') + '</div>';
                 }

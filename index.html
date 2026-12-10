@@ -1,6 +1,88 @@
 <!DOCTYPE html>
 <html lang="vi"><head>
-<meta charset="UTF-8"><meta name="referrer" content="strict-origin-when-cross-origin"><script id="embedded-library-script" src="js/embedded-data.js?v=mt71b"></script>
+<script id="code202-tguest-core">
+/* [CODE202] LÕI "HỘP CÁT" CỦA CHẾ ĐỘ KHÁCH - chạy TRƯỚC mọi mã khác.
+   Khách bấm vào -> đặt cờ rồi tải lại trang; ở lần tải này mọi dữ liệu của giáo viên (localStorage / IndexedDB / máy chủ) đều BỊ ẨN
+   nên khách thấy phần mềm trống hoàn toàn; mọi thứ khách tạo chỉ nằm trong bộ nhớ tạm, không ghi vào máy, không đồng bộ Firebase.
+   Đóng / tải lại trình duyệt = mất hết. */
+(function () {
+    'use strict';
+    var KEY = 'matrix_tguest_boot_v1', active = false, shadow = {}, sid = Math.random().toString(36).slice(2, 8);
+    try { if (window.sessionStorage.getItem(KEY) === '1') { window.sessionStorage.removeItem(KEY); active = true; } } catch (e) { }
+    window.__TGCore = {
+        active: function () { return active; },
+        arm: function () { try { window.sessionStorage.setItem(KEY, '1'); return true; } catch (e) { return false; } }
+    };
+    /* dọn các CSDL tạm còn sót của lần khách trước */
+    try {
+        if (window.indexedDB && indexedDB.databases) indexedDB.databases().then(function (l) {
+            (l || []).forEach(function (d) { if (d && d.name && d.name.indexOf('tg_') === 0 && d.name.indexOf('tg_' + sid + '_') !== 0) { try { indexedDB.deleteDatabase(d.name); } catch (e) { } } });
+        }).catch(function () { });
+    } catch (e) { }
+    if (!active) return;
+
+    /* 1. localStorage: chỉ đọc / ghi bộ nhớ tạm, dữ liệu thật của giáo viên không hiện ra */
+    var SP = window.Storage && Storage.prototype;
+    function isLS(o) { try { return o === window.localStorage; } catch (e) { return false; } }
+    function liveKeys() { var r = []; for (var k in shadow) if (Object.prototype.hasOwnProperty.call(shadow, k) && shadow[k] !== null) r.push(k); return r; }
+    if (SP) {
+        var oGet = SP.getItem, oSet = SP.setItem, oRem = SP.removeItem, oClear = SP.clear, oKey = SP.key;
+        SP.getItem = function (k) { if (isLS(this)) { k = String(k); return Object.prototype.hasOwnProperty.call(shadow, k) ? shadow[k] : null; } return oGet.call(this, k); };
+        SP.setItem = function (k, v) { if (isLS(this)) { shadow[String(k)] = String(v); return; } return oSet.call(this, k, v); };
+        SP.removeItem = function (k) { if (isLS(this)) { delete shadow[String(k)]; return; } return oRem.call(this, k); };
+        SP.clear = function () { if (isLS(this)) { shadow = {}; return; } return oClear.call(this); };
+        SP.key = function (i) { if (isLS(this)) { var r = liveKeys(); return i >= 0 && i < r.length ? r[i] : null; } return oKey.call(this, i); };
+        try {
+            var d = Object.getOwnPropertyDescriptor(SP, 'length');
+            if (d && d.get) Object.defineProperty(SP, 'length', { configurable: true, get: function () { return isLS(this) ? liveKeys().length : d.get.call(this); } });
+        } catch (e) { }
+    }
+
+    /* 2. IndexedDB: mở CSDL tạm (tên khác) và không ghi gì thật */
+    try {
+        var IF = window.IDBFactory && IDBFactory.prototype;
+        if (IF) {
+            var oOpen = IF.open, oDel = IF.deleteDatabase;
+            IF.open = function (name) { var a = Array.prototype.slice.call(arguments); a[0] = 'tg_' + sid + '_' + name; return oOpen.apply(this, a); };
+            IF.deleteDatabase = function (name) { return oDel.call(this, 'tg_' + sid + '_' + name); };
+        }
+    } catch (e) { }
+    function fakeReq() {
+        var r = { result: undefined, error: null, readyState: 'done', onsuccess: null, onerror: null,
+            addEventListener: function (t, fn) { if (t === 'success') setTimeout(function () { try { fn.call(r, { target: r, type: 'success' }); } catch (e) { } }, 0); },
+            removeEventListener: function () { } };
+        setTimeout(function () { try { if (typeof r.onsuccess === 'function') r.onsuccess({ target: r, type: 'success' }); } catch (e) { } }, 0);
+        return r;
+    }
+    try {
+        var OP = window.IDBObjectStore && IDBObjectStore.prototype;
+        if (OP) ['put', 'add', 'delete', 'clear'].forEach(function (m) { var o = OP[m]; if (typeof o === 'function') OP[m] = function () { return fakeReq(); }; });
+    } catch (e) { }
+
+    /* 3. Mạng: KHÔNG đồng bộ Firebase, không ghi lên máy chủ */
+    function fakeResp() { return new Response('null', { status: 200, headers: { 'Content-Type': 'application/json' } }); }
+    var FB = /firebaseio\.com|firebasedatabase\.app/i;
+    var oFetch = window.fetch;
+    if (typeof oFetch === 'function') window.fetch = function (input, init) {
+        try {
+            var url = typeof input === 'string' ? input : ((input && input.url) || String(input));
+            var m = String((init && init.method) || (input && input.method) || 'GET').toUpperCase();
+            if ((m !== 'GET' && m !== 'HEAD') || FB.test(url)) return Promise.resolve(fakeResp());
+        } catch (e) { }
+        return oFetch.apply(this, arguments);
+    };
+    if (navigator.sendBeacon) navigator.sendBeacon = function () { return true; };
+    if (window.EventSource) {
+        var oES = window.EventSource;
+        window.EventSource = function (url, o) {
+            if (FB.test(String(url))) return { close: function () { }, addEventListener: function () { }, removeEventListener: function () { }, readyState: 2, onmessage: null, onerror: null, onopen: null };
+            return new oES(url, o);
+        };
+        window.EventSource.prototype = oES.prototype;
+    }
+})();
+</script>
+<meta charset="UTF-8"><meta name="referrer" content="strict-origin-when-cross-origin"><script id="embedded-library-script" src="js/embedded-data.js?v=mt86g"></script>
 <!-- CODE170: CHƠI TRỰC TIẾP: kênh kết nối qua Firebase (HTTPS) khi giáo viên đã ĐỒNG BỘ -> học sinh vào được phòng ở mọi mạng (4G, wifi trường); không có Firebase thì dùng PeerJS với STUN/TURN bổ sung; học sinh tự thử lại và báo đúng lỗi. -->
 <!-- CODE169: XUẤT WORD (Trộn đề): ảnh nổi có chữ bao quanh được xuất thành ảnh nổi (wrapSquare) trái / phải, chữ chạy bao quanh đúng như file Word nguồn. -->
 <!-- CODE168: NHẬP WORD: ảnh nổi có chữ bao quanh (Square / Tight / Through) hiển thị đúng như Word - ảnh nằm trái hoặc phải, chữ chạy bao quanh; CODE167: căn lề đoạn chữ, ô bảng, gạch chân. Chạy trên GitHub Pages (index.html). -->
@@ -96,8 +178,8 @@
     <!-- CODE67: QUẢN LÍ LỚP HỌC có nút ☁️ ĐỒNG BỘ (Firebase) như Thư viện: (1) Nút ĐỒNG BỘ + khung trạng thái ngay trong Quản lí lớp học; (2) Lớp tự đẩy lên máy chủ khi bật đồng bộ / khi lưu / mỗi 10 giây, báo lỗi rõ ràng; (3) Link + QR vào lớp cho học sinh; (4) Học sinh có tên trong danh sách lớp tự vào lớp; (5) Học sinh nhập mã kết nối nếu chưa có link; (6) Đề được giao tự đưa lên máy chủ và tự tải khi bấm Làm bài -->
     <!-- CODE66: thêm LỚP HỌC cho học sinh + phê duyệt của giáo viên -->
     <script>(function(){try{var h=location.hostname||'',loc=location.protocol==='file:'||/^(localhost|127\.\d+\.\d+\.\d+|0\.0\.0\.0|\[::1\])$/i.test(h);document.documentElement.classList.toggle('is-hosted',!loc);}catch(e){}})();</script>
-        <link rel="stylesheet" href="css/minmap.css?v=mt11">
-        <link rel="stylesheet" href="css/app.css?v=mt34r1">
+        <link rel="stylesheet" href="css/minmap.css?v=mt82">
+        <link rel="stylesheet" href="css/app.css?v=mt821">
     <script src="js/core-utils.js"></script>
     <meta name="viewport" content="width=device-width, initial-scale=1.0, minimum-scale=1.0, maximum-scale=5.0, user-scalable=yes, viewport-fit=cover">
     <meta name="theme-color" content="#0f766e">
@@ -245,6 +327,62 @@ window.SAKB = {
 
     
 
+<style id="code191-style">
+/* [CODE191] Thanh nút ĐÁY MÀN HÌNH (điện thoại / máy tính bảng dọc) */
+#c191-bar{display:none}
+body.layout-portrait:not(.printing-a4) #c191-bar.on{position:fixed;left:0;right:0;bottom:0;display:flex;gap:10px;padding:8px 10px calc(8px + env(safe-area-inset-bottom,0px));background:#fff;border-top:1px solid #cbd5e1;box-shadow:0 -6px 18px rgba(15,23,42,.18);box-sizing:border-box}
+#c191-bar button{flex:1 1 0;min-width:0;height:46px;border:0;border-radius:14px;color:#fff;font:900 15px/1.1 Roboto,Arial,sans-serif;letter-spacing:.02em;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:6px;box-shadow:0 3px 8px rgba(30,64,175,.25);-webkit-tap-highlight-color:transparent}
+#c191-bar button:active{transform:scale(.97)}
+#c191-bar .c191-home{background:linear-gradient(90deg,#0ea5e9,#2563eb)}
+#c191-bar .c191-back{background:linear-gradient(90deg,#64748b,#334155)}
+#c191-bar svg{width:22px;height:22px;flex:0 0 auto}
+/* ẩn các nút Home / Đóng cũ ở thanh tiêu đề phía trên khi thanh đáy đang bật */
+body.c191-on #bank-modal .bk-ib,body.c191-on #practice-setup-modal .bk-ib{display:none !important}
+body.c191-on #lib-header > div:last-child,body.c191-on #student-class-modal .sc-head > div:last-child,
+body.c191-on #class-modal > div > div:first-child > div:last-child,body.c191-on #results-modal > div > div:first-child > div:last-child,
+body.c191-on #mix-modal .mx-head .mx-x,body.c191-on #mm-close{display:none !important}
+/* chừa chỗ cho thanh đáy để nội dung không bị che */
+body.c191-on #bank-modal .bk-panel,body.c191-on #practice-setup-modal .bk-panel,body.c191-on #library-modal > div,body.c191-on #student-class-modal > div,
+body.c191-on #results-modal > div,body.c191-on #class-modal > div,body.c191-on #mix-modal .mx-panel,body.c191-on #mm-card{padding-bottom:calc(64px + env(safe-area-inset-bottom,0px)) !important;box-sizing:border-box}
+</style>
+<style id="code192-stable-exam">
+/* [CODE192] Bài làm của học sinh đứng yên: nút đáp án KHÔNG thu nhỏ / dịch chuyển khi chạm (dễ chọn nhầm) */
+#questions-container .q-option-btn,
+#questions-container .q-option-btn:active,
+#questions-container .q-option-btn:not(:disabled):active > span.q-opt-badge,
+#questions-container .q-tf-btn,
+#questions-container .q-tf-btn:not(.locked):active { transform: none !important; }
+#questions-container .q-option-btn,
+#questions-container .q-tf-btn,
+#questions-container .q-option-btn > span.q-opt-badge { transition-property: background-color, border-color, color, box-shadow, filter !important; }
+#questions-container .q-option-btn:not(:disabled):active,
+#questions-container .q-tf-btn:not(.locked):active { filter: brightness(.93); }
+#questions-container .q-option-btn, #questions-container .q-tf-btn { -webkit-tap-highlight-color: transparent; }
+</style>
+<style id="code194-guest-css">
+/* [CODE194] Chế độ KHÁCH học sinh: ẩn mục LỚP HỌC */
+body.is-guest #btn-student-class{display:none!important}
+</style>
+<style id="code199-fit">
+/* [CODE199] Trang chủ: không để chữ bị xuống dòng từng ký tự khi khung hẹp */
+#code83-home .c99-name{min-width:0;flex:1 1 auto;overflow-wrap:break-word !important;word-break:normal !important}
+#code83-home .c99-row{min-width:0}
+#code83-home .c83-act-body,#code83-home .c85-who{min-width:0}
+</style>
+<style id="code200-tguest-css">
+/* [CODE202] GIÁO VIÊN KHÁCH = đầy đủ chức năng giáo viên (admin) TRỪ QUẢN LÍ THÀNH VIÊN; dữ liệu trống & lưu tạm; không đồng bộ Firebase */
+
+body.is-tguest #btn-cloud-sync,body.is-tguest #btn-class-cloud{display:none !important}
+/* Điện thoại: nút THƯ VIỆN hiện lại (vì QUẢN LÍ THÀNH VIÊN đã ẩn) */
+body.layout-portrait.is-tguest:not(.is-student):not(.printing-a4) #left-sidebar #btn-open-library{display:block !important}
+/* ghi chú khách ở khung trái (máy tính) */
+#tguest-note{margin-top:8px;padding:6px 8px;border-radius:10px;background:#fffbeb;border:2px solid #fcd34d;color:#92400e;font-size:11.5px;font-weight:800;line-height:1.35;text-align:center}
+body.layout-portrait #tguest-note{display:none}
+</style>
+<style id="code203-roboto-fallback">
+/* [CODE203] Dự phòng font Roboto khi máy không có UTM HelvetIns */
+body, button, input, select, textarea { font-family: 'UTM HelvetIns', 'Roboto', Arial, sans-serif; }
+</style>
 </head>
 <body>
     <div id="app-wrapper" style="width: 1990px; height: 900px; --stage-h: 900px; transform: translate(0.0111111px, 0px) scale(0.857778); top: 0px;">
@@ -743,6 +881,8 @@ window.SAKB = {
                                 <input id="edit-pts-tf" type="number" min="0" step="0.25" placeholder="Tự động" oninput="refreshScoringSummary()" class="w-24 bg-white border border-amber-300 rounded-lg px-2 py-1 text-sm font-black text-slate-900 outline-none focus:border-amber-600"></label>
                             <label class="flex items-center gap-1.5 text-xs font-black text-orange-800">Phần III
                                 <input id="edit-pts-sa" type="number" min="0" step="0.25" placeholder="Tự động" oninput="refreshScoringSummary()" class="w-24 bg-white border border-amber-300 rounded-lg px-2 py-1 text-sm font-black text-slate-900 outline-none focus:border-amber-600"></label>
+                            <label id="edit-pts-es-wrap" style="display:none" class="flex items-center gap-1.5 text-xs font-black text-purple-800">Tự luận
+                                <input id="edit-pts-es" type="number" min="0" step="0.25" placeholder="Tự động" oninput="refreshScoringSummary()" class="w-24 bg-white border border-amber-300 rounded-lg px-2 py-1 text-sm font-black text-slate-900 outline-none focus:border-amber-600"></label>
                             <button type="button" onclick="autoFillScoring()" class="px-3 py-1.5 rounded-full font-black text-white bg-gradient-to-r from-amber-500 to-orange-600 text-xs uppercase active:scale-95">Tự động chia (BGD-ĐT)</button>
                             <button type="button" onclick="clearScoring()" class="px-3 py-1.5 rounded-full font-black text-amber-800 bg-white border border-amber-300 text-xs uppercase active:scale-95">Để trống</button>
                         </div>
@@ -769,6 +909,7 @@ window.SAKB = {
                             <label class="flex items-center gap-1 cursor-pointer"><input type="checkbox" id="edit-shq-mc" class="accent-amber-600" checked=""> Phần I</label>
                             <label class="flex items-center gap-1 cursor-pointer"><input type="checkbox" id="edit-shq-tf" class="accent-amber-600" checked=""> Phần II</label>
                             <label class="flex items-center gap-1 cursor-pointer"><input type="checkbox" id="edit-shq-sa" class="accent-amber-600" checked=""> Phần III</label>
+                            <label id="edit-shq-es-wrap" style="display:none" class="flex items-center gap-1 cursor-pointer"><input type="checkbox" id="edit-shq-es" class="accent-amber-600"> Tự luận</label>
                             <span class="uppercase text-amber-900 ml-2">Đổi thứ tự đáp án:</span>
                             <label class="flex items-center gap-1 cursor-pointer"><input type="checkbox" id="edit-sho-mc" class="accent-amber-600"> Phần I (A, B, C, D)</label>
                             <label class="flex items-center gap-1 cursor-pointer"><input type="checkbox" id="edit-sho-tf" class="accent-amber-600"> Phần II (ý a, b, c, d)</label>
@@ -778,7 +919,7 @@ window.SAKB = {
 
                 <div id="editor-scroll-area" class="flex-1 overflow-y-auto custom-scrollbar p-6 space-y-4 bg-slate-100">
                     <div id="editor-questions-container" class="space-y-4"></div>
-                    <div class="grid grid-cols-1 md:grid-cols-3 gap-2">
+                    <div class="grid grid-cols-1 md:grid-cols-4 gap-2">
                         <button type="button" onclick="addEditorQuestion('mc')" class="w-full py-3 rounded-xl font-black text-blue-700 bg-blue-50 hover:bg-blue-100 border-2 border-dashed border-blue-300 uppercase text-xs tracking-wider transition-all">
                             + Phần I: Nhiều lựa chọn
                         </button>
@@ -787,6 +928,9 @@ window.SAKB = {
                         </button>
                         <button type="button" onclick="addEditorQuestion('sa')" class="w-full py-3 rounded-xl font-black text-orange-700 bg-orange-50 hover:bg-orange-100 border-2 border-dashed border-orange-300 uppercase text-xs tracking-wider transition-all">
                             + Phần III: Trả lời ngắn
+                        </button>
+                        <button type="button" onclick="addEditorQuestion('es')" class="w-full py-3 rounded-xl font-black text-purple-700 bg-purple-50 hover:bg-purple-100 border-2 border-dashed border-purple-300 uppercase text-xs tracking-wider transition-all">
+                            + Tự luận
                         </button>
                     </div>
                 </div>
@@ -906,10 +1050,10 @@ window.SAKB = {
 
         <div id="library-modal" class="absolute inset-0 bg-black/75 z-[62] flex justify-center items-center transition-opacity duration-300 hidden opacity-0">
             <div class="bg-white w-full h-full flex flex-col relative overflow-hidden">
-                <div id="lib-header" class="px-6 py-5 bg-gradient-to-r from-purple-600 to-indigo-700 flex justify-between items-center text-white shrink-0">
+                <div id="lib-header" data-mt86-subjmgr="1" class="px-6 py-5 bg-gradient-to-r from-purple-600 to-indigo-700 flex justify-between items-center text-white shrink-0">
                     <div class="flex items-center gap-3">
                         <h2 id="lib-title" class="text-[26px] font-black uppercase tracking-wide">Thư Viện</h2>
-                    </div>
+                    <button type="button" id="lib-btn-subjmgr" onclick="openLibSubjManager()" title="Thêm môn học mới hoặc ẩn môn không dùng" class="px-3 py-1.5 rounded-xl font-bold text-xs bg-violet-100 text-violet-800 hover:bg-violet-200">➕ Quản lý môn</button></div>
                     <div class="flex items-center gap-1 shrink-0"><button type="button" onclick="goHome()" title="Về trang chủ" aria-label="Về trang chủ" class="lib-ico home-btn hover:bg-white/20 p-1.5 rounded-full transition-colors"><svg xmlns="http://www.w3.org/2000/svg" class="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.3" d="M3 11.5 12 4l9 7.5M5.5 10v9.5a.5.5 0 0 0 .5.5h4v-5.5h4V20h4a.5.5 0 0 0 .5-.5V10"></path></svg></button><button type="button" onclick="libCloseStep()" class="lib-ico hover:bg-white/20 p-1.5 rounded-full transition-colors">
                         <svg xmlns="http://www.w3.org/2000/svg" class="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M6 18L18 6M6 6l12 12"></path></svg>
                     </button><!-- [CODE110] Học sinh: nút Trang chủ / Đóng thiết kế giống “Lớp học của tôi” --><button type="button" onclick="goHome()" title="Về trang chủ" aria-label="Về trang chủ" class="lib-txt home-btn bg-white/20 hover:bg-white/30 rounded-lg px-3 py-2 font-black">🏠<span class="sc-lbl"> Trang chủ</span></button><button type="button" onclick="libCloseStep()" aria-label="Đóng" class="lib-txt bg-white/20 hover:bg-white/30 rounded-lg px-4 py-2 font-black">✕<span class="sc-lbl"> Đóng</span></button></div>
@@ -1171,11 +1315,12 @@ window.SAKB = {
         </div>
     </div>
 
-    <script src="js/storage-sync.js?v=mt80b"></script>
+    <script src="js/storage-sync.js?v=mt86"></script>
     
     
     
-    <script src="js/quiz-core.js?v=mt80b"></script>
+    <script src="js/essay.js?v=mt83"></script>
+    <script src="js/quiz-core.js?v=mt86"></script>
     <script>
         // [CODE28] Điện thoại: thu gọn mục chia điểm mặc định để thấy câu hỏi ngay (bấm tiêu đề để mở rộng)
         (function(){
@@ -1184,18 +1329,19 @@ window.SAKB = {
         })();
     </script>
 
-    <script src="js/classnet.js?v=mt27"></script>
+    <script src="js/classnet.js?v=mt84"></script>
 
 
-<script src="js/mix.js?v=mt17"></script>
-
-
-
+<script src="js/mix.js?v=mt83"></script>
 
 
 
 
-<script src="js/bank.js?v=mt10d"></script>
+
+
+
+<script src="js/bank.js?v=mt86"></script>
+<script src="js/progress-regrade.js?v=mt84"></script>
 
 
 
@@ -1568,7 +1714,292 @@ window.SAKB = {
     </main>
 </div>
 
-<script src="js/obs-stage.js?v=mt19b"></script>
-<script src="js/video-lecture.js?v=mt54"></script>
-<script src="js/minmap.js?v=mt80"></script>
+<script src="js/obs-stage.js?v=mt82"></script>
+<script src="js/video-lecture.js?v=mt82"></script>
+<script src="js/minmap.js?v=mt82"></script>
+<script id="code191-script">
+(function () {
+    var HOME_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11l9-8 9 8"/><path d="M5 10v10a1 1 0 0 0 1 1h4v-6h4v6h4a1 1 0 0 0 1-1V10"/></svg>';
+    var BACK_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 6l-6 6 6 6"/><path d="M4 12h16"/></svg>';
+    var X_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>';
+    function $(id) { return document.getElementById(id); }
+    function click(sel) { var e = document.querySelector(sel); if (e) e.click(); }
+    function shown(el) { return !!el && !el.classList.contains('hidden') && !el.classList.contains('opacity-0') && getComputedStyle(el).display !== 'none'; }
+    function fn(n) { try { var f = window[n]; return typeof f === 'function' ? f : null; } catch (e) { return null; } }
+    function goHome() { var f = fn('goHome'); if (f) f(); }
+    /* các cửa sổ, từ trên xuống dưới (theo z-index) */
+    var MODALS = [
+        { id: 'mm-overlay', z: 100002, on: function (e) { return !e.hidden; }, close: function () { click('#mm-close'); }, home: function () { click('#mm-close'); goHome(); } },
+        { id: 'practice-setup-modal', z: 100001, on: function (e) { return getComputedStyle(e).display !== 'none'; }, close: function () { click('#pr-x'); }, home: function () { click('#pr-home'); } },
+        { id: 'bank-modal', z: 95, on: function (e) { return e.classList.contains('open'); }, close: function () { click('#bank-modal [data-act="close"]'); }, home: function () { click('#bank-modal [data-act="home"]'); } },
+        { id: 'student-class-modal', z: 95, on: shown, back: function () { return true; }, close: function () { var c = window.ClassNet; if (c && c.closeStep) c.closeStep(); else if (fn('closeStudentClasses')) fn('closeStudentClasses')(); } },
+        { id: 'results-modal', z: 95, on: shown, close: function () { var f = fn('closeResultsModal'); if (f) f(); } },
+        { id: 'mix-modal', z: 95, on: shown, close: function () { var m = window.CODE93Mix; if (m && m.close) m.close(); }, home: function () { var m = window.CODE93Mix; if (m && m.close) m.close(); goHome(); } },
+        { id: 'class-modal', z: 95, on: shown, back: function () { var b = $('cm-back-btn'); return !!b && !b.classList.contains('hidden'); }, close: function () { var f = fn('cmCloseStep'); if (f) f(); } },
+        { id: 'library-modal', z: 95, on: shown, back: function () { try { return !!(typeof libCurrentFolderId !== 'undefined' && libCurrentFolderId); } catch (e) { return false; } }, close: function () { var f = fn('libCloseStep'); if (f) f(); } }
+    ];
+    /* hộp thoại nhỏ / màn hình soạn đề nằm trên: thanh đáy tự ẩn để không che nút của chúng */
+    var BLOCK = ['assign-modal', 'folder-modal', 'move-topic-modal', 'cm-form-modal', 'result-detail-modal', 'editor-modal', 'matrix-builder-modal', 'word-import-modal', 'share-link-modal', 'qr-zoom-modal', 'custom-modal', 'my-results-modal', 'cm-attempts-overlay', 'lv-cd'];
+    var bar = null, cur = null, lastKey = '';
+    function build() {
+        if (bar) return;
+        bar = document.createElement('div'); bar.id = 'c191-bar'; bar.className = 'no-print';
+        bar.innerHTML = '<button type="button" class="c191-home" aria-label="Trang chủ">' + HOME_SVG + '<span>Trang chủ</span></button><button type="button" class="c191-back" aria-label="Quay lại"></button>';
+        document.body.appendChild(bar);
+        bar.querySelector('.c191-home').addEventListener('click', function () { var m = cur; if (m && m.home) m.home(); else goHome(); setTimeout(update, 60); });
+        bar.querySelector('.c191-back').addEventListener('click', function () { var m = cur; if (m && m.close) m.close(); setTimeout(update, 60); setTimeout(update, 400); });
+    }
+    function update() {
+        if (!document.body) return;
+        var portrait = document.body.classList.contains('layout-portrait') && !document.body.classList.contains('printing-a4');
+        var top = null, blocked = false, i, e;
+        if (portrait) {
+            if (document.querySelector('[data-c191-block]')) blocked = true;
+            for (i = 0; i < BLOCK.length && !blocked; i++) { e = $(BLOCK[i]); if (e && shown(e) && e.getBoundingClientRect().height > 0) blocked = true; }
+            if (!blocked) for (i = 0; i < MODALS.length; i++) { e = $(MODALS[i].id); if (e && MODALS[i].on(e)) { top = MODALS[i]; break; } }
+        }
+        cur = top;
+        if (!top) { if (bar) bar.classList.remove('on'); document.body.classList.remove('c191-on'); lastKey = ''; return; }
+        build();
+        var isBack = !!(top.back && top.back());
+        var key = top.id + (isBack ? '1' : '0');
+        if (key !== lastKey) { lastKey = key; bar.querySelector('.c191-back').innerHTML = (isBack ? BACK_SVG : X_SVG) + '<span>' + (isBack ? 'Quay lại' : 'Đóng') + '</span>'; bar.querySelector('.c191-back').setAttribute('aria-label', isBack ? 'Quay lại' : 'Đóng'); }
+        bar.style.zIndex = String(top.z + 1);
+        bar.classList.add('on'); document.body.classList.add('c191-on');
+    }
+    setInterval(update, 250);
+    document.addEventListener('click', function () { setTimeout(update, 30); }, true);
+    window.addEventListener('resize', update);
+    window.C191 = { update: update };
+})();
+</script>
+<script id="code194-guest">
+/* [CODE194] CHẾ ĐỘ KHÁCH HỌC SINH (không cần đăng nhập, bản v9 gọn sạch) */
+(function () {
+    'use strict';
+    var KEY = 'matrix_active_session_v1', mem = false;
+    function $(id) { return document.getElementById(id); }
+    function readSess() { try { return JSON.parse(localStorage.getItem(KEY) || 'null'); } catch (e) { return null; } }
+    function is() {
+        if (mem) return true;
+        var x = readSess();
+        return !!(x && x.role === 'HS' && x.guest === true);
+    }
+    function applyUI() {
+        var g = is();
+        try { document.body.classList.toggle('is-guest', g); } catch (e) {}
+        var scb = $('btn-student-class'); if (scb && g) scb.classList.add('hidden');
+        var lb = $('btn-logout');
+        if (lb) {
+            if (!lb.dataset.orig) lb.dataset.orig = (lb.textContent || '').trim() || 'ĐĂNG XUẤT';
+            lb.textContent = lb.dataset.orig;
+            lb.title = g ? 'Đăng xuất chế độ khách để đăng nhập giáo viên / học sinh' : 'Đăng xuất khỏi hệ thống';
+        }
+        try { if (typeof updateStudentInfoBar === 'function') updateStudentInfoBar(); } catch (e) {}
+    }
+    function set(v) { mem = !!v; applyUI(); }
+    function enter() {
+        if (typeof finishLoginModal !== 'function') return false;
+        finishLoginModal('HS', 'Khách', '', '', true);
+        return true;
+    }
+    function restore() {
+        mem = true;
+        var rs = $('login-role-select');
+        if (rs) rs.value = 'HS';
+        try { if (typeof handleLoginRoleChange === 'function') handleLoginRoleChange(); } catch (e) {}
+        try { if (typeof syncUserInfoToHome === 'function') syncUserInfoToHome('Khách', '', 'HS'); } catch (e) {}
+        applyUI();
+    }
+    function requireLogin(why) {
+        var msg = why === 'class' ? 'Chế độ Khách không vào được Lớp học. Em hãy đăng nhập bằng tài khoản học sinh nhé!' : 'Em hãy đăng nhập bằng tài khoản học sinh để dùng chức năng này.';
+        if (typeof showModal === 'function') showModal('Cần đăng nhập học sinh', msg, 'info');
+        else alert(msg);
+    }
+    function goAuth(view) {
+        try { if (window.HSAuth) HSAuth.show(view); } catch (e) {}
+    }
+    /* Tự gắn nút VÀO VỚI TƯ CÁCH KHÁCH vào hộp thoại đăng nhập HS nếu chưa có */
+    function injectGuestBtn() {
+        var hsBox = $('hs-auth-box') || $('login-modal');
+        if (!hsBox || $('btn-hs-guest-enter')) return;
+        var btn = document.createElement('button');
+        btn.id = 'btn-hs-guest-enter';
+        btn.type = 'button';
+        btn.textContent = '👤 VÀO VỚI TƯ CÁCH KHÁCH';
+        btn.style.cssText = 'width:100%;margin-top:8px;padding:11px 14px;border-radius:12px;border:2px dashed #6366f1;background:#eef2ff;color:#4338ca;font-weight:900;font-size:14px;cursor:pointer';
+        btn.onclick = enter;
+        var target = hsBox.querySelector('.hs-auth-actions') || hsBox.querySelector('#login-submit-btn')?.parentElement;
+        if (target) target.appendChild(btn);
+    }
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', function () { applyUI(); injectGuestBtn(); });
+    else { applyUI(); injectGuestBtn(); }
+    window.GuestMode = { is: is, set: set, enter: enter, restore: restore, requireLogin: requireLogin, goAuth: goAuth, applyUI: applyUI };
+})();
+</script>
+<script id="code200-tguest">
+/* ======================================================================
+   [CODE202] GIÁO VIÊN ĐĂNG NHẬP VỚI TƯ CÁCH KHÁCH
+   - Đầy đủ chức năng giáo viên (admin) trừ QUẢN LÍ THÀNH VIÊN.
+   - Dữ liệu trống + lưu tạm + không Firebase: do lõi "hộp cát" ở đầu trang (code202-tguest-core) bảo đảm.
+   - Bấm KHÁCH -> đặt cờ + tải lại trang (để mọi dữ liệu thật của giáo viên không được nạp) -> tự vào chế độ khách.
+   ====================================================================== */
+(function () {
+    'use strict';
+    var C = window.__TGCore, started = false;
+    function sandbox() { return !!(C && C.active()); }
+    function $(id) { return document.getElementById(id); }
+
+    /* ---------- Thông báo ---------- */
+    function closeNotice() { var o = $('tg-notice'); if (o) o.remove(); }
+    function notice(msg) {
+        closeNotice();
+        var d = document.createElement('div'); d.id = 'tg-notice';
+        d.style.cssText = 'position:fixed;inset:0;z-index:100002;display:flex;align-items:center;justify-content:center;background:rgba(15,23,42,.6);padding:16px;font-family:Roboto,Arial,sans-serif';
+        var box = document.createElement('div');
+        box.style.cssText = 'background:#fff;border-radius:18px;max-width:400px;width:100%;padding:20px;text-align:center;box-shadow:0 20px 50px rgba(0,0,0,.35)';
+        var h = document.createElement('div'); h.style.cssText = 'font-weight:900;font-size:18px;color:#92400e;margin-bottom:10px'; h.textContent = '👤 CHẾ ĐỘ KHÁCH';
+        var m = document.createElement('div'); m.style.cssText = 'border:3px solid #f59e0b;border-radius:14px;background:#fffbeb;padding:14px;font-size:15px;color:#78350f;font-weight:800;line-height:1.55;margin-bottom:14px';
+        m.textContent = msg || 'Chức năng QUẢN LÍ THÀNH VIÊN không có trong chế độ KHÁCH.';
+        var b = document.createElement('button'); b.type = 'button'; b.textContent = 'Đã hiểu';
+        b.style.cssText = 'width:100%;padding:12px 16px;border-radius:12px;border:0;font-weight:900;font-size:15px;cursor:pointer;color:#fff;background:linear-gradient(90deg,#d97706,#f59e0b);touch-action:manipulation';
+        b.onclick = closeNotice;
+        box.append(h, m, b); d.appendChild(box);
+        d.addEventListener('click', function (e) { if (e.target === d) closeNotice(); });
+        document.body.appendChild(d);
+    }
+    function toast(msg) {
+        var o = $('tg-toast'); if (o) o.remove();
+        var d = document.createElement('div'); d.id = 'tg-toast';
+        d.style.cssText = 'position:fixed;left:50%;bottom:18px;transform:translateX(-50%);z-index:100001;max-width:92vw;background:#78350f;color:#fff;padding:10px 16px;border-radius:14px;font:800 13px/1.4 Roboto,Arial,sans-serif;box-shadow:0 8px 24px rgba(0,0,0,.35);text-align:center';
+        d.textContent = msg; document.body.appendChild(d);
+        setTimeout(function () { if (d.parentNode) d.remove(); }, 6500);
+    }
+
+    /* ---------- QUẢN LÍ THÀNH VIÊN: khách không mở được; không tạo mật khẩu / phiên giáo viên thật ---------- */
+    function guardMembers() {
+        try {
+            if (window.MemberMgr && !MemberMgr.__tg) {
+                var o = MemberMgr.open; MemberMgr.open = function () { if (started) { notice(); return; } return o.apply(this, arguments); }; MemberMgr.__tg = true;
+            }
+        } catch (e) { }
+    }
+    function guardTeacherAuth() {
+        try {
+            if (typeof TeacherAuth === 'object' && TeacherAuth && !TeacherAuth.__tg) {
+                ['setSession', 'updateName', 'setup', 'reset'].forEach(function (n) {
+                    var o = TeacherAuth[n]; if (typeof o !== 'function') return;
+                    TeacherAuth[n] = function () { if (started) return false; return o.apply(this, arguments); };
+                });
+                TeacherAuth.__tg = true;
+            }
+        } catch (e) { }
+    }
+
+    /* ---------- Giao diện đăng nhập ---------- */
+    var GRP = ['login-name-group', 'login-class-group', 'login-pass-group', 'login-pass2-group', 'login-showpass-wrap', 'login-gv-greet',
+        'login-gv-blocked', 'login-gv-hint', 'login-reset-wrap', 'login-hs-menu', 'login-user-group', 'login-hs-back'];
+    function loginUI() {
+        var rs = $('login-role-select'); if (!rs) return;
+        var v = rs.value, panel = $('login-tguest-panel'), link = $('login-tguest-link');
+        if (link) link.classList.toggle('hidden', v !== 'GV');
+        if (panel) panel.classList.toggle('hidden', v !== 'GK');
+        if (v === 'GK') {
+            GRP.forEach(function (id) { var el = $(id); if (el) el.classList.add('hidden'); });
+            var ht = $('login-hero-title'); if (ht) ht.textContent = 'ĐĂNG NHẬP KHÁCH';
+            var sb = $('login-submit-btn'); if (sb) { sb.textContent = 'VÀO VỚI TƯ CÁCH KHÁCH ➜'; if (sb.parentElement) sb.parentElement.classList.remove('hidden'); }
+            var er = $('login-error-msg'); if (er) er.classList.add('hidden');
+        }
+    }
+    function pick() {
+        var rs = $('login-role-select'); if (!rs) return;
+        rs.value = 'GK';
+        if (typeof window.handleLoginRoleChange === 'function') window.handleLoginRoleChange(); else loginUI();
+    }
+    function wrapLoginChange() {
+        var h = window.handleLoginRoleChange;
+        if (typeof h === 'function' && !h.__tg) {
+            var w = function () { var r = h.apply(this, arguments); try { loginUI(); } catch (e) { } return r; };
+            w.__tg = true; window.handleLoginRoleChange = w;
+        }
+    }
+
+    /* ---------- Giao diện khi đang là khách ---------- */
+    function applyUI() {
+        try { document.body.classList.toggle('is-tguest', started); } catch (e) { }
+        try { var re = $('user-role-label'); if (re) delete re.dataset.role; if (typeof updateStudentInfoBar === 'function') updateStudentInfoBar(); } catch (e) { }
+        var nt = $('tguest-note');
+        if (started) {
+            if (!nt) {
+                var ub = $('user-box');
+                if (ub && ub.parentNode) {
+                    nt = document.createElement('div'); nt.id = 'tguest-note';
+                    nt.innerHTML = '👤 Chế độ KHÁCH<br>Dữ liệu tạo ra chỉ lưu tạm, tắt trình duyệt là xóa hết';
+                    ub.parentNode.insertBefore(nt, ub.nextSibling);
+                }
+            }
+            ['main-fullname-input', 'main-class-input'].forEach(function (id) { var el = $(id); if (el) el.readOnly = true; });
+        } else if (nt) nt.remove();
+    }
+
+    /* ---------- Vào / thoát chế độ khách ---------- */
+    function start() {
+        if (started) return;
+        started = true;
+        try { document.body.classList.add('is-tguest'); } catch (e) { }
+        guardMembers(); guardTeacherAuth();
+        try { window.finishLoginModal('GV', 'Khách', '', '', true); } catch (e) { console.error('[CODE202]', e); }
+        applyUI();
+        try { if (window.CODE83Home && CODE83Home.refresh) CODE83Home.refresh(); } catch (e) { }
+        /* nếu cổng đăng nhập bị mở lại sau khi khởi động thì đóng lần nữa */
+        setTimeout(function () {
+            var lm = $('login-modal');
+            if (lm && !lm.classList.contains('hidden')) { try { window.finishLoginModal('GV', 'Khách', '', '', true); } catch (e) { } }
+            applyUI();
+        }, 1500);
+        setTimeout(function () { toast('👤 KHÁCH: phần mềm trống để trải nghiệm. Dữ liệu chỉ lưu tạm, tắt trình duyệt là xóa hết.'); }, 700);
+    }
+    function enter() {
+        if (started) return;
+        if (sandbox()) { start(); return; }
+        /* chưa ở trong "hộp cát": đặt cờ rồi tải lại trang để dữ liệu thật của giáo viên không được nạp */
+        if (!C || !C.arm()) { notice('Trình duyệt không cho phép vào chế độ KHÁCH (có thể đang chặn bộ nhớ phiên). Hãy thử trình duyệt khác.'); return; }
+        try { window.onbeforeunload = null; } catch (e) { }
+        location.reload();
+    }
+    function wrapLogout() {
+        var lo = window.logoutApp;
+        if (typeof lo !== 'function' || lo.__tg) return;
+        var w = function () {
+            if (started) {
+                if (!confirm('Thoát chế độ KHÁCH?\n\nToàn bộ dữ liệu bạn vừa tạo trong phiên khách sẽ bị xóa (không được lưu).')) return;
+                try { window.onbeforeunload = null; } catch (e) { }
+                location.reload();   /* cờ khách đã dùng xong -> trang quay về cổng đăng nhập bình thường */
+                return;
+            }
+            return lo.apply(this, arguments);
+        };
+        w.__tg = true; window.logoutApp = w;
+    }
+
+    function init() {
+        wrapLoginChange(); wrapLogout(); guardMembers(); guardTeacherAuth();
+        try { loginUI(); } catch (e) { }
+    }
+    init();
+    window.addEventListener('load', function () {
+        init(); setTimeout(init, 800);
+        if (sandbox()) {   /* trang vừa tải lại từ nút KHÁCH -> tự vào chế độ khách */
+            var tries = 0;
+            (function go() {
+                if (started) return;
+                if (typeof window.finishLoginModal === 'function' && $('login-modal')) { setTimeout(start, 250); return; }
+                if (++tries < 40) setTimeout(go, 150);
+            })();
+        }
+    });
+
+    window.TGuest = { is: function () { return started; }, enter: enter, pick: pick, notice: notice, applyUI: applyUI };
+})();
+</script>
 </body></html>

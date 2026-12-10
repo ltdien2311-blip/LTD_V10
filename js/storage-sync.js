@@ -637,13 +637,80 @@
         const topic = savedTopics.find(t => t.id === tid); if (!topic) return;
         if (typeof Peer === 'undefined' && !(window.CloudSync && CloudSync.liveCfg && CloudSync.liveCfg())) { showModal('Chưa tải được thư viện', 'Cần có Internet để dùng Chơi trực tiếp (thư viện PeerJS chưa tải được). Bấm ĐỒNG BỘ (Firebase) để dùng kênh không cần PeerJS.', 'info'); return; }
         let sv = {}; try { sv = JSON.parse(localStorage.getItem('lvTeamCfg') || '{}') || {}; } catch (e) { }
-        Object.assign(LV, prep(topic), { topic, mode: 'pace', tabSel: 'pace', team: false, teams: [], nT: Math.max(2, Math.min(12, Number(sv.nT) || 4)), tn: Array.isArray(sv.tn) ? sv.tn.slice(0, 12) : [], phase: 'setup', st: {}, qi: 0, rev: false, desc: true, view: 'podium', _useGas: false, _fbFailed: false, _fbTried: 0, _fbIdx: undefined, _fallbackReason: '' });
+        Object.assign(LV, prep(topic), { topic, mode: 'pace', tabSel: 'pace', team: false, teams: [], nT: Math.max(2, Math.min(12, Number(sv.nT) || 4)), tn: Array.isArray(sv.tn) ? sv.tn.slice(0, 12) : [], phase: 'pick', st: {}, qi: 0, rev: false, desc: true, view: 'podium', defMin: null, _useGas: false, _fbFailed: false, _fbTried: 0, _fbIdx: undefined, _fallbackReason: '' });
+        LV.all0 = LV.qs; LV.pkInit();
         LV.draw();
     };
     LV.toggleFocusQ = function () { LV.focusQ = !LV.focusQ; const g = document.querySelector('#lv-run .lv-3col'); if (g) g.classList.toggle('focus-question', LV.focusQ); const b = $('lv-focus-btn'); if (b) b.textContent = LV.focusQ ? '↩ Hiện cột phải' : '🔍 Mở rộng câu hỏi'; };
     LV.tab = m => { if (LV.phase === 'setup') { LV.tabSel = m; LV.mode = m === 'pace' ? 'pace' : 'sync'; LV.team = m === 'team'; LV.draw(); } };
+
+    /* ===== [CODE197] BƯỚC ① CHỌN CÂU HỎI (trước khi chọn chế độ chơi) ===== */
+    const PK = [['mc', 'Phần I', 'Trắc nghiệm nhiều lựa chọn'], ['tf', 'Phần II', 'Trắc nghiệm đúng/sai'], ['sa', 'Phần III', 'Trả lời ngắn']];
+    LV.pkInit = function () {
+        const cnt = { mc: 0, tf: 0, sa: 0 };
+        (LV.all0 || []).forEach(q => { const t = qType(q); if (cnt[t] !== undefined) cnt[t]++; });
+        LV.pk = { parts: { mc: cnt.mc > 0, tf: cnt.tf > 0, sa: cnt.sa > 0 }, n: 0, auto: true, ord: 'first' };
+    };
+    LV.pkSel = function () {
+        const pk = LV.pk, el = (LV.all0 || []).filter(q => { const t = qType(q); return pk.parts[t] === true; });
+        const avail = el.length;
+        const n = pk.auto ? avail : Math.max(1, Math.min(avail, Math.floor(Number(pk.n)) || avail));
+        return { el, avail, n };
+    };
+    LV.pkPick = function () {
+        const s = LV.pkSel(); if (!s.avail) return [];
+        if (s.n >= s.avail) return s.el.slice();
+        const units = [], gm = {};
+        s.el.forEach((q, i) => { if (q.gid) { if (!gm[q.gid]) { gm[q.gid] = { qs: [], i }; units.push(gm[q.gid]); } gm[q.gid].qs.push(q); } else units.push({ qs: [q], i }); });
+        if (LV.pk.ord === 'rand') for (let i = units.length - 1; i > 0; i--) { const j = Math.random() * (i + 1) | 0;[units[i], units[j]] = [units[j], units[i]]; }
+        const chosen = []; let c = 0;
+        units.forEach(u => { if (c + u.qs.length <= s.n) { chosen.push(u); c += u.qs.length; } });
+        if (!chosen.length) chosen.push(units.slice().sort((a, b) => a.qs.length - b.qs.length)[0]);
+        chosen.sort((a, b) => a.i - b.i);
+        return [].concat(...chosen.map(u => u.qs));
+    };
+    LV.pkPart = function (k, on) { if (LV.phase !== 'pick') return; LV.pk.parts[k] = !!on; LV.draw(); };
+    LV.pkN = function (v) { if (LV.phase !== 'pick') return; const a = LV.pkSel().avail, x = Math.floor(Number(v)); if (!(x >= 1) || x >= a) { LV.pk.auto = true; } else { LV.pk.auto = false; LV.pk.n = x; } LV.draw(); };
+    LV.pkAll = function () { if (LV.phase !== 'pick') return; LV.pk.auto = true; LV.draw(); };
+    LV.pkOrd = function (v) { if (LV.phase !== 'pick') return; LV.pk.ord = v === 'rand' ? 'rand' : 'first'; LV.draw(); };
+    LV.pkGo = function () {
+        if (LV.phase !== 'pick') return;
+        const picked = LV.pkPick();
+        if (!picked.length) { showModal('Chưa chọn câu hỏi', 'Hãy tích chọn ít nhất một phần có câu hỏi (Phần I, II hoặc III).', 'info'); return; }
+        const full = (LV.all0 || []).filter(q => qType(q) !== 'es').length, topic = LV.topic;
+        Object.assign(LV, prep(Object.assign({}, topic, { questions: picked })));
+        LV.defMin = picked.length === full ? null : Math.max(1, Math.round((Number(topic.timeLimit) || 10) * picked.length / Math.max(1, full)));   // chọn ít câu hơn -> thời gian mặc định giảm tỉ lệ (vẫn sửa được)
+        LV.phase = 'setup'; LV.draw();
+    };
+    LV.pkBack = function () { if (LV.phase !== 'setup' || LV.peer) return; LV.phase = 'pick'; LV.draw(); };
+    LV.stepsHtml = function (cur) {
+        const t = (on, txt, fn) => `<button class="lv-tab ${on ? 'on' : ''}" style="font-size:15px;padding:9px 16px" onclick="${fn}">${txt}</button>`;
+        let h = `<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;padding:2px 2px 0">${t(cur === 'pick', '① Chọn câu hỏi', cur === 'pick' ? '' : 'LV.pkBack()')}<span style="font-weight:900;color:#94a3b8">➜</span>${t(cur === 'setup', '② Chọn chế độ chơi', cur === 'setup' ? '' : 'LV.pkGo()')}</div>`;
+        if (cur === 'setup') {
+            const c = { mc: 0, tf: 0, sa: 0 }; (LV.qs || []).forEach(q => { const k = qType(q); if (c[k] !== undefined) c[k]++; });
+            const parts = PK.filter(x => c[x[0]]).map(x => x[1] + ' (' + c[x[0]] + ')').join(' · ');
+            h += `<div style="margin:4px 2px 2px;padding:8px 12px;border-radius:12px;background:#ecfdf5;border:1.5px solid #6ee7b7;color:#065f46;font-weight:800;font-size:15px">✅ Đã chọn ${(LV.qs || []).length} câu: ${parts}${LV.pk && LV.pk.ord === 'rand' && (LV.qs || []).length < (LV.all0 || []).length ? ' • lấy ngẫu nhiên' : ''} <button class="lv-b s" style="padding:3px 12px;font-size:14px;margin-left:6px" onclick="LV.pkBack()">✎ Đổi</button></div>`;
+        }
+        return h;
+    };
+    LV.pickHtml = function () {
+        const pk = LV.pk, cnt = { mc: 0, tf: 0, sa: 0 };
+        (LV.all0 || []).forEach(q => { const t = qType(q); if (cnt[t] !== undefined) cnt[t]++; });
+        const s = LV.pkSel(), hasGrp = s.el.some(q => q.gid);
+        const rows = PK.map(x => {
+            const k = x[0], c = cnt[k], dis = !c, on = !!pk.parts[k] && !dis;
+            return `<label style="display:flex;align-items:center;gap:10px;padding:12px 14px;margin:8px 0;border:2px solid ${on ? '#7c3aed' : '#e2e8f0'};border-radius:14px;background:${dis ? '#f8fafc' : (on ? '#f5f3ff' : '#fff')};font-weight:900;cursor:${dis ? 'not-allowed' : 'pointer'};opacity:${dis ? .55 : 1}"><input type="checkbox" style="width:22px;height:22px" ${on ? 'checked' : ''} ${dis ? 'disabled' : ''} onchange="LV.pkPart('${k}',this.checked)"><span style="flex:1;font-size:17px">${x[1]} <span style="font-weight:700;color:#475569">– ${x[2]}</span></span><span class="lv-t" style="background:${dis ? '#e2e8f0' : '#ede9fe'};color:${dis ? '#64748b' : '#6d28d9'}">${dis ? 'Không có câu' : c + ' câu'}</span></label>`;
+        }).join('');
+        const ord = s.n < s.avail ? `<div style="margin:12px 0 0;font-weight:800"><div style="margin-bottom:4px">🎲 Cách lấy câu hỏi:</div><label style="display:block;margin:4px 0;cursor:pointer"><input type="radio" name="lv-ord" ${pk.ord !== 'rand' ? 'checked' : ''} onchange="LV.pkOrd('first')"> Theo thứ tự trong đề (từ câu đầu)</label><label style="display:block;margin:4px 0;cursor:pointer"><input type="radio" name="lv-ord" ${pk.ord === 'rand' ? 'checked' : ''} onchange="LV.pkOrd('rand')"> Chọn ngẫu nhiên trong các phần đã chọn</label></div>` : '';
+        const note = (hasGrp && s.n < s.avail) ? '<div style="margin-top:8px;font-size:14px;font-weight:700;color:#92400e">ℹ Các câu chung một dữ kiện (câu chùm) được giữ nguyên cả nhóm nên số câu thực tế có thể ít hơn số đã nhập.</div>' : '';
+        return LV.stepsHtml('pick') + `<div class="lv-c"><div style="font-weight:900;font-size:19px">📚 Phần câu hỏi</div><div style="color:#475569;font-weight:600;margin-bottom:2px">Tích chọn các phần muốn đưa vào buổi chơi.</div>${rows}
+        <div style="font-weight:900;font-size:19px;margin:16px 0 6px">🔢 Số lượng câu hỏi</div>
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap"><input id="lv-nq" type="number" min="1" max="${s.avail}" value="${s.n}" class="lv-i" style="width:110px" ${s.avail ? '' : 'disabled'} onchange="LV.pkN(this.value)"><b style="font-size:17px">/ ${s.avail} câu</b><button class="lv-b s" onclick="LV.pkAll()">Tất cả</button></div>${ord}${note}
+        <div style="margin:14px 0;padding:10px 14px;border-radius:12px;background:#f1f5f9;font-weight:900;color:#334155">▶ Sẽ chơi: <span style="color:#6d28d9">${s.n} câu</span></div>
+        <button class="lv-b g" style="font-size:18px" onclick="LV.pkGo()">▶ TIẾP TỤC — CHỌN CHẾ ĐỘ CHƠI</button></div>`;
+    };
     LV.close = function () {
-        if (LV.phase !== 'setup' && LV.phase !== 'done' && !confirm('Đóng sẽ ngắt buổi chơi đang diễn ra. Đóng?')) return;
+        if (LV.phase !== 'setup' && LV.phase !== 'pick' && LV.phase !== 'done' && !confirm('Đóng sẽ ngắt buổi chơi đang diễn ra. Đóng?')) return;
         clearInterval(LV.tm); (LV.pt || []).forEach(clearTimeout); try { LV.peer && LV.peer.destroy(); } catch (e) { } LV.peer = null; LV.phase = 'setup';
         ['lv-t', 'lv-d', 'lv-qb'].forEach(i => { const d = $(i); if (d) d.remove(); });
     };
@@ -651,12 +718,14 @@
         const focusBtn = LV.phase === 'run' ? `<button class="lv-b" id="lv-focus-btn" style="background:#ffffff26;font-size:13px;padding:6px 12px" onclick="LV.toggleFocusQ()">${LV.focusQ ? '↩ Hiện cột phải' : '🔍 Mở rộng câu hỏi'}</button>` : '';
         const head = `<div class="lv-hd"><div style="font-size:22px;font-weight:900">🎮 CHƠI TRỰC TIẾP — ${E(LV.topic.subtitle)}</div><div style="display:flex;align-items:center;gap:8px">${focusBtn}<button class="lv-b" style="background:#ffffff33" onclick="LV.close()">✕</button></div></div>`;
         let body = '';
-        if (LV.phase === 'setup') {
+        if (LV.phase === 'pick') {
+            body = LV.pickHtml();
+        } else if (LV.phase === 'setup') {
             const p = LV.mode === 'pace';
             const sel = LV.tabSel;
-            body = `<div style="display:flex;gap:10px;flex-wrap:wrap;padding:4px 2px 0"><button class="lv-tab ${sel === 'pace' ? 'on' : ''}" onclick="LV.tab('pace')">Học sinh chủ động</button><button class="lv-tab ${sel === 'sync' ? 'on' : ''}" onclick="LV.tab('sync')">Giáo viên điều khiển</button><button class="lv-tab ${sel === 'team' ? 'on' : ''}" onclick="LV.tab('team')">👥 Chơi theo đội/nhóm</button></div>
+            body = LV.stepsHtml('setup') + `<div style="display:flex;gap:10px;flex-wrap:wrap;padding:4px 2px 0"><button class="lv-tab ${sel === 'pace' ? 'on' : ''}" onclick="LV.tab('pace')">Học sinh chủ động</button><button class="lv-tab ${sel === 'sync' ? 'on' : ''}" onclick="LV.tab('sync')">Giáo viên điều khiển</button><button class="lv-tab ${sel === 'team' ? 'on' : ''}" onclick="LV.tab('team')">👥 Chơi theo đội/nhóm</button></div>
             <div class="lv-c"><p style="margin-bottom:10px;font-weight:600;color:#475569;text-align:justify;text-justify:inter-word">${p ? 'Mỗi học sinh làm bài theo tốc độ riêng, nộp bài khi xong hoặc hết giờ. ⚠ Mỗi câu học sinh chỉ được chọn đáp án 1 lần, không được chọn lại.' : (LV.team ? 'Chia lớp thành các đội/nhóm. Giáo viên điều khiển: cả lớp cùng làm từng câu, giáo viên hiện đáp án sau mỗi câu. Mỗi đội có một mã QR riêng, học sinh quét mã QR của đội mình để vào chơi. Đội xếp hạng theo ĐIỂM TRUNG BÌNH của các thành viên. ⚠ Mỗi câu học sinh chỉ được chọn đáp án 1 lần duy nhất, không được đổi.' : 'Cả lớp cùng làm từng câu theo thứ tự; giáo viên hiện đáp án và thống kê sau mỗi câu. ⚠ Mỗi câu học sinh chỉ được chọn đáp án 1 lần duy nhất, không được đổi.')}</p>
-            ${p ? `<label style="font-weight:900">⏱ Giới hạn thời gian làm bài (phút):</label><input id="lv-min" type="number" min="1" value="${Number(LV.topic.timeLimit) || 10}" class="lv-i" style="width:120px;margin:6px 0 12px;display:block">
+            ${p ? `<label style="font-weight:900">⏱ Giới hạn thời gian làm bài (phút):</label><input id="lv-min" type="number" min="1" value="${LV.defMin || Number(LV.topic.timeLimit) || 10}" class="lv-i" style="width:120px;margin:6px 0 12px;display:block">
             <label style="font-weight:900;display:block;margin-bottom:12px"><input id="lv-shuf" type="checkbox" checked> 🔀 Đảo thứ tự câu hỏi (mỗi học sinh một thứ tự khác nhau)</label>`
                     : `<label style="font-weight:900">⏱ Thời gian mỗi câu (giây, 0 = không giới hạn):</label><input id="lv-sec" type="number" min="0" value="60" class="lv-i" style="width:120px;margin:6px 0 12px;display:block">`}
             ${LV.team ? LV.teamCfgHtml() : ''}
@@ -1531,7 +1600,7 @@
     function teacherReady() { return !isStu() && !!(S.cfg || effStu()); }
     function studentReady() { return isStu() && !!effStu(); }
     var LS_FB_POOL = 'matrix_fb_pool_v1';
-    var fbPoolCursor = 0;
+    var fbPoolCursor = Math.floor(Math.random() * 1000);
     function tokenFor(c) {
         if (!c || !c.u || !c.p) return '';
         return 'MQC1.' + b64e(String(c.u).replace(/^https:\/\//, '') + '|' + c.p);
@@ -1624,6 +1693,7 @@
         });
         return out;
     }
+    if (typeof window !== 'undefined') window.__LTD_GET_FB_POOL = getFbPool;
     function nextFbIdx() {
         var pool = getFbPool();
         if (!pool.length) return 0;
@@ -1848,17 +1918,30 @@
     function dataPath(kind, key) { return (kind === 'results') ? 'results/' + resPath(key) : kind + '/' + enc(key); }
     function tombPath(kind, key) { return 'del/' + kind + '/' + enc(key); }
 
+    function gradedCount(r) {
+        try { var n = 0, a = r && r.detail && r.detail.ans; if (!a) return 0; Object.keys(a).forEach(function (q) { var u = a[q]; if (u && u.type === 'es' && u.status === 'graded') n++; }); return n; } catch (e) { return 0; }
+    }
+    function gradeNewer(a, b) {
+        var ga = gradedCount(a), gb = gradedCount(b);
+        if (ga !== gb) return ga > gb;
+        return (a && a.updatedAt || 0) > (b && b.updatedAt || 0);
+    }
+    function reconcileGrades(ch) {
+        try { if (window.ESSAY && ESSAY.reconcile && ESSAY.reconcile(false) && ch) ch.results = true; } catch (e) {}
+    }
+
     function collect(kind, desired, entries, allowDelete) {
         if (BASEOF[kind] === 't' && !S.cfg) return;
         var meta = S.meta[kind] || (S.meta[kind] = {});
         desired.forEach(function (obj, key) {
+            if (kind === 'results') { try { if (window.ESSAY && ESSAY.sanitize) ESSAY.sanitize(obj); } catch (e) {} }
             var d = JSON.stringify(obj), h = hash(d), m = meta[key];
             if (m && m.h === h) return;
-            if (kind === 'results' && m && m.h) return;
-            var up = {}, size = d.length;
+            if (kind === 'results' && m && m.h && !(((obj && obj.updatedAt) || 0) > (m.u || 0))) return;
+            var up = {}, size = d.length, ou = (obj && obj.updatedAt) || 0;
             up[dataPath(kind, key)] = { k: key, h: h, ts: SV, d: d };
             if (kind !== 'pub' && kind !== 'pubfolders') up[tombPath(kind, key)] = null;
-            entries.push({ b: BASEOF[kind], up: up, size: size, kind: kind, key: key, rev: kind, tid: kind === 'results' ? key.slice(0, key.indexOf('|')) : null, tomb: false, commit: function () { meta[key] = { h: h, rh: h }; } });
+            entries.push({ b: BASEOF[kind], up: up, size: size, kind: kind, key: key, rev: kind, tid: kind === 'results' ? key.slice(0, key.indexOf('|')) : null, tomb: false, commit: function () { meta[key] = { h: h, rh: h, u: ou }; } });
         });
         if (!allowDelete) return;
         var keys = Object.keys(meta);
@@ -1969,6 +2052,10 @@
     }
     function resolve(kind, local, remote) {
         if (kind === 'classes') return mergeClass(local, remote);
+        if (kind === 'results') {
+            if (gradeNewer(local, remote)) return local;
+            if (gradeNewer(remote, local)) return remote;
+        }
         if ((local.updatedAt || 0) > (remote.updatedAt || 0)) return local;
         return remote;
     }
@@ -2023,6 +2110,7 @@
                 C.push(obj);
             }
         } else if (kind === 'results') {
+            try { if (window.ESSAY && ESSAY.sanitize) ESSAY.sanitize(obj); } catch (e) {}
             var tid = key.slice(0, key.indexOf('|')), R = g('studentResultsByTopic');
             if (!Array.isArray(R[tid])) R[tid] = [];
             var x = R[tid].findIndex(function (r) { return r && r.id === obj.id; });
@@ -3412,7 +3500,7 @@
     var lastStuPullStatus = null;
     var _topicFetchInflight = {};
     var EXPECTED_SHEETS = ['DeThi_CauHinh', 'KetQua_NopBai', 'LopHoc_TaiKhoan', 'PhongThi_Live'];
-    var rrIndex = 0;
+    var rrIndex = Math.floor(Math.random() * 1000);
 
     function safeJsonParse(raw, fallback) {
         try { return raw ? JSON.parse(raw) : fallback; } catch (e) { return fallback; }
@@ -4248,7 +4336,7 @@
         if (!topicId) return Promise.resolve({ ok: false, error: 'Thiếu topicId.' });
         var params = { topicId: String(topicId) };
         if (driveFolderId) params.driveFolderId = String(driveFolderId);
-        return getFromPrimaryGas('getTopicFromDrive', params);
+        return getFromBalancedGas('getTopicFromDrive', params);
     }
 
     function saveImageToDrive(imageId, dataUrl, meta) {
@@ -5184,12 +5272,182 @@
         });
     }
 
+
+    function getFbPool() {
+        try { return (typeof window !== 'undefined' && typeof window.__LTD_GET_FB_POOL === 'function') ? window.__LTD_GET_FB_POOL() : []; } catch (e) { return []; }
+    }
+    // [MT-82] Tang toc 4 Firebase + 2 GAS CacheService cho Hoc sinh doc PUB_INDEX & chon lam bai
+    var FB_PUB_MAX_BYTES = 500000;
+
+    function fetchJsonWithTimeout(url, opts, timeoutMs) {
+        var ms = timeoutMs || 6000;
+        if (typeof AbortController === 'function') {
+            var ctrl = new AbortController();
+            var timer = setTimeout(function () { try { ctrl.abort(); } catch (e) {} }, ms);
+            var reqOpts = Object.assign({}, opts || {}, { signal: ctrl.signal });
+            return fetch(url, reqOpts).then(function (res) {
+                clearTimeout(timer);
+                return res;
+            }, function (err) {
+                clearTimeout(timer);
+                throw err;
+            });
+        }
+        return fetch(url, opts || {});
+    }
+
+    function pickShuffledFbPool() {
+        var pool = getFbPool();
+        if (!pool.length) return [];
+        var start = Math.floor(Math.random() * pool.length);
+        var out = [];
+        for (var i = 0; i < pool.length; i++) {
+            out.push(pool[(start + i) % pool.length]);
+        }
+        return out;
+    }
+
+    function syncPubIndexToFbPool(pubObj) {
+        try {
+            var pool = getFbPool();
+            if (!pool.length || !pubObj) return Promise.resolve({ skipped: true });
+            var raw = JSON.stringify(pubObj);
+            if (raw.length > FB_PUB_MAX_BYTES) return Promise.resolve({ skipped: true, tooLarge: true });
+            return Promise.all(pool.map(function (c) {
+                var u = c.u + '/s/' + encodeURIComponent(c.p) + '/pub_index.json';
+                return fetchJsonWithTimeout(u, {
+                    method: 'PUT',
+                    cache: 'no-store',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: raw
+                }, 5000).then(function (r) { return r && r.ok; }).catch(function () { return false; });
+            })).catch(function () { return []; });
+        } catch (e) { return Promise.resolve([]); }
+    }
+
+    function syncPubTopicToFbPool(topicObj) {
+        try {
+            var pool = getFbPool();
+            if (!pool.length || !topicObj || !topicObj.id) return Promise.resolve({ skipped: true });
+            var lite = Object.assign({}, topicObj);
+            var raw = JSON.stringify(lite);
+            if (raw.length > FB_PUB_MAX_BYTES) return Promise.resolve({ skipped: true, tooLarge: true });
+            var tidEnc = encodeURIComponent(String(topicObj.id));
+            return Promise.all(pool.map(function (c) {
+                var u = c.u + '/s/' + encodeURIComponent(c.p) + '/pub_topics/' + tidEnc + '.json';
+                return fetchJsonWithTimeout(u, {
+                    method: 'PUT',
+                    cache: 'no-store',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: raw
+                }, 5000).then(function (r) { return r && r.ok; }).catch(function () { return false; });
+            })).catch(function () { return []; });
+        } catch (e) { return Promise.resolve([]); }
+    }
+
+    function deletePubTopicFromFbPool(topicId) {
+        try {
+            var pool = getFbPool();
+            if (!pool.length || !topicId) return Promise.resolve([]);
+            var tidEnc = encodeURIComponent(String(topicId));
+            return Promise.all(pool.map(function (c) {
+                var u = c.u + '/s/' + encodeURIComponent(c.p) + '/pub_topics/' + tidEnc + '.json';
+                return fetchJsonWithTimeout(u, { method: 'DELETE', cache: 'no-store' }, 4000)
+                    .then(function (r) { return r && r.ok; }).catch(function () { return false; });
+            })).catch(function () { return []; });
+        } catch (e) { return Promise.resolve([]); }
+    }
+
+    function readFromFbPoolFast(relPath, maxTries, validatorFn) {
+        var candidates = pickShuffledFbPool();
+        if (!candidates.length) return Promise.resolve(null);
+        var limit = Math.min(maxTries || 2, candidates.length);
+        var idx = 0;
+        function tryNext() {
+            if (idx >= limit) return Promise.resolve(null);
+            var c = candidates[idx++];
+            var u = c.u + '/s/' + encodeURIComponent(c.p) + '/' + relPath + '?_t=' + Date.now();
+            return fetchJsonWithTimeout(u, { method: 'GET', cache: 'no-store' }, 4000).then(function (res) {
+                if (!res || !res.ok) return tryNext();
+                return res.json().then(function (data) {
+                    if (!data || (typeof validatorFn === 'function' && !validatorFn(data))) return tryNext();
+                    return { ok: true, data: data, fromFirebase: true };
+                }).catch(function () { return tryNext(); });
+            }).catch(function () {
+                return tryNext();
+            });
+        }
+        return tryNext();
+    }
+
+    function clearPubCacheAllGas(topicId) {
+        try {
+            var cfg = getConfig();
+            if (!cfg.urls || !cfg.urls.length) return Promise.resolve([]);
+            return Promise.all(cfg.urls.map(function (u) {
+                var sep = u.indexOf('?') >= 0 ? '&' : '?';
+                var qs = 'action=clearPubCache' + (cfg.key ? '&key=' + encodeURIComponent(cfg.key) : '') + (topicId ? '&topicId=' + encodeURIComponent(String(topicId)) : '') + '&_t=' + Date.now();
+                return fetchJsonWithTimeout(u + sep + qs, { method: 'GET', redirect: 'follow' }, 4000).catch(function () { return null; });
+            })).catch(function () { return []; });
+        } catch (e) { return Promise.resolve([]); }
+    }
+
+    function getFromBalancedGas(action, extraParams) {
+        var cfg = getConfig();
+        if (!isGasEnabled() || !cfg.urls.length) return Promise.resolve({ ok: false, error: 'Chưa gắn link Apps Script.' });
+        var urls = cfg.urls.slice();
+        var startIdx = Math.floor(Math.random() * urls.length);
+        var ordered = [];
+        for (var i = 0; i < urls.length; i++) ordered.push(urls[(startIdx + i) % urls.length]);
+        var qs = 'action=' + encodeURIComponent(action) + (cfg.key ? '&key=' + encodeURIComponent(cfg.key) : '');
+        if (extraParams) {
+            Object.keys(extraParams).forEach(function (k) {
+                if (extraParams[k] !== undefined && extraParams[k] !== null && extraParams[k] !== '') {
+                    qs += '&' + encodeURIComponent(k) + '=' + encodeURIComponent(String(extraParams[k]));
+                }
+            });
+        }
+        var attempt = 0;
+        function tryGas() {
+            if (attempt >= ordered.length) return Promise.resolve({ ok: false, error: 'Không kết nối được máy chủ GAS.' });
+            var url = ordered[attempt++];
+            var sep = url.indexOf('?') >= 0 ? '&' : '?';
+            return fetchJsonWithTimeout(url + sep + qs + '&_t=' + Date.now(), { method: 'GET', redirect: 'follow' }, 8000).then(function (res) {
+                return res.text().then(function (txt) {
+                    var data = safeJsonParse(txt, null);
+                    if (!res.ok || !data || !data.ok) {
+                        if (attempt < ordered.length) {
+                            var jitter = 150 + Math.floor(Math.random() * 450);
+                            return new Promise(function (r) { setTimeout(function () { r(tryGas()); }, jitter); });
+                        }
+                        return { ok: false, error: (data && (data.message || data.error)) || ('HTTP ' + res.status) };
+                    }
+                    return data;
+                });
+            }).catch(function (err) {
+                if (attempt < ordered.length) {
+                    var jitter = 150 + Math.floor(Math.random() * 450);
+                    return new Promise(function (r) { setTimeout(function () { r(tryGas()); }, jitter); });
+                }
+                return { ok: false, error: (err && err.message) || 'Lỗi mạng' };
+            });
+        }
+        return tryGas();
+    }
+
     function savePubIndexToDrive(pubObj) {
+        syncPubIndexToFbPool(pubObj);
+        clearPubCacheAllGas('');
         return postToPrimaryGas({ action: 'savePubIndex', data: pubObj || {} }, 1);
     }
 
     function loadPubIndexFromDrive() {
-        return getFromPrimaryGas('getPubIndex');
+        return readFromFbPoolFast('pub_index.json', 2, function (d) {
+            return d && Array.isArray(d.topics);
+        }).then(function (fbRes) {
+            if (fbRes && fbRes.ok && fbRes.data) return fbRes;
+            return getFromBalancedGas('getPubIndex');
+        });
     }
 
     function buildPubIndexPayload(topics, folders) {
@@ -5757,6 +6015,10 @@
             }
             var libPayload = buildLightLibIndex(topics, safeFolders, deletedIds);
             var pubPayload = buildPubIndexPayload(topics, safeFolders);
+            (Array.isArray(deletedItems) ? deletedItems : [deletedItems]).forEach(function (it) {
+                var did = typeof it === 'string' ? it : (it && it.id ? it.id : '');
+                if (did) { deletePubTopicFromFbPool(did); clearPubCacheAllGas(did); }
+            });
             return Promise.all([
                 saveLibIndexToDrive(libPayload),
                 savePubIndexToDrive(pubPayload),
@@ -5790,6 +6052,11 @@
             var rTopics = Array.isArray(rData.topics) ? rData.topics.slice() : [];
             var safeFolders = mergeFoldersProtectRemote(folders, rFolders);
             var pubPayload = buildPubIndexPayload(topics, safeFolders);
+            if (topicObj && topicObj.id) {
+                if (topicObj.isPublished) syncPubTopicToFbPool(topicObj);
+                else deletePubTopicFromFbPool(topicObj.id);
+                clearPubCacheAllGas(topicObj.id);
+            }
             var pTopic = (topicObj && topicObj.id) ? pushSingleTopicWithImages(topicObj) : Promise.resolve({ ok: true });
 
             var nextLibPayload = null;
@@ -5821,7 +6088,7 @@
     }
 
     function pullPublishedForStudent() {
-        if (!isGasEnabled()) return Promise.resolve({ ok: false, error: 'Chưa gắn link Apps Script.' });
+        if (!isGasEnabled() && !getFbPool().length) return Promise.resolve({ ok: false, error: 'Chưa gắn link Apps Script hoặc Firebase.' });
         return loadPubIndexFromDrive().then(function (res) {
             if (!res || !res.ok || !res.data) {
                 lastStuPullStatus = { ok: false, error: (res && res.error) || 'Chưa có danh sách bài xuất bản.', ts: Date.now() };
@@ -5902,7 +6169,20 @@
             return Promise.resolve({ ok: true, data: existing, fromCache: true });
         }
         if (_topicFetchInflight[key]) return _topicFetchInflight[key];
-        _topicFetchInflight[key] = loadTopicFromDrive(key, existing && existing.driveFolderId ? String(existing.driveFolderId) : '').then(function (res) {
+        var tidEnc = encodeURIComponent(key);
+        var isStuFetch = (typeof window !== 'undefined' && window.LTDLibBridge && typeof window.LTDLibBridge.getVar === 'function' && window.LTDLibBridge.getVar('isStudentMode') === true);
+        var fetchPromise = isStuFetch
+            ? readFromFbPoolFast('pub_topics/' + tidEnc + '.json', 2, function (d) {
+                if (!d || !d.id) return false;
+                var hasBody = (Array.isArray(d.questions) && d.questions.length > 0) || (Array.isArray(d.hsSlideKeys) && d.hsSlideKeys.length > 0);
+                if (!hasBody) return false;
+                return Number(d.updatedAt || 0) >= remoteTs;
+            }).then(function (fbRes) {
+                if (fbRes && fbRes.ok && fbRes.data) return fbRes;
+                return loadTopicFromDrive(key, existing && existing.driveFolderId ? String(existing.driveFolderId) : '');
+            })
+            : loadTopicFromDrive(key, existing && existing.driveFolderId ? String(existing.driveFolderId) : '');
+        _topicFetchInflight[key] = fetchPromise.then(function (res) {
             delete _topicFetchInflight[key];
             if (res && res.ok && res.data) {
                 var isStu = (typeof window !== 'undefined' && window.LTDLibBridge && typeof window.LTDLibBridge.getVar === 'function' && window.LTDLibBridge.getVar('isStudentMode') === true);
@@ -5946,6 +6226,7 @@
 
     window.GasBridge = {
         getConfig: getConfig,
+        getFbPool: getFbPool,
         saveConfig: saveConfig,
         resetToEmbeddedConfig: resetToEmbeddedConfig,
         getStuPullStatus: function () { return lastStuPullStatus; },
@@ -6539,4 +6820,14 @@
         openManager: openManager
     };
     window.hsAuthShow = showView;
+})();
+/* [MT-86] Chặn Khách HS mở Lớp học & đồng bộ GuestMode */
+(function () {
+    document.addEventListener('click', function (e) {
+        var b = e.target && e.target.closest ? e.target.closest('#btn-student-class') : null;
+        if (b && window.GuestMode && GuestMode.is && GuestMode.is()) {
+            e.preventDefault(); e.stopImmediatePropagation();
+            GuestMode.requireLogin('class');
+        }
+    }, true);
 })();
