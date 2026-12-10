@@ -13288,10 +13288,12 @@ const COLS = 24;
                 pushStatus = 'empty_local';
                 defaultChecked = false;
                 machineNote = 'Máy này chưa tải nội dung (0 câu) — KHÔNG tự chọn để tránh đẩy đè lên Drive.';
-            } else if (!rt) {
+            } else if (!rt || !String(rt.driveFolderId || '').trim()) {
                 pushStatus = 'new_local';
                 defaultChecked = true;
-                machineNote = 'Đề mới trên máy (' + pubLabel + ') — chưa có trên Google Drive.';
+                machineNote = !rt
+                    ? ('Đề mới trên máy (' + pubLabel + ') — chưa có trên Google Drive.')
+                    : ('Đề trên mục lục Drive thiếu thư mục thật (' + pubLabel + ') — cần đẩy lại lên Drive.');
             } else {
                 var pulledRemoteTs = Number(lt._pulledRemoteUpdatedAt || 0);
                 var pulledBaseTs = Number(lt._pulledBaseUpdatedAt || 0);
