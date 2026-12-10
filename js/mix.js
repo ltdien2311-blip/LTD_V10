@@ -1699,7 +1699,7 @@
                 } else if (p.type === 'es') {
                     p.list.forEach(function (q, i) {
                         var sol = (q.solution && q.solution.trim()) ? q.solution : '(chưa có lời giải / hướng dẫn chấm)';
-                        doc.body.push(richBlock(doc, sol, C.textRun('Câu ' + (i + 1) + ': ', { b: true }), { jc: 'both', before: 40, after: 40 }, {}));
+                        richBlock(doc, sol, C.textRun('Câu ' + (i + 1) + ': ', { b: true }), { jc: 'both', before: 40, after: 40 }, {}).forEach(function (x) { doc.body.push(x); });
                     });
                     doc.body.push(SPACER);
                 } else {
@@ -1899,7 +1899,7 @@ function enHeader(doc, cfg, ver, withAns, total) {
         });
         return pack(doc, title, title);
     }
-    window.__CODE93_DOC = { buildExamDocx: buildExamDocx, buildVbaStandardDocx: buildVbaStandardDocx, vbaPartHeader: vbaPartHeader, buildKeyDocx: buildKeyDocx, prepareImages: prepareImages, Doc: Doc, tableXml: tableXml, decodeTable: decodeTable, buildTNMakerQrPayloads: buildTNMakerQrPayloads, renderTNMakerQrPng: renderTNMakerQrPng };
+    window.__CODE93_DOC = { mixRomanFor: mixRomanFor, buildExamDocx: buildExamDocx, buildVbaStandardDocx: buildVbaStandardDocx, vbaPartHeader: vbaPartHeader, buildKeyDocx: buildKeyDocx, prepareImages: prepareImages, Doc: Doc, tableXml: tableXml, decodeTable: decodeTable, buildTNMakerQrPayloads: buildTNMakerQrPayloads, renderTNMakerQrPng: renderTNMakerQrPng };
 })();
 
 /* ============================================================
@@ -1907,7 +1907,7 @@ function enHeader(doc, cfg, ver, withAns, total) {
    ============================================================ */
 (function () {
     'use strict';
-    var C = window.__CODE93_CORE, D = window.__CODE93_DOC;
+    var C = window.__CODE93_CORE, D = window.__CODE93_DOC, mixRomanFor = D.mixRomanFor;
     var $ = C.$, esc = C.esc;
 
     var MIX = { src: [], fileName: '', versions: [], cfg: null, monTouched: false, active: false };
@@ -2443,7 +2443,7 @@ function enHeader(doc, cfg, ver, withAns, total) {
             seen[v.sig] = 1; vers.push(v);
         });
         MIX.versions = vers;
-        var anyShuffle = cfg.mI || cfg.oI || cfg.mII || cfg.oII || cfg.mIII;
+        var anyShuffle = cfg.mI || cfg.oI || cfg.mII || cfg.oII || cfg.mIII || cfg.mIV;
         renderResults();
         if (!anyShuffle) toast('Lưu ý', 'Chưa chọn kiểu trộn nào nên các mã đề giống đề gốc. Hãy tích chọn ở mục “Cấu hình trộn”.');
         else if (vers.length > 1 && new Set(vers.map(function (v) { return v.sig; })).size < vers.length) toast('Lưu ý', 'Đề gốc có ít câu nên một số mã đề trùng thứ tự nhau. Hãy bật thêm các lựa chọn trộn.');

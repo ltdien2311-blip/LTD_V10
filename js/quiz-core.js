@@ -5758,19 +5758,35 @@ const COLS = 24;
         function mixTopicFromLibrary(topicId) {
             var topic = savedTopics.find(function (t) { return t.id === topicId; });
             if (!topic) { showModal('Lỗi', 'Không tìm thấy đề thi trong Thư viện.', 'error'); return; }
-            var qs = Array.isArray(topic.questions) ? topic.questions : [];
-            if (!qs.length) { showModal('Chưa có câu hỏi', 'Đề thi này chưa có câu hỏi để trộn.', 'warning'); return; }
             if (!window.CODE93Mix || typeof window.CODE93Mix.loadFromLibrary !== 'function') {
                 showModal('Chưa sẵn sàng', 'Mô-đun Trộn đề chưa được nạp.', 'error'); return;
             }
-            if (typeof closeLibrary === 'function') closeLibrary();
-            window.CODE93Mix.loadFromLibrary({
-                subtitle: topic.subtitle || topic.title || 'Đề thi',
-                subject: topic.subject || 'Hóa học',
-                grade: topic.grade || 'Lớp 12',
-                timeLimit: topic.timeLimit || 50,
-                questions: JSON.parse(JSON.stringify(qs))
-            });
+            var runMix = function (tObj) {
+                var qs = Array.isArray(tObj && tObj.questions) ? tObj.questions : [];
+                if (!qs.length) { showModal('Chưa có câu hỏi', 'Đề thi này chưa có câu hỏi để trộn.', 'warning'); return; }
+                if (typeof closeLibrary === 'function') closeLibrary();
+                window.CODE93Mix.loadFromLibrary({
+                    subtitle: tObj.subtitle || tObj.title || 'Đề thi',
+                    subject: tObj.subject || 'Hóa học',
+                    grade: tObj.grade || 'Lớp 12',
+                    timeLimit: tObj.timeLimit || 50,
+                    questions: JSON.parse(JSON.stringify(qs))
+                });
+            };
+            var qs = Array.isArray(topic.questions) ? topic.questions : [];
+            if (!qs.length && window.GasBridge && typeof window.GasBridge.ensureTopicLoadedFromDrive === 'function') {
+                window.GasBridge.ensureTopicLoadedFromDrive(topicId).then(function (res) {
+                    if (res && res.ok && res.data && Array.isArray(res.data.questions) && res.data.questions.length) {
+                        runMix(res.data);
+                    } else {
+                        showModal('Chưa có câu hỏi', 'Không tải được câu hỏi của đề này từ Drive để trộn.', 'warning');
+                    }
+                }, function () {
+                    showModal('Lỗi kết nối', 'Không tải được đề từ Drive để trộn. Thầy vui lòng thử lại.', 'error');
+                });
+                return;
+            }
+            runMix(topic);
         }
         window.exportTopicToWordPair = exportTopicToWordPair;
         window.mixTopicFromLibrary = mixTopicFromLibrary;
@@ -6743,7 +6759,12 @@ const COLS = 24;
             const counters = { mc: 0, tf: 0, sa: 0, es: 0 };
 
             if (badgeEl) {
-                badgeEl.textContent = `${draft.length} câu • I: ${cnt.mc} • II: ${cnt.tf} • III: ${cnt.sa}` + (cnt.es ? ` • IV: ${cnt.es}` : '') + ` (${resolved} đã có đáp án)`;
+                const pSegs = [];
+                if (cnt.mc) pSegs.push(`Phần ${dynamicRoman('mc', draft)}: ${cnt.mc}`);
+                if (cnt.tf) pSegs.push(`Phần ${dynamicRoman('tf', draft)}: ${cnt.tf}`);
+                if (cnt.sa) pSegs.push(`Phần ${dynamicRoman('sa', draft)}: ${cnt.sa}`);
+                if (cnt.es) pSegs.push(`Phần ${dynamicRoman('es', draft)} (Tự luận): ${cnt.es}`);
+                badgeEl.textContent = `${draft.length} câu` + (pSegs.length ? ` • ${pSegs.join(' • ')}` : '') + ` (${resolved} đã có đáp án)`;
             }
 
             if (reportEl) {
@@ -6989,7 +7010,12 @@ const COLS = 24;
             closeWordImportModal();
 
             const c = countByType(editorDraftQuestions);
-            let msg = `Đã nạp ${importedFormatted.length} câu hỏi từ file ${label} vào bộ đề (Tổng cộng: ${editorDraftQuestions.length} câu: Phần I = ${c.mc}, Phần II = ${c.tf}, Phần III = ${c.sa}).`;
+            const _ap = [];
+            if (c.mc) _ap.push(`Phần ${dynamicRoman('mc', editorDraftQuestions)} = ${c.mc}`);
+            if (c.tf) _ap.push(`Phần ${dynamicRoman('tf', editorDraftQuestions)} = ${c.tf}`);
+            if (c.sa) _ap.push(`Phần ${dynamicRoman('sa', editorDraftQuestions)} = ${c.sa}`);
+            if (c.es) _ap.push(`Phần ${dynamicRoman('es', editorDraftQuestions)} (Tự luận) = ${c.es}`);
+            let msg = `Đã nạp ${importedFormatted.length} câu hỏi từ file ${label} vào bộ đề (Tổng cộng: ${editorDraftQuestions.length} câu${_ap.length ? ': ' + _ap.join(', ') : ''}).`;
             if (unresolved > 0) msg += ` ⚠ ${unresolved} câu chưa xác định đáp án đúng — hãy kiểm tra lại.`;
             if (emptyOpt > 0) msg += ` ⚠ ${emptyOpt} câu có phương án trống.`;
             showModal((unresolved || emptyOpt) ? 'Đã nạp – cần kiểm tra' : 'Thành công!', msg, (unresolved || emptyOpt) ? 'info' : 'success');
@@ -14682,6 +14708,9 @@ const COLS = 24;
                 if (t === 'sa') {
                     return { ...q, type: 'sa', options: [], shortAnswer: String(q.shortAnswer == null ? '' : q.shortAnswer), correct: null };
                 }
+                if (t === 'es') {
+                    return { ...q, type: 'es', options: [], correct: null };
+                }
                 const opts = Array.isArray(q.options) ? q.options : [];
                 let cIdx = opts.findIndex(o => o.letter === q.correct);
                 if (cIdx < 0) cIdx = 0;
@@ -14731,7 +14760,7 @@ const COLS = 24;
             const sh = currentShuffle || { q: {}, o: {} };
             const LABELS = ['A', 'B', 'C', 'D', 'E', 'F'];
             const out = [];
-            ['mc', 'tf', 'sa'].forEach(t => {
+            ['mc', 'tf', 'sa', 'es'].forEach(t => {
                 let group = base.filter(q => qType(q) === t);
                 if (sh.q && sh.q[t]) group = shuffleKeepingGroups(group);
                 out.push(...group);
@@ -14789,10 +14818,10 @@ const COLS = 24;
             document.getElementById('quiz-subtitle').textContent = topic.subtitle;
             currentScoring = topic.scoring || null;
             if (isStudentMode) {
-                currentShuffle = { q: { mc: true, tf: true, sa: true }, o: { mc: true, tf: true } };
+                currentShuffle = { q: { mc: true, tf: true, sa: true, es: false }, o: { mc: true, tf: true } };
             } else {
-                const _rawSh = (topic && topic.shuffle) || { q: { mc: true, tf: true, sa: true }, o: { mc: true, tf: true } };
-                currentShuffle = { q: Object.assign({}, _rawSh.q), o: Object.assign({}, _rawSh.o) };
+                const _rawSh = (topic && topic.shuffle) || { q: { mc: true, tf: true, sa: true, es: false }, o: { mc: true, tf: true } };
+                currentShuffle = { q: Object.assign({ es: false }, _rawSh.q), o: Object.assign({}, _rawSh.o) };
             }
             baseQuestionsData = normalizeQuestionLetters(JSON.parse(JSON.stringify(topic.questions)));
             questionsData = buildAttemptQuestions();
