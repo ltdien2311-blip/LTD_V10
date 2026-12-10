@@ -6740,10 +6740,10 @@ const COLS = 24;
             const resolved = draft.filter(q => q.detectedByStyle).length;
             const unresolved = draft.length - resolved;
             const cnt = countByType(draft);
-            const counters = { mc: 0, tf: 0, sa: 0 };
+            const counters = { mc: 0, tf: 0, sa: 0, es: 0 };
 
             if (badgeEl) {
-                badgeEl.textContent = `${draft.length} câu • I: ${cnt.mc} • II: ${cnt.tf} • III: ${cnt.sa} (${resolved} đã có đáp án)`;
+                badgeEl.textContent = `${draft.length} câu • I: ${cnt.mc} • II: ${cnt.tf} • III: ${cnt.sa}` + (cnt.es ? ` • IV: ${cnt.es}` : '') + ` (${resolved} đã có đáp án)`;
             }
 
             if (reportEl) {
@@ -10548,16 +10548,23 @@ const COLS = 24;
                     (inSol ? sol : kept).push(line);
                 });
                 const keptRich = joinRichLines(kept);
-                const stem = cleanExamStemPrefix(richToMarkup(keptRich));
-                const solText = sol.length ? richToMarkup(joinRichLines(sol)).replace(/^\s*(?:lời\s+giải|hướng\s+dẫn(?:\s+giải)?|giải\s+thích|giải\s*[:\.]|bài\s+giải|gợi\s+ý)\s*[:\.]?\s*/i, '').trim() : '';
+                const numM = blockLines.length ? richToPlain(blockLines[0]).trim().match(EXAM_Q_NUM_RE) : null;
+                const num = numM ? parseInt(numM[1], 10) : null;
+                let stem = richToFormattedString(keptRich).trim().replace(EXAM_STEM_CLEAN_RE, '').trim();
+                const _esLvl = extractLevelTag(stem);
+                stem = _esLvl.text;
+                const solText = solutionTextFromLines(sol);
                 return {
                     type: 'es',
+                    levelTag: _esLvl.levelTag,
                     text: stem || 'Nội dung câu tự luận',
                     options: [],
+                    shortAnswer: '',
                     solution: solText,
                     correctIndex: 0,
                     detectedByStyle: true,
-                    weakStyle: false
+                    weakStyle: false,
+                    num
                 };
             };
             const pushEs = ls => {
