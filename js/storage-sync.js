@@ -3498,7 +3498,6 @@
     var LS_GAS_CFG = 'matrix_gas_cfg_v1';
     var LS_GAS_EMB_SIG = 'matrix_gas_emb_sig_v1';
     var lastStuPullStatus = null;
-    var _stuPullInflight = null;
     var _topicFetchInflight = {};
     var EXPECTED_SHEETS = ['DeThi_CauHinh', 'KetQua_NopBai', 'LopHoc_TaiKhoan', 'PhongThi_Live'];
     var rrIndex = Math.floor(Math.random() * 1000);
@@ -4851,7 +4850,20 @@
         var ids = (Array.isArray(topicIds) ? topicIds : []).map(function (id) { return String(id || ''); }).filter(Boolean);
         if (!ids.length) return Promise.resolve({ ok: false, error: 'Chưa chọn đề nào để kéo từ Drive.' });
 
-        return loadLibIndexFromDrive().catch(function () { return null; }).then(function (idxRes) {
+        var providedDriveFolderMap = (options && options.driveFolderIdMap && typeof options.driveFolderIdMap === 'object') ? options.driveFolderIdMap : {};
+        return Promise.all([
+            loadLibIndexFromDrive().catch(function () { return null; }),
+            loadPubIndexFromDrive().catch(function () { return null; })
+        ]).then(function (pairRes) {
+            var idxRes = pairRes[0];
+            var pubRes = pairRes[1];
+            var pubTopicMap = {};
+            var hasPubTruth = !!(pubRes && pubRes.ok && pubRes.data && Array.isArray(pubRes.data.topics));
+            if (hasPubTruth) {
+                pubRes.data.topics.forEach(function (pt) {
+                    if (pt && pt.id) pubTopicMap[String(pt.id)] = pt;
+                });
+            }
             var rFolders = (idxRes && idxRes.ok && idxRes.data && Array.isArray(idxRes.data.folders)) ? idxRes.data.folders : [];
             var idxTopicFolderMap = {};
             var idxTopicMetaMap = {};
@@ -4862,6 +4874,24 @@
                     if (rt.folderId) idxTopicFolderMap[String(rt.id)] = String(rt.folderId);
                 }
             });
+            var missingDriveFid = ids.some(function (tid) {
+                var m = idxTopicMetaMap[String(tid)];
+                return !(providedDriveFolderMap[String(tid)] || (m && m.driveFolderId));
+            });
+            var scanFallbackP = missingDriveFid ? loadLibIndexFromDrive({ scanDrive: true }).catch(function () { return null; }) : Promise.resolve(null);
+            return scanFallbackP.then(function (scanRes) {
+                if (scanRes && scanRes.ok && scanRes.data && Array.isArray(scanRes.data.topics)) {
+                    scanRes.data.topics.forEach(function (rt) {
+                        if (rt && rt.id) {
+                            if (!idxTopicMetaMap[String(rt.id)] || !idxTopicMetaMap[String(rt.id)].driveFolderId) {
+                                idxTopicMetaMap[String(rt.id)] = rt;
+                            }
+                            if (rt.folderId && !idxTopicFolderMap[String(rt.id)]) {
+                                idxTopicFolderMap[String(rt.id)] = String(rt.folderId);
+                            }
+                        }
+                    });
+                }
             if (rFolders.length) {
                 var curFolders = getGlobalVarSafe('libraryFolders', []);
                 var mergedFolders = Array.isArray(curFolders) ? curFolders.slice() : [];
@@ -4888,7 +4918,7 @@
                         return (isFirst ? Promise.resolve() : sleepMs(150)).then(function () {
                             return Promise.all(slice.map(function (tid) {
                                 var meta = idxTopicMetaMap[String(tid)];
-                                var dFid = meta && meta.driveFolderId ? String(meta.driveFolderId) : '';
+                                var dFid = String(providedDriveFolderMap[String(tid)] || (meta && meta.driveFolderId) || '');
                                 return loadTopicFromDrive(tid, dFid);
                             })).then(function (tResList) {
                                 tResList.forEach(function (tr, sIdx) {
@@ -4922,9 +4952,17 @@
                     var resolvedFolderId = (targetFolderId ? String(targetFolderId) : '') || idxTopicFolderMap[String(pt.id)] || (existing && existing.folderId) || pt.folderId || '';
                     if (resolvedFolderId) pt.folderId = resolvedFolderId;
                     var preserveLocalPub = !(options && options.preserveLocalPublished === false);
+                    var pubTruth = hasPubTruth ? pubTopicMap[String(pt.id)] : null;
                     if (existing && preserveLocalPub) {
                         pt.isPublished = !!existing.isPublished;
                         if (existing.publishScope !== undefined) pt.publishScope = existing.publishScope;
+                    } else if (hasPubTruth) {
+                        pt.isPublished = !!pubTruth;
+                        if (pubTruth && pubTruth.publishScope !== undefined) {
+                            pt.publishScope = pubTruth.publishScope;
+                        } else if (!pubTruth) {
+                            pt.publishScope = { mode: 'grades', grades: [pt.grade || 'Lớp 10'], classIds: [], classNames: [] };
+                        }
                     }
                     var rtMeta = idxTopicMetaMap[String(pt.id)] || {};
                     pt._pulledRemoteUpdatedAt = Math.max(Number(rtMeta.updatedAt || 0), Number(pt.updatedAt || 0), 1);
@@ -4952,6 +4990,7 @@
                     outRes.warning = 'Kéo xong ' + pulledCount + ' đề, nhưng ' + failedTopics.length + ' đề bị lỗi: ' + failedTopics.map(function (ft) { return ft.id + ' (' + ft.error + ')'; }).join('; ');
                 }
                 return outRes;
+            });
             });
         });
     }
@@ -5218,16 +5257,6 @@
                         if (rt.isMinMapDeck !== undefined) existing.isMinMapDeck = !!rt.isMinMapDeck;
                         if (rt.minMapRole !== undefined) existing.minMapRole = rt.minMapRole;
                         if (rt.hsCount !== undefined) existing.hsCount = rt.hsCount;
-                        if (rt.timeLimit !== undefined) existing.timeLimit = Number(rt.timeLimit || 50);
-                        if (rt.allowStudentPdf !== undefined) existing.allowStudentPdf = !!rt.allowStudentPdf;
-                        if (rt.studentPdfKey !== undefined) existing.studentPdfKey = rt.studentPdfKey || '';
-                        if (rt.studentPdfName !== undefined) existing.studentPdfName = rt.studentPdfName || '';
-                        if (rt.studentPdfUrl !== undefined) existing.studentPdfUrl = rt.studentPdfUrl || '';
-                        if (rt.hsPdfKey !== undefined) existing.hsPdfKey = rt.hsPdfKey || '';
-                        if (rt.hsPdfUrl !== undefined) existing.hsPdfUrl = rt.hsPdfUrl || '';
-                        if (Array.isArray(rt.videoLectures)) existing.videoLectures = rt.videoLectures;
-                        if (typeof rt.order === 'number') existing.order = rt.order;
-                        if (rt.updatedAt !== undefined) existing.updatedAt = Number(rt.updatedAt || 0);
                         if (rt.syncHash) existing.syncHash = rt.syncHash;
                     }
                     upsertLocalTopicSafe(existing);
@@ -6185,105 +6214,140 @@
         });
     }
 
+    var _stuPullPromise = null;
+    var _stuSyncDone = false;
+    function safeLsSet(key, valStr) {
+        if (typeof localStorage === 'undefined') return false;
+        try {
+            localStorage.setItem(key, valStr);
+            return true;
+        } catch (e) {
+            try {
+                if (key === 'matrix_stu_topics_v1') {
+                    var arr = JSON.parse(valStr);
+                    if (Array.isArray(arr)) {
+                        var slim = arr.map(function (t) {
+                            if (!t || typeof t !== 'object') return t;
+                            var c = Object.assign({}, t);
+                            c.questions = [];
+                            c.hsSlideKeys = [];
+                            return c;
+                        });
+                        localStorage.setItem(key, JSON.stringify(slim));
+                        return true;
+                    }
+                }
+            } catch (e2) {}
+            try { localStorage.removeItem(key); } catch (e3) {}
+            return false;
+        }
+    }
+
+    function waitForStudentSync() {
+        if (_stuPullPromise) return _stuPullPromise;
+        if (_stuSyncDone) return Promise.resolve(lastStuPullStatus || { ok: true });
+        return pullPublishedForStudent();
+    }
+
     function pullPublishedForStudent() {
-        if (!isGasEnabled() && !getFbPool().length) return Promise.resolve({ ok: false, error: 'Chưa gắn link Apps Script hoặc Firebase.' });
-        if (_stuPullInflight) return _stuPullInflight;
-        _stuPullInflight = loadPubIndexFromDrive().then(function (res) {
+        if (_stuPullPromise) return _stuPullPromise;
+        if (!isGasEnabled() && !getFbPool().length) {
+            _stuSyncDone = true;
+            lastStuPullStatus = { ok: false, error: 'Chưa gắn link Apps Script hoặc Firebase.', ts: Date.now() };
+            return Promise.resolve(lastStuPullStatus);
+        }
+        _stuPullPromise = loadPubIndexFromDrive().then(function (res) {
             if (!res || !res.ok || !res.data) {
+                _stuSyncDone = true;
+                _stuPullPromise = null;
                 lastStuPullStatus = { ok: false, error: (res && res.error) || 'Chưa có danh sách bài xuất bản.', ts: Date.now() };
                 try { if (typeof window !== 'undefined' && typeof window.renderLibraryList === 'function') window.renderLibraryList(); } catch (e) {}
+                try { if (typeof window !== 'undefined' && window.CODE83Home && typeof window.CODE83Home.refresh === 'function') window.CODE83Home.refresh(); } catch (e) {}
                 return lastStuPullStatus;
             }
             var data = res.data;
-            var curFolders = getGlobalVarSafe('libraryFolders', null);
-            var folderRemap = {};
-            var normF = function (s) { return String(s || '').normalize('NFC').toLowerCase().replace(/\s+/g, ' ').trim(); };
-            if (Array.isArray(data.folders)) {
-                // [MT-54B-Fix] Tách kho lưu trữ Học sinh sang khóa riêng để KHÔNG BAO GIỜ ghi đè cây thư mục Giáo viên
-                setGlobalVarSafe('libraryFolders', data.folders.slice());
-                try { if (typeof localStorage !== 'undefined') localStorage.setItem('matrix_stu_library_folders_v1', JSON.stringify(data.folders)); } catch (e) {}
-            }
+            var cleanFolders = Array.isArray(data.folders) ? data.folders.slice() : [];
+            setGlobalVarSafe('libraryFolders', cleanFolders);
+            safeLsSet('matrix_stu_library_folders_v1', JSON.stringify(cleanFolders));
+
             var remoteTopics = Array.isArray(data.topics) ? data.topics : [];
             var remoteIds = {};
+            var curList = getGlobalVarSafe('savedTopics', []);
+            var curMap = {};
+            if (Array.isArray(curList)) {
+                curList.forEach(function (x) { if (x && x.id) curMap[String(x.id)] = x; });
+            }
+            var mergedTopics = [];
             remoteTopics.forEach(function (rt) {
                 if (!rt || !rt.id) return;
-                remoteIds[String(rt.id)] = true;
-                if (rt.folderId && folderRemap[rt.folderId]) rt.folderId = folderRemap[rt.folderId];
-                var curList = getGlobalVarSafe('savedTopics', []);
-                var existing = (Array.isArray(curList) ? curList : []).find(function (x) { return x && String(x.id) === String(rt.id); });
-                if (existing) {
-                    existing.isPublished = true;
-                    existing.publishScope = rt.publishScope || { mode: 'all' };
-                    existing.folderId = rt.folderId;
-                    existing.title = rt.title || existing.title;
-                    existing.subtitle = rt.subtitle || existing.subtitle;
-                    existing.subject = rt.subject || existing.subject;
-                    existing.grade = rt.grade || existing.grade;
-                    existing.timeLimit = Number(rt.timeLimit || existing.timeLimit || 50);
-                    existing.isMinMapDeck = rt.isMinMapDeck !== undefined ? !!rt.isMinMapDeck : !!existing.isMinMapDeck;
-                    if (rt.minMapRole !== undefined) existing.minMapRole = rt.minMapRole;
-                    existing.hsCount = rt.hsCount !== undefined ? Number(rt.hsCount || 0) : (existing.hsCount || 0);
-                    existing.allowStudentPdf = !!rt.allowStudentPdf;
-                    existing.studentPdfKey = rt.studentPdfKey || '';
-                    existing.studentPdfName = rt.studentPdfName || '';
-                    existing.studentPdfUrl = rt.studentPdfUrl || '';
-                    existing.hsPdfKey = rt.hsPdfKey || '';
-                    existing.hsPdfUrl = rt.hsPdfUrl || '';
-                    if (Array.isArray(rt.videoLectures)) existing.videoLectures = rt.videoLectures;
-                    if (typeof rt.order === 'number') existing.order = rt.order;
-                    existing._remoteUpdatedAt = Number(rt.updatedAt || 0);
-                    upsertLocalTopicSafe(existing);
-                } else {
-                    rt.questions = rt.questions || [];
-                    rt.hsSlideKeys = rt.hsSlideKeys || [];
-                    rt._remoteUpdatedAt = Number(rt.updatedAt || 0);
-                    rt._cachedUpdatedAt = 0;
-                    upsertLocalTopicSafe(rt);
-                }
-            });
-            // Purge stale/sample/unpublished topics not in PUB_INDEX on student side
-            var allLocal = getGlobalVarSafe('savedTopics', []);
-            if (Array.isArray(allLocal)) {
-                var filteredLocal = allLocal.filter(function (lt) {
-                    return lt && lt.id && remoteIds[String(lt.id)];
+                var rid = String(rt.id);
+                remoteIds[rid] = true;
+                var existing = curMap[rid];
+                var rUpd = Number(rt.updatedAt || 0);
+                var keepBody = existing && Number(existing._cachedUpdatedAt || existing.updatedAt || 0) >= rUpd;
+                var merged = Object.assign({}, existing || {}, rt, {
+                    id: rt.id,
+                    isPublished: true,
+                    publishScope: rt.publishScope || { mode: 'all' },
+                    folderId: rt.folderId || '',
+                    subject: rt.subject || (existing && existing.subject) || 'Hóa học',
+                    title: rt.title || (existing && existing.title) || '',
+                    subtitle: rt.subtitle || (existing && existing.subtitle) || '',
+                    grade: rt.grade || (existing && existing.grade) || '',
+                    timeLimit: rt.timeLimit || (existing && existing.timeLimit) || 50,
+                    order: rt.order !== undefined ? rt.order : (existing && existing.order),
+                    qCount: rt.qCount !== undefined ? rt.qCount : ((existing && existing.qCount) || 0),
+                    hsCount: rt.hsCount !== undefined ? rt.hsCount : ((existing && existing.hsCount) || 0),
+                    allowStudentPdf: !!rt.allowStudentPdf,
+                    studentPdfKey: rt.studentPdfKey || '',
+                    studentPdfName: rt.studentPdfName || '',
+                    studentPdfUrl: rt.studentPdfUrl || '',
+                    isMinMapDeck: !!rt.isMinMapDeck,
+                    minMapRole: rt.minMapRole || '',
+                    hsPdfKey: rt.hsPdfKey || '',
+                    hsPdfName: rt.hsPdfName || '',
+                    hsPdfUrl: rt.hsPdfUrl || '',
+                    videoLectures: Array.isArray(rt.videoLectures) ? rt.videoLectures : ((existing && Array.isArray(existing.videoLectures)) ? existing.videoLectures : undefined),
+                    questions: keepBody && Array.isArray(existing.questions) ? existing.questions : (Array.isArray(rt.questions) ? rt.questions : []),
+                    hsSlideKeys: keepBody && Array.isArray(existing.hsSlideKeys) ? existing.hsSlideKeys : (Array.isArray(rt.hsSlideKeys) ? rt.hsSlideKeys : []),
+                    _remoteUpdatedAt: rUpd,
+                    _cachedUpdatedAt: keepBody ? Number(existing._cachedUpdatedAt || existing.updatedAt || 0) : 0
                 });
-                allLocal.length = 0;
-                filteredLocal.forEach(function (lt) { allLocal.push(lt); });
-            }
+                mergedTopics.push(merged);
+            });
+
+            setGlobalVarSafe('savedTopics', mergedTopics);
             if (typeof window !== 'undefined' && Array.isArray(window.__PRELOADED_LIBRARY__)) {
                 window.__PRELOADED_LIBRARY__ = window.__PRELOADED_LIBRARY__.filter(function (pt) {
                     return pt && pt.id && remoteIds[String(pt.id)];
                 });
             }
+            var slimStu = mergedTopics.map(function (t) {
+                var c = Object.assign({}, t);
+                if (c.isMinMapDeck || (Array.isArray(c.questions) && c.questions.length > 20) || (Array.isArray(c.hsSlideKeys) && c.hsSlideKeys.length > 0)) {
+                    c.questions = [];
+                    c.hsSlideKeys = [];
+                }
+                return c;
+            });
+            safeLsSet('matrix_stu_topics_v1', JSON.stringify(slimStu));
+
+            _stuSyncDone = true;
+            _stuPullPromise = null;
             try { if (typeof window !== 'undefined' && window.LTDLibBridge && typeof window.LTDLibBridge.dedupeFolders === 'function') window.LTDLibBridge.dedupeFolders(); } catch (e) {}
-            try { if (typeof window !== 'undefined' && typeof window.saveToStorage === 'function') window.saveToStorage(); } catch (e) {}
             try { if (typeof window !== 'undefined' && typeof window.renderLibraryList === 'function') window.renderLibraryList(); } catch (e) {}
             try { if (typeof window !== 'undefined' && window.CODE83Home && typeof window.CODE83Home.refresh === 'function') window.CODE83Home.refresh(); } catch (e) {}
-            try {
-                if (typeof localStorage !== 'undefined') {
-                    var stuSlim = (getGlobalVarSafe('savedTopics', []) || []).map(function (t) {
-                        if (!t || typeof t !== 'object') return t;
-                        var c = Object.assign({}, t);
-                        if (c.isMinMapDeck || (Array.isArray(c.questions) && c.questions.length > 20) || (Array.isArray(c.hsSlideKeys) && c.hsSlideKeys.length > 0)) {
-                            c.questions = [];
-                            if (Array.isArray(c.hsSlideKeys)) c.hsSlideKeys = [];
-                        }
-                        return c;
-                    });
-                    localStorage.setItem('matrix_stu_topics_v1', JSON.stringify(stuSlim));
-                }
-            } catch (e) {}
             lastStuPullStatus = { ok: true, count: remoteTopics.length, ts: Date.now() };
             return lastStuPullStatus;
-        }).then(function (r) {
-            _stuPullInflight = null;
-            return r;
         }, function (err) {
-            _stuPullInflight = null;
+            _stuSyncDone = true;
+            _stuPullPromise = null;
             lastStuPullStatus = { ok: false, error: (err && err.message) || 'Lỗi đồng bộ danh sách bài học.', ts: Date.now() };
+            try { if (typeof window !== 'undefined' && typeof window.renderLibraryList === 'function') window.renderLibraryList(); } catch (e) {}
+            try { if (typeof window !== 'undefined' && window.CODE83Home && typeof window.CODE83Home.refresh === 'function') window.CODE83Home.refresh(); } catch (e) {}
             return lastStuPullStatus;
         });
-        return _stuPullInflight;
+        return _stuPullPromise;
     }
 
     function ensureTopicLoadedFromDrive(topicId) {
@@ -6338,24 +6402,35 @@
 
     if (typeof window !== 'undefined' && window.addEventListener) {
         window.addEventListener('online', function () { flushTopicOutbox(); });
-        try {
-            var isStuUrlNow = (typeof location !== 'undefined' && /[?&]mode=hs\b/i.test(location.search || ''));
-            if (isStuUrlNow && (isGasEnabled() || getFbPool().length)) {
-                setTimeout(function () { pullPublishedForStudent(); }, 0);
-            }
-        } catch (e) {}
         setTimeout(function () {
             flushTopicOutbox();
             try {
                 var isStuUrl = (typeof location !== 'undefined' && /[?&]mode=hs\b/i.test(location.search || ''));
                 var isStuVar = (window.LTDLibBridge && typeof window.LTDLibBridge.getVar === 'function' && window.LTDLibBridge.getVar('isStudentMode') === true);
-                if ((isStuUrl || isStuVar) && (isGasEnabled() || getFbPool().length)) {
+                var activeSessRole = '';
+                var lastProfRole = '';
+                try {
+                    var rawAct = localStorage.getItem('matrix_active_session_v1');
+                    if (rawAct) activeSessRole = (JSON.parse(rawAct) || {}).role || '';
+                } catch (eAct) {}
+                try {
+                    var rawProf = localStorage.getItem('matrix_saved_profiles_v1');
+                    if (rawProf) lastProfRole = (JSON.parse(rawProf) || {}).lastRole || '';
+                } catch (eProf) {}
+                var isStuContext = isStuUrl || isStuVar || activeSessRole === 'HS' || (!isStuUrl && !activeSessRole && lastProfRole === 'HS');
+                if (isStuContext && isGasEnabled()) {
                     pullPublishedForStudent();
-                } else if (isGasEnabled()) {
-                    var bootFolders = getGlobalVarSafe('libraryFolders', []);
-                    var hasLocalF = Array.isArray(bootFolders) && bootFolders.length > 0;
-                    // [MT-54B-Fix] Luôn tự động kéo nền LIB_INDEX_V2.json khi mở trang Giáo viên để khôi phục ngay cây thư mục nếu thiếu
-                    pullLibraryIndexOnly({ silent: hasLocalF });
+                } else if (!isStuContext && isGasEnabled()) {
+                    var hasGvSession = false;
+                    try {
+                        hasGvSession = !!(window.TeacherAuth && typeof window.TeacherAuth.getSession === 'function' && window.TeacherAuth.getSession());
+                    } catch (eGv) {}
+                    if (hasGvSession) {
+                        var bootFolders = getGlobalVarSafe('libraryFolders', []);
+                        var hasLocalF = Array.isArray(bootFolders) && bootFolders.length > 0;
+                        // [MT-54B-Fix] Luôn tự động kéo nền LIB_INDEX_V2.json khi mở trang Giáo viên để khôi phục ngay cây thư mục nếu thiếu
+                        pullLibraryIndexOnly({ silent: hasLocalF });
+                    }
                 }
             } catch (e) {}
         }, 450);
@@ -6367,8 +6442,6 @@
         saveConfig: saveConfig,
         resetToEmbeddedConfig: resetToEmbeddedConfig,
         getStuPullStatus: function () { return lastStuPullStatus; },
-        isStuPullInflight: function () { return !!_stuPullInflight; },
-        waitForStudentSync: function () { return _stuPullInflight || Promise.resolve(lastStuPullStatus); },
         parseUrls: parseUrls,
         pickUrl: pickUrl,
         pickPrimaryUrl: pickPrimaryUrl,
@@ -6455,6 +6528,9 @@
         syncAfterDelete: syncAfterDelete,
         publishTopicToDrive: publishTopicToDrive,
         pullPublishedForStudent: pullPublishedForStudent,
+        waitForStudentSync: waitForStudentSync,
+        isStudentSyncReady: function () { return _stuSyncDone; },
+        safeLsSet: safeLsSet,
         ensureTopicLoadedFromDrive: ensureTopicLoadedFromDrive,
         embedSnippet: embedSnippet,
         EXPECTED_SHEETS: EXPECTED_SHEETS

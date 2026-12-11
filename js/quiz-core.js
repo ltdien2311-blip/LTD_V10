@@ -3035,7 +3035,8 @@ const COLS = 24;
                     if (_se && _se.textContent && !(_ed && !_ed.classList.contains('hidden'))) _se.textContent = '';
                 } catch (e) {}
                 // [CODE85] Giáo viên VÀ học sinh: hiển thị trang chủ dạng dashboard
-                if (window.CODE83Home && CODE83Home.render(container)) {
+                const _stuWaitingInitSync = isStudentMode && window.GasBridge && typeof window.GasBridge.isStudentSyncReady === 'function' && !window.GasBridge.isStudentSyncReady() && (!Array.isArray(savedTopics) || savedTopics.length === 0);
+                if (!_stuWaitingInitSync && window.CODE83Home && CODE83Home.render(container)) {
                     updateScoreBadge();
                     updateTimerUI();
                     return;
@@ -4289,16 +4290,12 @@ const COLS = 24;
                         handleLoginRoleChange();
                         syncUserInfoToHome(profiles.HS.fullName, profiles.HS.className, 'HS');
                         applyRolePermissionsUI('HS');
-                        try { loadStorage(); } catch (e) {}
-                        try { if (window.GasBridge && typeof window.GasBridge.pullPublishedForStudent === 'function') window.GasBridge.pullPublishedForStudent(); } catch (e) {}
-                        try {
-                            localStorage.setItem('matrix_active_session_v1', JSON.stringify({
-                                role: 'HS',
-                                fullName: profiles.HS.fullName,
-                                className: profiles.HS.className,
-                                username: hsSess.username
-                            }));
-                        } catch (e) {}
+                        localStorage.setItem('matrix_active_session_v1', JSON.stringify({
+                            role: 'HS',
+                            fullName: profiles.HS.fullName,
+                            className: profiles.HS.className,
+                            username: hsSess.username
+                        }));
                         if (loginModal) loginModal.classList.add('opacity-0', 'hidden');
                         return true;
                     }
@@ -4334,8 +4331,6 @@ const COLS = 24;
                     handleLoginRoleChange();
                     syncUserInfoToHome(session.fullName, session.className, 'HS');
                     applyRolePermissionsUI('HS');
-                    try { loadStorage(); } catch (e) {}
-                    try { if (window.GasBridge && typeof window.GasBridge.pullPublishedForStudent === 'function') window.GasBridge.pullPublishedForStudent(); } catch (e) {}
                     if (loginModal) loginModal.classList.add('opacity-0', 'hidden');
                     return true;
                 }
@@ -4438,14 +4433,24 @@ const COLS = 24;
                         username: username || ''
                     }));
                 } catch (e) {}
-                isStudentMode = true;
-                try { loadStorage(); } catch (e) {}
-                try { if (window.GasBridge && typeof window.GasBridge.pullPublishedForStudent === 'function') window.GasBridge.pullPublishedForStudent(); } catch (e) {}
             }
 
             ['login-pass-input', 'login-pass2-input', 'login-user-input'].forEach(id => { const el = $(id); if (el) el.value = ''; });
 
             syncUserInfoToHome(fullName, className, role);
+            if (role === 'HS') {
+                isStudentMode = true;
+                loadStorage();
+                if (window.GasBridge && typeof window.GasBridge.pullPublishedForStudent === 'function') {
+                    window.GasBridge.pullPublishedForStudent();
+                }
+            } else {
+                isStudentMode = false;
+                loadStorage();
+                if (window.GasBridge && typeof window.GasBridge.pullLibraryIndexOnly === 'function') {
+                    window.GasBridge.pullLibraryIndexOnly({ silent: Array.isArray(libraryFolders) && libraryFolders.length > 0 });
+                }
+            }
             applyRolePermissionsUI(role);
 
             if (loginModal) {
@@ -5548,25 +5553,72 @@ const COLS = 24;
             }
         }
 
-        function safeLsSet(k, v) {
-            try { localStorage.setItem(k, v); return true; } catch (e) { return false; }
+        function _safeLsSet(key, valStr) {
+            try {
+                localStorage.setItem(key, valStr);
+                return true;
+            } catch (e) {
+                try {
+                    if (key === 'matrix_stu_topics_v1' || key === 'matrix_quiz_topics_v2') {
+                        const arr = JSON.parse(valStr);
+                        if (Array.isArray(arr)) {
+                            const slim = arr.map(t => {
+                                if (!t || typeof t !== 'object') return t;
+                                const c = Object.assign({}, t);
+                                c.questions = [];
+                                c.hsSlideKeys = [];
+                                return c;
+                            });
+                            localStorage.setItem(key, JSON.stringify(slim));
+                            return true;
+                        }
+                    }
+                } catch (e2) {}
+                return false;
+            }
         }
+
+        function _detectStudentContextEarly() {
+            if (isStudentMode) return true;
+            try {
+                const sp = new URLSearchParams(window.location.search || '');
+                if (sp.get('mode') === 'hs' || sp.get('hs') || (window.location.hash || '').startsWith('#hs=') || window.__LOCKED_STUDENT_PAYLOAD__) return true;
+            } catch (e) {}
+            try {
+                if (window.TeacherAuth && typeof window.TeacherAuth.getSession === 'function' && window.TeacherAuth.getSession()) return false;
+            } catch (e) {}
+            try {
+                const rawAct = localStorage.getItem('matrix_active_session_v1');
+                if (rawAct) {
+                    const sess = JSON.parse(rawAct);
+                    if (sess && sess.role === 'HS') return true;
+                }
+            } catch (e) {}
+            try {
+                const prof = getSavedUserProfiles();
+                if (prof && prof.lastRole === 'HS') return true;
+            } catch (e) {}
+            return false;
+        }
+
         function loadStorage() {
-            loadFolders();
-            if (isStudentMode) {
+            if (_detectStudentContextEarly()) {
+                isStudentMode = true;
+                loadFolders();
+                deletedTopicIds = [];
                 let stuTopics = [];
                 try {
                     const rawStu = localStorage.getItem('matrix_stu_topics_v1');
                     if (rawStu) {
-                        const parsedStu = JSON.parse(rawStu);
-                        if (Array.isArray(parsedStu)) stuTopics = parsedStu.filter(t => t && t.id && t.isPublished);
+                        const parsed = JSON.parse(rawStu);
+                        if (Array.isArray(parsed)) stuTopics = parsed;
                     }
                 } catch (e) {}
                 savedTopics = stuTopics;
-                deletedTopicIds = [];
                 updateLibraryCountersUI();
                 return;
             }
+            loadFolders();
             const currentBuildId = window.__PRELOADED_BUILD_ID__ || '';
             const lastSyncedBuildId = localStorage.getItem('matrix_synced_build_id') || '';
             const isNewPreloadedBuild = Boolean(currentBuildId && currentBuildId !== lastSyncedBuildId);
@@ -5662,21 +5714,15 @@ const COLS = 24;
                     return copy;
                 });
                 if (isStudentMode) {
-                    safeLsSet('matrix_stu_topics_v1', JSON.stringify(slimTopics));
-                } else {
-                    safeLsSet('matrix_quiz_topics_v2', JSON.stringify(slimTopics));
-                    safeLsSet('matrix_deleted_topic_ids_v2', JSON.stringify(deletedTopicIds));
+                    _safeLsSet('matrix_stu_topics_v1', JSON.stringify(slimTopics));
+                    return;
                 }
+                _safeLsSet('matrix_quiz_topics_v2', JSON.stringify(slimTopics));
+                _safeLsSet('matrix_deleted_topic_ids_v2', JSON.stringify(deletedTopicIds));
             } catch (e2) {}
         }
         function saveToStorage() {
-            if (isStudentMode) {
-                if (_lsSaveTimer) clearTimeout(_lsSaveTimer);
-                _lsSaveTimer = setTimeout(_flushSlimLocalStorage, 120);
-                updateLibraryCountersUI();
-                return;
-            }
-            saveToIndexedDB(savedTopics, deletedTopicIds);
+            if (!isStudentMode) saveToIndexedDB(savedTopics, deletedTopicIds);
             if (_lsSaveTimer) clearTimeout(_lsSaveTimer);
             _lsSaveTimer = setTimeout(_flushSlimLocalStorage, 120);
             updateLibraryCountersUI();
@@ -12200,7 +12246,7 @@ const COLS = 24;
         window.startBankPractice = startBankPractice;
 
         function openLibrary() {
-            if (isStudentMode && window.GasBridge && ((window.GasBridge.isGasEnabled && window.GasBridge.isGasEnabled()) || (window.GasBridge.getFbPool && window.GasBridge.getFbPool().length)) && typeof window.GasBridge.pullPublishedForStudent === 'function') {
+            if (isStudentMode && window.GasBridge && window.GasBridge.isGasEnabled && window.GasBridge.isGasEnabled() && typeof window.GasBridge.pullPublishedForStudent === 'function') {
                 Promise.resolve(window.GasBridge.pullPublishedForStudent()).then(() => {
                     try { renderLibraryList(); } catch (e) {}
                     try { if (window.CODE83Home && typeof window.CODE83Home.refresh === 'function') window.CODE83Home.refresh(); } catch (e) {}
@@ -12714,12 +12760,12 @@ const COLS = 24;
         }
 
         function loadFolders() {
-            if (isStudentMode) {
-                let stuFolders = [];
-                try { stuFolders = JSON.parse(localStorage.getItem('matrix_stu_library_folders_v1') || '[]'); } catch (e) {}
-                if (!Array.isArray(stuFolders)) stuFolders = [];
+            if (isStudentMode || _detectStudentContextEarly()) {
+                let stuLocal = [];
+                try { stuLocal = JSON.parse(localStorage.getItem('matrix_stu_library_folders_v1') || '[]'); } catch (e) {}
+                if (!Array.isArray(stuLocal)) stuLocal = [];
                 deletedFolderIds = [];
-                libraryFolders = stuFolders.filter(f => f && f.id && f.name);
+                libraryFolders = stuLocal.filter(f => f && f.id && f.name);
                 dedupeLibraryFolders(false);
                 return;
             }
@@ -12745,14 +12791,12 @@ const COLS = 24;
         }
 
         function saveFolders() {
-            try {
-                if (isStudentMode) {
-                    safeLsSet('matrix_stu_library_folders_v1', JSON.stringify(libraryFolders));
-                    return;
-                }
-                safeLsSet('matrix_library_folders_v1', JSON.stringify(libraryFolders));
-                safeLsSet('matrix_deleted_folder_ids_v1', JSON.stringify(deletedFolderIds));
-            } catch (e) {}
+            if (isStudentMode) {
+                _safeLsSet('matrix_stu_library_folders_v1', JSON.stringify(libraryFolders));
+                return;
+            }
+            _safeLsSet('matrix_library_folders_v1', JSON.stringify(libraryFolders));
+            _safeLsSet('matrix_deleted_folder_ids_v1', JSON.stringify(deletedFolderIds));
         }
 
         // [MT-19A] Chong nhan doi & Tu dong gop thu muc trung ten cung cap/cung mon
@@ -14072,9 +14116,13 @@ const COLS = 24;
                 stEl.style.color = '#1d4ed8'; stEl.style.background = '#eff6ff';
                 stEl.textContent = '⏳ Đang kéo ' + selectedIds.length + ' đề từ Drive...';
                 try {
+                    var driveFolderIdMap = {};
+                    (_allDriveList.length ? _allDriveList : _matchedDriveList).forEach(function (rt) {
+                        if (rt && rt.id && rt.driveFolderId) driveFolderIdMap[String(rt.id)] = String(rt.driveFolderId);
+                    });
                     gb.pullSelectedTopicsFromDrive(selectedIds, function (p) {
                         if (p) stEl.textContent = '⏳ Đang kéo: ' + (p.done || 0) + '/' + (p.total || 0) + ' đề...';
-                    }, folder.id, { preserveLocalPublished: preserveLocalPub }).then(function (r) {
+                    }, folder.id, { preserveLocalPublished: preserveLocalPub, driveFolderIdMap: driveFolderIdMap }).then(function (r) {
                         btnOk.disabled = false;
                         if (r && r.ok) {
                             rebuildLocalMap();
@@ -14144,16 +14192,12 @@ const COLS = 24;
             container.innerHTML = '';
             /* [CODE75] Thanh trạng thái đồng bộ của học sinh (nằm ngoài danh sách để không bị xóa khi danh sách trống) */
             let stuHost = document.getElementById('stu-sync-host');
-            if (stuHost) {
-                if (isStudentMode && (!Array.isArray(savedTopics) || savedTopics.length === 0) && window.GasBridge && typeof window.GasBridge.isStuPullInflight === 'function' && window.GasBridge.isStuPullInflight()) {
-                    stuHost.innerHTML = '<div class="p-3 rounded-xl bg-sky-50 border border-sky-200 text-sky-800 font-bold text-sm text-center">⏳ Đang đồng bộ danh sách bài học từ máy chủ...</div>';
-                    stuHost.style.display = '';
-                } else {
-                    stuHost.innerHTML = '';
-                    stuHost.style.display = 'none';
-                }
-            }
+            if (stuHost) { stuHost.innerHTML = ''; stuHost.style.display = 'none'; }
 
+            if (isStudentMode && window.GasBridge && typeof window.GasBridge.isStudentSyncReady === 'function' && !window.GasBridge.isStudentSyncReady() && (!Array.isArray(savedTopics) || savedTopics.length === 0)) {
+                container.innerHTML = `<div class="text-center py-12 bg-white rounded-xl border border-dashed border-sky-300"><p class="text-lg font-black text-sky-700">⏳ Đang đồng bộ danh sách bài học từ Giáo viên...</p></div>`;
+                return;
+            }
             const filterSubj = document.getElementById('lib-filter-subject')?.value || 'ALL';
             const filterGrade = document.getElementById('lib-filter-grade')?.value || 'ALL';
             const createTopicBtn = document.getElementById('lib-btn-create-topic');
@@ -14539,10 +14583,16 @@ const COLS = 24;
         }
         async function loadTopic(id) {
             if (_loadingTopicId) return;
-            if (isStudentMode && window.GasBridge && typeof window.GasBridge.isStuPullInflight === 'function' && window.GasBridge.isStuPullInflight() && typeof window.GasBridge.waitForStudentSync === 'function') {
-                _setTopicBtnLoading(id, true);
-                try { await window.GasBridge.waitForStudentSync(); } catch (e) {}
-                _setTopicBtnLoading(id, false);
+            if (isStudentMode && window.GasBridge && typeof window.GasBridge.waitForStudentSync === 'function') {
+                const preTopic = savedTopics.find(t => t && t.id === id);
+                const syncDone = typeof window.GasBridge.isStudentSyncReady === 'function' ? window.GasBridge.isStudentSyncReady() : true;
+                if (!syncDone || !preTopic) {
+                    _loadingTopicId = id;
+                    _setTopicBtnLoading(id, true);
+                    try { await window.GasBridge.waitForStudentSync(); } catch (eSync) {}
+                    _loadingTopicId = null;
+                    _setTopicBtnLoading(id, false);
+                }
             }
             const topic = savedTopics.find(t => t.id === id);
             if (!topic) return;
@@ -14629,8 +14679,11 @@ const COLS = 24;
         }
 
         async function downloadStudentTopicPdf(topicId) {
-            if (isStudentMode && window.GasBridge && typeof window.GasBridge.isStuPullInflight === 'function' && window.GasBridge.isStuPullInflight() && typeof window.GasBridge.waitForStudentSync === 'function') {
-                try { await window.GasBridge.waitForStudentSync(); } catch (e) {}
+            if (isStudentMode && window.GasBridge && typeof window.GasBridge.waitForStudentSync === 'function') {
+                const syncDone = typeof window.GasBridge.isStudentSyncReady === 'function' ? window.GasBridge.isStudentSyncReady() : true;
+                if (!syncDone || !savedTopics.find(t => t && t.id === topicId)) {
+                    try { await window.GasBridge.waitForStudentSync(); } catch (eSync) {}
+                }
             }
             let topic = savedTopics.find(t => t && t.id === topicId);
             if (!topic) return null;
@@ -15843,24 +15896,12 @@ const COLS = 24;
             roleSelectInit.value = savedProfilesInit.lastRole;
         }
         /* [CODE111] Link dành cho học sinh (?mode=hs) luôn mở sẵn cổng ĐĂNG NHẬP / ĐĂNG KÍ của học sinh */
-        try {
-            const rawActBoot = localStorage.getItem('matrix_active_session_v1');
-            const actBoot = rawActBoot ? JSON.parse(rawActBoot) : null;
-            if (roleSelectInit && actBoot && actBoot.role === 'HS' && !(typeof TeacherAuth !== 'undefined' && TeacherAuth.getSession && TeacherAuth.getSession())) {
-                roleSelectInit.value = 'HS';
-            }
-        } catch (e) {}
         try { if (roleSelectInit && new URLSearchParams(location.search).get('mode') === 'hs') roleSelectInit.value = 'HS'; } catch (e) {}
         handleLoginRoleChange();
         loadPresetsFromStorage();
         loadStudentResultsFromStorage();
         cmLoad();
         loadStorage();
-        try {
-            if (isStudentMode && window.GasBridge && typeof window.GasBridge.pullPublishedForStudent === 'function') {
-                window.GasBridge.pullPublishedForStudent();
-            }
-        } catch (e) {}
         try { CloudSync.install(); } catch (e) { console.warn('CloudSync:', e); }
         if (typeof liveBootIfNeeded === 'function' && liveBootIfNeeded()) {
             /* [CODE37] Học sinh vào chơi trực tiếp: bỏ qua đăng nhập */
@@ -16031,10 +16072,14 @@ const COLS = 24;
                 const idx = savedTopics.findIndex(t => t && t.id === topicObj.id);
                 if (idx >= 0) savedTopics[idx] = topicObj;
                 else savedTopics.push(topicObj);
-                try { if (typeof markTopicLocallyModified === 'function') markTopicLocallyModified(topicObj.id); } catch (e) {}
+                if (!isStudentMode) {
+                    try { if (typeof markTopicLocallyModified === 'function') markTopicLocallyModified(topicObj.id); } catch (e) {}
+                }
                 try { if (typeof saveToStorage === 'function') saveToStorage(); } catch (e) {}
                 try { if (typeof renderLibraryList === 'function') renderLibraryList(); } catch (e) {}
-                try { if (window.CloudSync && typeof CloudSync.schedule === 'function') CloudSync.schedule(true); } catch (e) {}
+                if (!isStudentMode) {
+                    try { if (window.CloudSync && typeof CloudSync.schedule === 'function') CloudSync.schedule(true); } catch (e) {}
+                }
                 return topicObj;
             }
         };
