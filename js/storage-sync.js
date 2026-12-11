@@ -4813,7 +4813,7 @@
                 if (!hasPubChange) {
                     return { ok: true, pushedCount: selectedTopics.length, imageCount: imgTotal, totalRemoteTopics: rTopics.length };
                 }
-                return loadPubIndexFromDrive().catch(function () { return null; }).then(function (pubRes) {
+                return loadPubIndexFromDrive(true).catch(function () { return null; }).then(function (pubRes) {
                     var pData = (pubRes && pubRes.ok && pubRes.data) ? pubRes.data : {};
                     var pTopics = Array.isArray(pData.topics) ? pData.topics.slice() : [];
                     var pFolders = Array.isArray(pData.folders) ? pData.folders.slice() : [];
@@ -4853,7 +4853,7 @@
         var providedDriveFolderMap = (options && options.driveFolderIdMap && typeof options.driveFolderIdMap === 'object') ? options.driveFolderIdMap : {};
         return Promise.all([
             loadLibIndexFromDrive().catch(function () { return null; }),
-            loadPubIndexFromDrive().catch(function () { return null; })
+            loadPubIndexFromDrive(true).catch(function () { return null; })
         ]).then(function (pairRes) {
             var idxRes = pairRes[0];
             var pubRes = pairRes[1];
@@ -5566,7 +5566,22 @@
         return postToPrimaryGas({ action: 'savePubIndex', data: pubObj || {} }, 1);
     }
 
-    function loadPubIndexFromDrive() {
+    function loadPubIndexFromDrive(forceDrive) {
+        if (forceDrive && isGasEnabled()) {
+            return clearPubCacheAllGas('').catch(function () { return null; }).then(function () {
+                return getFromBalancedGas('getPubIndex');
+            }).then(function (gasRes) {
+                if (gasRes && gasRes.ok && gasRes.data && Array.isArray(gasRes.data.topics)) {
+                    try { syncPubIndexToFbPool(gasRes.data); } catch (e) {}
+                    return gasRes;
+                }
+                return readFromFbPoolFast('pub_index.json', 2, function (d) {
+                    return d && Array.isArray(d.topics);
+                }).then(function (fbRes) {
+                    return (fbRes && fbRes.ok && fbRes.data) ? fbRes : gasRes;
+                });
+            });
+        }
         return readFromFbPoolFast('pub_index.json', 2, function (d) {
             return d && Array.isArray(d.topics);
         }).then(function (fbRes) {
@@ -6256,16 +6271,7 @@
             lastStuPullStatus = { ok: false, error: 'Chưa gắn link Apps Script hoặc Firebase.', ts: Date.now() };
             return Promise.resolve(lastStuPullStatus);
         }
-        _stuPullPromise = loadPubIndexFromDrive().then(function (res) {
-            if (!res || !res.ok || !res.data) {
-                _stuSyncDone = true;
-                _stuPullPromise = null;
-                lastStuPullStatus = { ok: false, error: (res && res.error) || 'Chưa có danh sách bài xuất bản.', ts: Date.now() };
-                try { if (typeof window !== 'undefined' && typeof window.renderLibraryList === 'function') window.renderLibraryList(); } catch (e) {}
-                try { if (typeof window !== 'undefined' && window.CODE83Home && typeof window.CODE83Home.refresh === 'function') window.CODE83Home.refresh(); } catch (e) {}
-                return lastStuPullStatus;
-            }
-            var data = res.data;
+        function applyPubIndexDataForStudent(data) {
             var cleanFolders = Array.isArray(data.folders) ? data.folders.slice() : [];
             setGlobalVarSafe('libraryFolders', cleanFolders);
             safeLsSet('matrix_stu_library_folders_v1', JSON.stringify(cleanFolders));
@@ -6333,11 +6339,42 @@
             safeLsSet('matrix_stu_topics_v1', JSON.stringify(slimStu));
 
             _stuSyncDone = true;
-            _stuPullPromise = null;
             try { if (typeof window !== 'undefined' && window.LTDLibBridge && typeof window.LTDLibBridge.dedupeFolders === 'function') window.LTDLibBridge.dedupeFolders(); } catch (e) {}
             try { if (typeof window !== 'undefined' && typeof window.renderLibraryList === 'function') window.renderLibraryList(); } catch (e) {}
             try { if (typeof window !== 'undefined' && window.CODE83Home && typeof window.CODE83Home.refresh === 'function') window.CODE83Home.refresh(); } catch (e) {}
-            lastStuPullStatus = { ok: true, count: remoteTopics.length, ts: Date.now() };
+            return remoteTopics.length;
+        }
+
+        _stuPullPromise = loadPubIndexFromDrive(false).then(function (res) {
+            if (!res || !res.ok || !res.data) {
+                _stuSyncDone = true;
+                _stuPullPromise = null;
+                lastStuPullStatus = { ok: false, error: (res && res.error) || 'Chưa có danh sách bài xuất bản.', ts: Date.now() };
+                try { if (typeof window !== 'undefined' && typeof window.renderLibraryList === 'function') window.renderLibraryList(); } catch (e) {}
+                try { if (typeof window !== 'undefined' && window.CODE83Home && typeof window.CODE83Home.refresh === 'function') window.CODE83Home.refresh(); } catch (e) {}
+                return lastStuPullStatus;
+            }
+            var fbData = res.data;
+            var cnt = applyPubIndexDataForStudent(fbData);
+            _stuPullPromise = null;
+            lastStuPullStatus = { ok: true, count: cnt, ts: Date.now() };
+
+            // [MT-93] Doi chieu ngam ban PUB_INDEX.json moi nhat tren Drive de chong ket cache Firebase cu
+            if (isGasEnabled() && getFbPool().length > 0) {
+                getFromBalancedGas('getPubIndex').then(function (driveRes) {
+                    if (!driveRes || !driveRes.ok || !driveRes.data || !Array.isArray(driveRes.data.topics)) return;
+                    var dd = driveRes.data;
+                    var fbUpd = Number(fbData.updatedAt || 0);
+                    var ddUpd = Number(dd.updatedAt || 0);
+                    var fbLen = Array.isArray(fbData.topics) ? fbData.topics.length : 0;
+                    var ddLen = dd.topics.length;
+                    if (ddUpd > fbUpd || ddLen !== fbLen) {
+                        var freshCnt = applyPubIndexDataForStudent(dd);
+                        lastStuPullStatus = { ok: true, count: freshCnt, ts: Date.now() };
+                        try { syncPubIndexToFbPool(dd); } catch (e) {}
+                    }
+                }).catch(function () {});
+            }
             return lastStuPullStatus;
         }, function (err) {
             _stuSyncDone = true;
