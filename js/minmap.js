@@ -2464,6 +2464,17 @@
             });
             return pages;
         }
+        function uint8ToPdfDataUrl(bytes) {
+            if (!bytes || !bytes.length) return '';
+            var bin = '', chunk = 0x8000;
+            for (var i = 0; i < bytes.length; i += chunk) {
+                bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+            }
+            var b64 = (typeof btoa === 'function')
+                ? btoa(bin)
+                : (typeof Buffer !== 'undefined' ? Buffer.from(bytes).toString('base64') : '');
+            return b64 ? ('data:application/pdf;base64,' + b64) : '';
+        }
         function buildA4PdfBytesFromJpegs(jpegPages) {
             var objs = [];
             function addObj(bodyBytes) {
@@ -2525,7 +2536,8 @@
                 .replace(/\s*\(Phiếu học tập\)\s*$/i, '')
                 .trim();
         }
-        function exportHsSlidesToPdf(slidesList, deckTitle) {
+        function exportHsSlidesToPdf(slidesList, deckTitle, meta) {
+            meta = meta || {};
             if (!slidesList || !slidesList.length) {
                 showToast('Chưa có Phiếu HS A4 nào để xuất PDF!', 'warning');
                 return Promise.resolve(null);
@@ -2536,18 +2548,33 @@
                 return getSlideDataUrl(sl.id).then(function (url) {
                     var found = url || sl.dataUrl || '';
                     if (found) return found;
+                    var tryZone2 = function () {
+                        if (meta.deckId && global.GasBridge && typeof global.GasBridge.fetchMinMapImageWithRetry === 'function') {
+                            return global.GasBridge.fetchMinMapImageWithRetry(sl.id, meta.deckId, 1).then(function (r2) {
+                                var u2 = (r2 && r2.ok && r2.dataUrl) || '';
+                                if (u2) {
+                                    sl.dataUrl = u2;
+                                    if (typeof putSlideDataUrl === 'function') { try { putSlideDataUrl(sl.id, u2); } catch (ePut2) {} }
+                                }
+                                return u2;
+                            }).catch(function () { return ''; });
+                        }
+                        return Promise.resolve('');
+                    };
                     if (global.GasBridge && typeof global.GasBridge.loadImageFromDrive === 'function' && sl.id) {
-                        return global.GasBridge.loadImageFromDrive(sl.id).then(function (r) {
+                        return global.GasBridge.loadImageFromDrive(sl.id, meta).then(function (r) {
                             var remoteUrl = (r && r.ok && ((r.data && r.data.dataUrl) || r.dataUrl)) || '';
                             if (remoteUrl) {
                                 sl.dataUrl = remoteUrl;
                                 if (typeof putSlideDataUrl === 'function') {
                                     try { putSlideDataUrl(sl.id, remoteUrl); } catch (ePut) {}
                                 }
+                                return remoteUrl;
                             }
-                            return remoteUrl;
-                        }).catch(function () { return ''; });
+                            return tryZone2();
+                        }).catch(tryZone2);
                     }
+                    return tryZone2();
                     return '';
                 }).then(function (finalUrl) {
                     return { id: sl.id, title: sl.title, w: sl.w || 794, h: sl.h || 500, dataUrl: finalUrl || '' };
@@ -2611,8 +2638,11 @@
             }).then(function (jpegPages) {
                 if (!jpegPages) return null;
                 var pdfBytes = buildA4PdfBytesFromJpegs(jpegPages);
-                var blob = new Blob([pdfBytes], { type: 'application/pdf' });
                 var cleanName = String(deckTitle || 'Phieu_HS').replace(/[\\/:*?"<>|]/g, '_') + '_HS_A4.pdf';
+                if (meta && meta.returnDataUrlOnly) {
+                    return { fileName: cleanName, pages: jpegPages.length, bytes: pdfBytes.length, dataUrl: uint8ToPdfDataUrl(pdfBytes) };
+                }
+                var blob = new Blob([pdfBytes], { type: 'application/pdf' });
                 if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
                     var u = URL.createObjectURL(blob);
                     var a = document.createElement('a');
@@ -2685,12 +2715,43 @@
                 return cleanName;
             });
         }
+        function triggerDirectPdfDownload(urlOrData, fileName) {
+            if (!urlOrData || typeof document === 'undefined') return;
+            var a = document.createElement('a');
+            a.href = String(urlOrData);
+            if (/^https?:/i.test(String(urlOrData))) {
+                a.target = '_blank';
+                a.rel = 'noopener noreferrer';
+            }
+            a.download = fileName;
+            document.body.appendChild(a); a.click(); a.remove();
+        }
         function exportTopicHsPdf(topicId) {
             var list = getLibTopicsList();
             var t = list.find(function (x) { return x && x.id === topicId; });
-            if (!t || !Array.isArray(t.hsSlideKeys) || !t.hsSlideKeys.length) return Promise.resolve(null);
+            if (!t) return Promise.resolve(null);
             var cleanTitle = stripHsSuffix(t.title || t.subtitle || '') || 'BÀI GIẢNG HÓA HỌC';
-            return exportHsSlidesToPdf(t.hsSlideKeys, cleanTitle);
+            var cleanName = String(cleanTitle || 'Phieu_HS').replace(/[\\/:*?"<>|]/g, '_') + '_HS_A4.pdf';
+            if (t.hsPdfUrl) {
+                triggerDirectPdfDownload(t.hsPdfUrl, cleanName);
+                return Promise.resolve({ fileName: cleanName, source: 'drive_direct', url: String(t.hsPdfUrl) });
+            }
+            var runTier3 = function () {
+                if (!Array.isArray(t.hsSlideKeys) || !t.hsSlideKeys.length) return Promise.resolve(null);
+                var tidStr = String(t.id || '');
+                var deckId = tidStr.indexOf('mm_deck_') === 0 ? tidStr.slice(8) : '';
+                return exportHsSlidesToPdf(t.hsSlideKeys, cleanTitle, { topicId: tidStr, driveFolderId: t.driveFolderId || '', deckId: deckId });
+            };
+            if (t.hsPdfKey && global.GasBridge && typeof global.GasBridge.loadFileFromDrive === 'function') {
+                return global.GasBridge.loadFileFromDrive(t.hsPdfKey).then(function (r) {
+                    if (r && r.ok && r.dataUrl) {
+                        triggerDirectPdfDownload(r.dataUrl, cleanName);
+                        return { fileName: cleanName, source: 'attached' };
+                    }
+                    return runTier3();
+                }).catch(runTier3);
+            }
+            return runTier3();
         }
         function openPushDialog() {
             var deck = getActiveDeck();
@@ -2791,6 +2852,19 @@
                 }));
             }
             Promise.all(packJobs).then(function () {
+                if (unifiedTopic.hsSlideKeys.length && global.GasBridge && typeof global.GasBridge.saveFileToDrive === 'function') {
+                    return exportHsSlidesToPdf(unifiedTopic.hsSlideKeys, customName, { returnDataUrlOnly: true, topicId: unifiedTopic.id }).then(function (pdfRes) {
+                        if (!pdfRes || !pdfRes.dataUrl) return;
+                        var pdfKey = 'pdf_stu_hs_' + unifiedTopic.id;
+                        return global.GasBridge.saveFileToDrive(pdfKey, pdfRes.dataUrl, { isPublic: true, fileName: pdfRes.fileName }).then(function (upRes) {
+                            if (upRes && upRes.ok) {
+                                unifiedTopic.hsPdfKey = pdfKey;
+                                unifiedTopic.hsPdfUrl = String(upRes.downloadUrl || upRes.viewUrl || '');
+                            }
+                        }).catch(function () {});
+                    }).catch(function () {});
+                }
+            }).then(function () {
                 if (global.LTDLibBridge && typeof global.LTDLibBridge.upsertTopic === 'function') {
                     createdTopics.forEach(function (tObj) { global.LTDLibBridge.upsertTopic(tObj); });
                 } else {
@@ -4032,6 +4106,17 @@
             });
             return pages;
         }
+        function uint8ToPdfDataUrl(bytes) {
+            if (!bytes || !bytes.length) return '';
+            var bin = '', chunk = 0x8000;
+            for (var i = 0; i < bytes.length; i += chunk) {
+                bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+            }
+            var b64 = (typeof btoa === 'function')
+                ? btoa(bin)
+                : (typeof Buffer !== 'undefined' ? Buffer.from(bytes).toString('base64') : '');
+            return b64 ? ('data:application/pdf;base64,' + b64) : '';
+        }
         function buildA4PdfBytesFromJpegs(jpegPages) {
             var objs = [];
             function addObj(bodyBytes) { objs.push(bodyBytes); return objs.length; }
@@ -4074,7 +4159,8 @@
             chunks.push(strBytes(xref + trailer));
             return concatBytes(chunks);
         }
-        function exportHsSlidesToPdf(slidesList, deckTitle) {
+        function exportHsSlidesToPdf(slidesList, deckTitle, meta) {
+            meta = meta || {};
             if (!slidesList || !slidesList.length) {
                 if (global.LTDLibBridge && typeof global.LTDLibBridge.notify === 'function') global.LTDLibBridge.notify('Chưa có phiếu', 'Bài này chưa có Phiếu học tập nào để tải.', 'warning');
                 return Promise.resolve(null);
@@ -4084,13 +4170,24 @@
                 return getSlideDataUrl(sl.id).then(function (url) {
                     var found = url || sl.dataUrl || '';
                     if (found) return found;
+                    var tryZone2F = function () {
+                        if (meta.deckId && global.GasBridge && typeof global.GasBridge.fetchMinMapImageWithRetry === 'function') {
+                            return global.GasBridge.fetchMinMapImageWithRetry(sl.id, meta.deckId, 1).then(function (r2) {
+                                var u2 = (r2 && r2.ok && r2.dataUrl) || '';
+                                if (u2) sl.dataUrl = u2;
+                                return u2;
+                            }).catch(function () { return ''; });
+                        }
+                        return Promise.resolve('');
+                    };
                     if (global.GasBridge && typeof global.GasBridge.loadImageFromDrive === 'function' && sl.id) {
-                        return global.GasBridge.loadImageFromDrive(sl.id).then(function (r) {
+                        return global.GasBridge.loadImageFromDrive(sl.id, meta).then(function (r) {
                             var remoteUrl = (r && r.ok && ((r.data && r.data.dataUrl) || r.dataUrl)) || '';
-                            if (remoteUrl) sl.dataUrl = remoteUrl;
-                            return remoteUrl;
-                        }).catch(function () { return ''; });
+                            if (remoteUrl) { sl.dataUrl = remoteUrl; return remoteUrl; }
+                            return tryZone2F();
+                        }).catch(tryZone2F);
                     }
+                    return tryZone2F();
                     return '';
                 }).then(function (finalUrl) {
                     return { id: sl.id, title: sl.title, w: sl.w || 794, h: sl.h || 500, dataUrl: finalUrl || '' };
@@ -4149,8 +4246,11 @@
             }).then(function (jpegPages) {
                 if (!jpegPages) return null;
                 var pdfBytes = buildA4PdfBytesFromJpegs(jpegPages);
-                var blob = new Blob([pdfBytes], { type: 'application/pdf' });
                 var cleanName = String(deckTitle || 'Phieu_HS').replace(/[\\/:*?"<>|]/g, '_') + '_HS_A4.pdf';
+                if (meta && meta.returnDataUrlOnly) {
+                    return { fileName: cleanName, pages: jpegPages.length, bytes: pdfBytes.length, dataUrl: uint8ToPdfDataUrl(pdfBytes) };
+                }
+                var blob = new Blob([pdfBytes], { type: 'application/pdf' });
                 if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
                     var u = URL.createObjectURL(blob);
                     var a = document.createElement('a');
@@ -4161,12 +4261,43 @@
                 return { fileName: cleanName, pages: jpegPages.length, bytes: pdfBytes.length };
             });
         }
+        function triggerDirectPdfDownload(urlOrData, fileName) {
+            if (!urlOrData || typeof document === 'undefined') return;
+            var a = document.createElement('a');
+            a.href = String(urlOrData);
+            if (/^https?:/i.test(String(urlOrData))) {
+                a.target = '_blank';
+                a.rel = 'noopener noreferrer';
+            }
+            a.download = fileName;
+            document.body.appendChild(a); a.click(); a.remove();
+        }
         function exportTopicHsPdf(topicId) {
             var list = getLibTopicsList();
             var t = list.find(function (x) { return x && x.id === topicId; });
-            if (!t || !Array.isArray(t.hsSlideKeys) || !t.hsSlideKeys.length) return Promise.resolve(null);
+            if (!t) return Promise.resolve(null);
             var cleanTitle = stripHsSuffix(t.title || t.subtitle || '') || 'BÀI GIẢNG HÓA HỌC';
-            return exportHsSlidesToPdf(t.hsSlideKeys, cleanTitle);
+            var cleanName = String(cleanTitle || 'Phieu_HS').replace(/[\\/:*?"<>|]/g, '_') + '_HS_A4.pdf';
+            if (t.hsPdfUrl) {
+                triggerDirectPdfDownload(t.hsPdfUrl, cleanName);
+                return Promise.resolve({ fileName: cleanName, source: 'drive_direct', url: String(t.hsPdfUrl) });
+            }
+            var runTier3 = function () {
+                if (!Array.isArray(t.hsSlideKeys) || !t.hsSlideKeys.length) return Promise.resolve(null);
+                var tidStr = String(t.id || '');
+                var deckId = tidStr.indexOf('mm_deck_') === 0 ? tidStr.slice(8) : '';
+                return exportHsSlidesToPdf(t.hsSlideKeys, cleanTitle, { topicId: tidStr, driveFolderId: t.driveFolderId || '', deckId: deckId });
+            };
+            if (t.hsPdfKey && global.GasBridge && typeof global.GasBridge.loadFileFromDrive === 'function') {
+                return global.GasBridge.loadFileFromDrive(t.hsPdfKey).then(function (r) {
+                    if (r && r.ok && r.dataUrl) {
+                        triggerDirectPdfDownload(r.dataUrl, cleanName);
+                        return { fileName: cleanName, source: 'attached' };
+                    }
+                    return runTier3();
+                }).catch(runTier3);
+            }
+            return runTier3();
         }
         if (!global.LTDMinMapObsStore) {
             global.LTDMinMapObsStore = {

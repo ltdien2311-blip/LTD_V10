@@ -14484,8 +14484,10 @@ const COLS = 24;
             if (_loadingTopicId) return;
             const topic = savedTopics.find(t => t.id === id);
             if (!topic) return;
-            const needsLazy = (topic.isMinMapDeck && (topic.minMapRole === 'hs' || (isStudentMode && topic.minMapRole === 'both')))
-                ? !(Array.isArray(topic.hsSlideKeys) && topic.hsSlideKeys.length && topic.hsSlideKeys.every(k => k && k.dataUrl))
+            const isHsDeckReq = !!(topic.isMinMapDeck && (topic.minMapRole === 'hs' || (isStudentMode && topic.minMapRole === 'both')));
+            const hasReadyHsPdf = !!(topic.hsPdfUrl || topic.hsPdfKey);
+            const needsLazy = isHsDeckReq
+                ? (!hasReadyHsPdf && !(Array.isArray(topic.hsSlideKeys) && topic.hsSlideKeys.length && topic.hsSlideKeys.every(k => k && k.dataUrl)))
                 : !(Array.isArray(topic.questions) && topic.questions.length);
             const warnEmptyTopic = (errMsg) => {
                 if (typeof showModal === 'function') {
@@ -14522,7 +14524,7 @@ const COLS = 24;
                 });
                 return;
             }
-            if (topic.isMinMapDeck && (topic.minMapRole === 'hs' || (isStudentMode && topic.minMapRole === 'both')) && Array.isArray(topic.hsSlideKeys) && topic.hsSlideKeys.length) {
+            if (isHsDeckReq && (hasReadyHsPdf || (Array.isArray(topic.hsSlideKeys) && topic.hsSlideKeys.length))) {
                 if (window.LTDMinMapObsStore && typeof window.LTDMinMapObsStore.exportTopicHsPdf === 'function') {
                     window.LTDMinMapObsStore.exportTopicHsPdf(topic.id);
                 }

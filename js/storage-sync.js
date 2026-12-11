@@ -4390,9 +4390,13 @@
         return postToPrimaryGas(payload, 1);
     }
 
-    function loadImageFromDrive(imageId) {
+    function loadImageFromDrive(imageId, meta) {
         if (!imageId) return Promise.resolve({ ok: false, error: 'Thiếu imageId.' });
-        return getFromPrimaryGas('getImageFromDrive', { imageId: String(imageId) });
+        var params = { imageId: String(imageId) };
+        if (meta && meta.topicId) params.topicId = String(meta.topicId);
+        if (meta && meta.driveFolderId) params.driveFolderId = String(meta.driveFolderId);
+        if (meta && meta.deckId) params.deckId = String(meta.deckId);
+        return getFromPrimaryGas('getImageFromDrive', params);
     }
 
     // [MT-18B] Outbox hang doi + Day/Keo theo lo 10 de/luot + Lazy-load may moi
@@ -4527,7 +4531,9 @@
                 syncHash: computeTopicSyncHash(t),
                 contentHash: computeTopicContentHash(t),
                 qCount: Array.isArray(t.questions) ? t.questions.length : 0,
-                hsCount: Array.isArray(t.hsSlideKeys) ? t.hsSlideKeys.length : 0
+                hsCount: Array.isArray(t.hsSlideKeys) ? t.hsSlideKeys.length : 0,
+                hsPdfKey: t.hsPdfKey ? String(t.hsPdfKey) : '',
+                hsPdfUrl: t.hsPdfUrl ? String(t.hsPdfUrl) : ''
             };
         });
         return {
@@ -5402,6 +5408,12 @@
             var pool = getFbPool();
             if (!pool.length || !topicObj || !topicObj.id) return Promise.resolve({ skipped: true });
             var lite = Object.assign({}, topicObj);
+            if (lite.isMinMapDeck && (lite.minMapRole === 'hs' || lite.minMapRole === 'both')) {
+                lite.minMapRole = 'hs';
+                lite.questions = [];
+                delete lite.minMapMarkdown;
+                delete lite.minMapSlidesMeta;
+            }
             var raw = JSON.stringify(lite);
             if (raw.length > FB_PUB_MAX_BYTES) return Promise.resolve({ skipped: true, tooLarge: true });
             var tidEnc = encodeURIComponent(String(topicObj.id));
@@ -5560,6 +5572,8 @@
                     studentPdfKey: t.studentPdfKey ? String(t.studentPdfKey) : '',
                     studentPdfName: t.studentPdfName ? String(t.studentPdfName) : '',
                     studentPdfUrl: t.studentPdfUrl ? String(t.studentPdfUrl) : '',
+                    hsPdfKey: t.hsPdfKey ? String(t.hsPdfKey) : '',
+                    hsPdfUrl: t.hsPdfUrl ? String(t.hsPdfUrl) : '',
                     videoLectures: Array.isArray(t.videoLectures) ? t.videoLectures : [],
                     updatedAt: Number(t.updatedAt || Date.now()),
                     order: typeof t.order === 'number' ? t.order : undefined
@@ -6331,6 +6345,7 @@
         loadTopicFromDrive: loadTopicFromDrive,
         saveImageToDrive: saveImageToDrive,
         loadImageFromDrive: loadImageFromDrive,
+        fetchMinMapImageWithRetry: fetchMinMapImageWithRetry,
         saveFileToDrive: function (fileId, dataUrl, opts) {
             if (!fileId || !dataUrl) return Promise.resolve({ ok: false, error: 'Thiếu fileId hoặc dataUrl.' });
             var keyStr = String(fileId);
