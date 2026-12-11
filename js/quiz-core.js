@@ -4289,6 +4289,8 @@ const COLS = 24;
                         handleLoginRoleChange();
                         syncUserInfoToHome(profiles.HS.fullName, profiles.HS.className, 'HS');
                         applyRolePermissionsUI('HS');
+                        try { loadStorage(); } catch (e) {}
+                        try { if (window.GasBridge && typeof window.GasBridge.pullPublishedForStudent === 'function') window.GasBridge.pullPublishedForStudent(); } catch (e) {}
                         try {
                             localStorage.setItem('matrix_active_session_v1', JSON.stringify({
                                 role: 'HS',
@@ -4332,6 +4334,8 @@ const COLS = 24;
                     handleLoginRoleChange();
                     syncUserInfoToHome(session.fullName, session.className, 'HS');
                     applyRolePermissionsUI('HS');
+                    try { loadStorage(); } catch (e) {}
+                    try { if (window.GasBridge && typeof window.GasBridge.pullPublishedForStudent === 'function') window.GasBridge.pullPublishedForStudent(); } catch (e) {}
                     if (loginModal) loginModal.classList.add('opacity-0', 'hidden');
                     return true;
                 }
@@ -4434,6 +4438,9 @@ const COLS = 24;
                         username: username || ''
                     }));
                 } catch (e) {}
+                isStudentMode = true;
+                try { loadStorage(); } catch (e) {}
+                try { if (window.GasBridge && typeof window.GasBridge.pullPublishedForStudent === 'function') window.GasBridge.pullPublishedForStudent(); } catch (e) {}
             }
 
             ['login-pass-input', 'login-pass2-input', 'login-user-input'].forEach(id => { const el = $(id); if (el) el.value = ''; });
@@ -12193,7 +12200,7 @@ const COLS = 24;
         window.startBankPractice = startBankPractice;
 
         function openLibrary() {
-            if (isStudentMode && window.GasBridge && window.GasBridge.isGasEnabled && window.GasBridge.isGasEnabled() && typeof window.GasBridge.pullPublishedForStudent === 'function') {
+            if (isStudentMode && window.GasBridge && ((window.GasBridge.isGasEnabled && window.GasBridge.isGasEnabled()) || (window.GasBridge.getFbPool && window.GasBridge.getFbPool().length)) && typeof window.GasBridge.pullPublishedForStudent === 'function') {
                 Promise.resolve(window.GasBridge.pullPublishedForStudent()).then(() => {
                     try { renderLibraryList(); } catch (e) {}
                     try { if (window.CODE83Home && typeof window.CODE83Home.refresh === 'function') window.CODE83Home.refresh(); } catch (e) {}
@@ -15836,6 +15843,13 @@ const COLS = 24;
             roleSelectInit.value = savedProfilesInit.lastRole;
         }
         /* [CODE111] Link dành cho học sinh (?mode=hs) luôn mở sẵn cổng ĐĂNG NHẬP / ĐĂNG KÍ của học sinh */
+        try {
+            const rawActBoot = localStorage.getItem('matrix_active_session_v1');
+            const actBoot = rawActBoot ? JSON.parse(rawActBoot) : null;
+            if (roleSelectInit && actBoot && actBoot.role === 'HS' && !(typeof TeacherAuth !== 'undefined' && TeacherAuth.getSession && TeacherAuth.getSession())) {
+                roleSelectInit.value = 'HS';
+            }
+        } catch (e) {}
         try { if (roleSelectInit && new URLSearchParams(location.search).get('mode') === 'hs') roleSelectInit.value = 'HS'; } catch (e) {}
         handleLoginRoleChange();
         loadPresetsFromStorage();
