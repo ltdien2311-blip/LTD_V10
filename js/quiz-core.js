@@ -4289,12 +4289,14 @@ const COLS = 24;
                         handleLoginRoleChange();
                         syncUserInfoToHome(profiles.HS.fullName, profiles.HS.className, 'HS');
                         applyRolePermissionsUI('HS');
-                        localStorage.setItem('matrix_active_session_v1', JSON.stringify({
-                            role: 'HS',
-                            fullName: profiles.HS.fullName,
-                            className: profiles.HS.className,
-                            username: hsSess.username
-                        }));
+                        try {
+                            localStorage.setItem('matrix_active_session_v1', JSON.stringify({
+                                role: 'HS',
+                                fullName: profiles.HS.fullName,
+                                className: profiles.HS.className,
+                                username: hsSess.username
+                            }));
+                        } catch (e) {}
                         if (loginModal) loginModal.classList.add('opacity-0', 'hidden');
                         return true;
                     }
@@ -5539,8 +5541,25 @@ const COLS = 24;
             }
         }
 
+        function safeLsSet(k, v) {
+            try { localStorage.setItem(k, v); return true; } catch (e) { return false; }
+        }
         function loadStorage() {
             loadFolders();
+            if (isStudentMode) {
+                let stuTopics = [];
+                try {
+                    const rawStu = localStorage.getItem('matrix_stu_topics_v1');
+                    if (rawStu) {
+                        const parsedStu = JSON.parse(rawStu);
+                        if (Array.isArray(parsedStu)) stuTopics = parsedStu.filter(t => t && t.id && t.isPublished);
+                    }
+                } catch (e) {}
+                savedTopics = stuTopics;
+                deletedTopicIds = [];
+                updateLibraryCountersUI();
+                return;
+            }
             const currentBuildId = window.__PRELOADED_BUILD_ID__ || '';
             const lastSyncedBuildId = localStorage.getItem('matrix_synced_build_id') || '';
             const isNewPreloadedBuild = Boolean(currentBuildId && currentBuildId !== lastSyncedBuildId);
@@ -5635,11 +5654,21 @@ const COLS = 24;
                     }
                     return copy;
                 });
-                localStorage.setItem('matrix_quiz_topics_v2', JSON.stringify(slimTopics));
-                localStorage.setItem('matrix_deleted_topic_ids_v2', JSON.stringify(deletedTopicIds));
+                if (isStudentMode) {
+                    safeLsSet('matrix_stu_topics_v1', JSON.stringify(slimTopics));
+                } else {
+                    safeLsSet('matrix_quiz_topics_v2', JSON.stringify(slimTopics));
+                    safeLsSet('matrix_deleted_topic_ids_v2', JSON.stringify(deletedTopicIds));
+                }
             } catch (e2) {}
         }
         function saveToStorage() {
+            if (isStudentMode) {
+                if (_lsSaveTimer) clearTimeout(_lsSaveTimer);
+                _lsSaveTimer = setTimeout(_flushSlimLocalStorage, 120);
+                updateLibraryCountersUI();
+                return;
+            }
             saveToIndexedDB(savedTopics, deletedTopicIds);
             if (_lsSaveTimer) clearTimeout(_lsSaveTimer);
             _lsSaveTimer = setTimeout(_flushSlimLocalStorage, 120);
@@ -12678,6 +12707,15 @@ const COLS = 24;
         }
 
         function loadFolders() {
+            if (isStudentMode) {
+                let stuFolders = [];
+                try { stuFolders = JSON.parse(localStorage.getItem('matrix_stu_library_folders_v1') || '[]'); } catch (e) {}
+                if (!Array.isArray(stuFolders)) stuFolders = [];
+                deletedFolderIds = [];
+                libraryFolders = stuFolders.filter(f => f && f.id && f.name);
+                dedupeLibraryFolders(false);
+                return;
+            }
             let local = [], del = [];
             try { local = JSON.parse(localStorage.getItem('matrix_library_folders_v1') || '[]'); } catch (e) {}
             try { del = JSON.parse(localStorage.getItem('matrix_deleted_folder_ids_v1') || '[]'); } catch (e) {}
@@ -12701,8 +12739,12 @@ const COLS = 24;
 
         function saveFolders() {
             try {
-                localStorage.setItem('matrix_library_folders_v1', JSON.stringify(libraryFolders));
-                localStorage.setItem('matrix_deleted_folder_ids_v1', JSON.stringify(deletedFolderIds));
+                if (isStudentMode) {
+                    safeLsSet('matrix_stu_library_folders_v1', JSON.stringify(libraryFolders));
+                    return;
+                }
+                safeLsSet('matrix_library_folders_v1', JSON.stringify(libraryFolders));
+                safeLsSet('matrix_deleted_folder_ids_v1', JSON.stringify(deletedFolderIds));
             } catch (e) {}
         }
 
@@ -14095,7 +14137,15 @@ const COLS = 24;
             container.innerHTML = '';
             /* [CODE75] Thanh trạng thái đồng bộ của học sinh (nằm ngoài danh sách để không bị xóa khi danh sách trống) */
             let stuHost = document.getElementById('stu-sync-host');
-            if (stuHost) { stuHost.innerHTML = ''; stuHost.style.display = 'none'; }
+            if (stuHost) {
+                if (isStudentMode && (!Array.isArray(savedTopics) || savedTopics.length === 0) && window.GasBridge && typeof window.GasBridge.isStuPullInflight === 'function' && window.GasBridge.isStuPullInflight()) {
+                    stuHost.innerHTML = '<div class="p-3 rounded-xl bg-sky-50 border border-sky-200 text-sky-800 font-bold text-sm text-center">⏳ Đang đồng bộ danh sách bài học từ máy chủ...</div>';
+                    stuHost.style.display = '';
+                } else {
+                    stuHost.innerHTML = '';
+                    stuHost.style.display = 'none';
+                }
+            }
 
             const filterSubj = document.getElementById('lib-filter-subject')?.value || 'ALL';
             const filterGrade = document.getElementById('lib-filter-grade')?.value || 'ALL';
@@ -14480,8 +14530,13 @@ const COLS = 24;
                 });
             } catch (e) {}
         }
-        function loadTopic(id) {
+        async function loadTopic(id) {
             if (_loadingTopicId) return;
+            if (isStudentMode && window.GasBridge && typeof window.GasBridge.isStuPullInflight === 'function' && window.GasBridge.isStuPullInflight() && typeof window.GasBridge.waitForStudentSync === 'function') {
+                _setTopicBtnLoading(id, true);
+                try { await window.GasBridge.waitForStudentSync(); } catch (e) {}
+                _setTopicBtnLoading(id, false);
+            }
             const topic = savedTopics.find(t => t.id === id);
             if (!topic) return;
             const isHsDeckReq = !!(topic.isMinMapDeck && (topic.minMapRole === 'hs' || (isStudentMode && topic.minMapRole === 'both')));
@@ -14567,6 +14622,9 @@ const COLS = 24;
         }
 
         async function downloadStudentTopicPdf(topicId) {
+            if (isStudentMode && window.GasBridge && typeof window.GasBridge.isStuPullInflight === 'function' && window.GasBridge.isStuPullInflight() && typeof window.GasBridge.waitForStudentSync === 'function') {
+                try { await window.GasBridge.waitForStudentSync(); } catch (e) {}
+            }
             let topic = savedTopics.find(t => t && t.id === topicId);
             if (!topic) return null;
             const safeFn = String(topic.studentPdfName || ((topic.subtitle || topic.title || 'De_thi').replace(/[\\/:*?"<>|]/g, '_') + '.pdf'));
@@ -15784,6 +15842,11 @@ const COLS = 24;
         loadStudentResultsFromStorage();
         cmLoad();
         loadStorage();
+        try {
+            if (isStudentMode && window.GasBridge && typeof window.GasBridge.pullPublishedForStudent === 'function') {
+                window.GasBridge.pullPublishedForStudent();
+            }
+        } catch (e) {}
         try { CloudSync.install(); } catch (e) { console.warn('CloudSync:', e); }
         if (typeof liveBootIfNeeded === 'function' && liveBootIfNeeded()) {
             /* [CODE37] Học sinh vào chơi trực tiếp: bỏ qua đăng nhập */

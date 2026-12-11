@@ -3498,6 +3498,7 @@
     var LS_GAS_CFG = 'matrix_gas_cfg_v1';
     var LS_GAS_EMB_SIG = 'matrix_gas_emb_sig_v1';
     var lastStuPullStatus = null;
+    var _stuPullInflight = null;
     var _topicFetchInflight = {};
     var EXPECTED_SHEETS = ['DeThi_CauHinh', 'KetQua_NopBai', 'LopHoc_TaiKhoan', 'PhongThi_Live'];
     var rrIndex = Math.floor(Math.random() * 1000);
@@ -5217,6 +5218,16 @@
                         if (rt.isMinMapDeck !== undefined) existing.isMinMapDeck = !!rt.isMinMapDeck;
                         if (rt.minMapRole !== undefined) existing.minMapRole = rt.minMapRole;
                         if (rt.hsCount !== undefined) existing.hsCount = rt.hsCount;
+                        if (rt.timeLimit !== undefined) existing.timeLimit = Number(rt.timeLimit || 50);
+                        if (rt.allowStudentPdf !== undefined) existing.allowStudentPdf = !!rt.allowStudentPdf;
+                        if (rt.studentPdfKey !== undefined) existing.studentPdfKey = rt.studentPdfKey || '';
+                        if (rt.studentPdfName !== undefined) existing.studentPdfName = rt.studentPdfName || '';
+                        if (rt.studentPdfUrl !== undefined) existing.studentPdfUrl = rt.studentPdfUrl || '';
+                        if (rt.hsPdfKey !== undefined) existing.hsPdfKey = rt.hsPdfKey || '';
+                        if (rt.hsPdfUrl !== undefined) existing.hsPdfUrl = rt.hsPdfUrl || '';
+                        if (Array.isArray(rt.videoLectures)) existing.videoLectures = rt.videoLectures;
+                        if (typeof rt.order === 'number') existing.order = rt.order;
+                        if (rt.updatedAt !== undefined) existing.updatedAt = Number(rt.updatedAt || 0);
                         if (rt.syncHash) existing.syncHash = rt.syncHash;
                     }
                     upsertLocalTopicSafe(existing);
@@ -6176,7 +6187,8 @@
 
     function pullPublishedForStudent() {
         if (!isGasEnabled() && !getFbPool().length) return Promise.resolve({ ok: false, error: 'Chưa gắn link Apps Script hoặc Firebase.' });
-        return loadPubIndexFromDrive().then(function (res) {
+        if (_stuPullInflight) return _stuPullInflight;
+        _stuPullInflight = loadPubIndexFromDrive().then(function (res) {
             if (!res || !res.ok || !res.data) {
                 lastStuPullStatus = { ok: false, error: (res && res.error) || 'Chưa có danh sách bài xuất bản.', ts: Date.now() };
                 try { if (typeof window !== 'undefined' && typeof window.renderLibraryList === 'function') window.renderLibraryList(); } catch (e) {}
@@ -6205,12 +6217,20 @@
                     existing.folderId = rt.folderId;
                     existing.title = rt.title || existing.title;
                     existing.subtitle = rt.subtitle || existing.subtitle;
+                    existing.subject = rt.subject || existing.subject;
                     existing.grade = rt.grade || existing.grade;
-                    existing.hsCount = rt.hsCount || existing.hsCount || 0;
+                    existing.timeLimit = Number(rt.timeLimit || existing.timeLimit || 50);
+                    existing.isMinMapDeck = rt.isMinMapDeck !== undefined ? !!rt.isMinMapDeck : !!existing.isMinMapDeck;
+                    if (rt.minMapRole !== undefined) existing.minMapRole = rt.minMapRole;
+                    existing.hsCount = rt.hsCount !== undefined ? Number(rt.hsCount || 0) : (existing.hsCount || 0);
                     existing.allowStudentPdf = !!rt.allowStudentPdf;
                     existing.studentPdfKey = rt.studentPdfKey || '';
                     existing.studentPdfName = rt.studentPdfName || '';
                     existing.studentPdfUrl = rt.studentPdfUrl || '';
+                    existing.hsPdfKey = rt.hsPdfKey || '';
+                    existing.hsPdfUrl = rt.hsPdfUrl || '';
+                    if (Array.isArray(rt.videoLectures)) existing.videoLectures = rt.videoLectures;
+                    if (typeof rt.order === 'number') existing.order = rt.order;
                     existing._remoteUpdatedAt = Number(rt.updatedAt || 0);
                     upsertLocalTopicSafe(existing);
                 } else {
@@ -6239,9 +6259,31 @@
             try { if (typeof window !== 'undefined' && typeof window.saveToStorage === 'function') window.saveToStorage(); } catch (e) {}
             try { if (typeof window !== 'undefined' && typeof window.renderLibraryList === 'function') window.renderLibraryList(); } catch (e) {}
             try { if (typeof window !== 'undefined' && window.CODE83Home && typeof window.CODE83Home.refresh === 'function') window.CODE83Home.refresh(); } catch (e) {}
+            try {
+                if (typeof localStorage !== 'undefined') {
+                    var stuSlim = (getGlobalVarSafe('savedTopics', []) || []).map(function (t) {
+                        if (!t || typeof t !== 'object') return t;
+                        var c = Object.assign({}, t);
+                        if (c.isMinMapDeck || (Array.isArray(c.questions) && c.questions.length > 20) || (Array.isArray(c.hsSlideKeys) && c.hsSlideKeys.length > 0)) {
+                            c.questions = [];
+                            if (Array.isArray(c.hsSlideKeys)) c.hsSlideKeys = [];
+                        }
+                        return c;
+                    });
+                    localStorage.setItem('matrix_stu_topics_v1', JSON.stringify(stuSlim));
+                }
+            } catch (e) {}
             lastStuPullStatus = { ok: true, count: remoteTopics.length, ts: Date.now() };
             return lastStuPullStatus;
+        }).then(function (r) {
+            _stuPullInflight = null;
+            return r;
+        }, function (err) {
+            _stuPullInflight = null;
+            lastStuPullStatus = { ok: false, error: (err && err.message) || 'Lỗi đồng bộ danh sách bài học.', ts: Date.now() };
+            return lastStuPullStatus;
         });
+        return _stuPullInflight;
     }
 
     function ensureTopicLoadedFromDrive(topicId) {
@@ -6296,12 +6338,18 @@
 
     if (typeof window !== 'undefined' && window.addEventListener) {
         window.addEventListener('online', function () { flushTopicOutbox(); });
+        try {
+            var isStuUrlNow = (typeof location !== 'undefined' && /[?&]mode=hs\b/i.test(location.search || ''));
+            if (isStuUrlNow && (isGasEnabled() || getFbPool().length)) {
+                setTimeout(function () { pullPublishedForStudent(); }, 0);
+            }
+        } catch (e) {}
         setTimeout(function () {
             flushTopicOutbox();
             try {
                 var isStuUrl = (typeof location !== 'undefined' && /[?&]mode=hs\b/i.test(location.search || ''));
                 var isStuVar = (window.LTDLibBridge && typeof window.LTDLibBridge.getVar === 'function' && window.LTDLibBridge.getVar('isStudentMode') === true);
-                if ((isStuUrl || isStuVar) && isGasEnabled()) {
+                if ((isStuUrl || isStuVar) && (isGasEnabled() || getFbPool().length)) {
                     pullPublishedForStudent();
                 } else if (isGasEnabled()) {
                     var bootFolders = getGlobalVarSafe('libraryFolders', []);
@@ -6319,6 +6367,8 @@
         saveConfig: saveConfig,
         resetToEmbeddedConfig: resetToEmbeddedConfig,
         getStuPullStatus: function () { return lastStuPullStatus; },
+        isStuPullInflight: function () { return !!_stuPullInflight; },
+        waitForStudentSync: function () { return _stuPullInflight || Promise.resolve(lastStuPullStatus); },
         parseUrls: parseUrls,
         pickUrl: pickUrl,
         pickPrimaryUrl: pickPrimaryUrl,
