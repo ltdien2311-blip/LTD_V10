@@ -5663,6 +5663,15 @@ const COLS = 24;
             if (!window.CODE93Mix || typeof window.CODE93Mix.bankVbaWord !== 'function') {
                 showModal('Chưa sẵn sàng', 'Mô-đun xuất Word chuẩn VBA chưa được nạp.', 'error'); return;
             }
+            if ((!Array.isArray(topic.questions) || !topic.questions.length) && window.GasBridge && typeof window.GasBridge.ensureTopicLoadedFromDrive === 'function') {
+                try {
+                    var loadRes = await window.GasBridge.ensureTopicLoadedFromDrive(topicId);
+                    if (loadRes && loadRes.ok && loadRes.data) topic = loadRes.data;
+                } catch (eLoad) {}
+            }
+            if (!Array.isArray(topic.questions) || !topic.questions.length) {
+                showModal('Chưa có câu hỏi', 'Đề thi này chưa có câu hỏi để xuất Word.', 'warning'); return;
+            }
             var base = _safeDocBaseName(topic.subtitle || topic.title || 'De_thi');
             try {
                 var files = await window.CODE93Mix.bankVbaWord(topic.questions || [], {
@@ -14476,7 +14485,7 @@ const COLS = 24;
             const topic = savedTopics.find(t => t.id === id);
             if (!topic) return;
             const needsLazy = (topic.isMinMapDeck && (topic.minMapRole === 'hs' || (isStudentMode && topic.minMapRole === 'both')))
-                ? !(Array.isArray(topic.hsSlideKeys) && topic.hsSlideKeys.length && topic.hsSlideKeys[0] && topic.hsSlideKeys[0].dataUrl)
+                ? !(Array.isArray(topic.hsSlideKeys) && topic.hsSlideKeys.length && topic.hsSlideKeys.every(k => k && k.dataUrl))
                 : !(Array.isArray(topic.questions) && topic.questions.length);
             const warnEmptyTopic = (errMsg) => {
                 if (typeof showModal === 'function') {

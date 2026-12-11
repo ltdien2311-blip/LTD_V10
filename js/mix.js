@@ -1849,10 +1849,11 @@ function enHeader(doc, cfg, ver, withAns, total) {
 }
 
     /* [v8-3] Xuất Word ánh xạ 1-1 chuẩn MT-2.2_DeChuan.docx cho VBA */
-    function vbaPartHeader(type, count) {
-        if (type === 'mc') return 'PHẦN I. Câu trắc nghiệm nhiều phương án lựa chọn. Thí sinh trả lời từ câu 1 đến câu ' + count + '. Mỗi câu hỏi thí sinh chỉ chọn một phương án.';
-        if (type === 'tf') return 'PHẦN II. Câu trắc nghiệm đúng sai. Thí sinh trả lời từ câu 1 đến câu ' + count + '. Trong mỗi ý a), b), c), d) ở mỗi câu, thí sinh chọn đúng hoặc sai.';
-        return 'PHẦN III. Câu trắc nghiệm trả lời ngắn. Thí sinh trả lời từ câu 1 đến câu ' + count + '.';
+    function vbaPartHeader(type, count, roman) {
+        if (type === 'mc') return 'PHẦN ' + (roman || 'I') + '. Câu trắc nghiệm nhiều phương án lựa chọn. Thí sinh trả lời từ câu 1 đến câu ' + count + '. Mỗi câu hỏi thí sinh chỉ chọn một phương án.';
+        if (type === 'tf') return 'PHẦN ' + (roman || 'II') + '. Câu trắc nghiệm đúng sai. Thí sinh trả lời từ câu 1 đến câu ' + count + '. Trong mỗi ý a), b), c), d) ở mỗi câu, thí sinh chọn đúng hoặc sai.';
+        if (type === 'es') return 'PHẦN ' + (roman || 'IV') + '. Câu tự luận. Thí sinh trả lời từ câu 1 đến câu ' + count + '.';
+        return 'PHẦN ' + (roman || 'III') + '. Câu trắc nghiệm trả lời ngắn. Thí sinh trả lời từ câu 1 đến câu ' + count + '.';
     }
     async function buildVbaStandardDocx(ver, cfg, withAns) {
         var texts = [];
@@ -1868,14 +1869,22 @@ function enHeader(doc, cfg, ver, withAns, total) {
         var doc = new Doc();
         var title = (cfg && cfg.exam) ? String(cfg.exam).trim() : 'ĐỀ THI';
         doc.body.push(P(C.textRun(title, { b: true, sz: 26 }), { jc: 'center', after: 0 }));
+        var hasSaVba = ver.parts.some(function (x) { return x && x.type === 'sa' && x.list && x.list.length > 0; });
+        var vbaRomanFor = function (t) {
+            if (t === 'mc') return 'I';
+            if (t === 'tf') return 'II';
+            if (t === 'sa') return 'III';
+            if (t === 'es') return hasSaVba ? 'IV' : 'III';
+            return 'III';
+        };
         ver.parts.forEach(function (p) {
             if (!p.list.length) return;
-            doc.body.push(P(C.textRun(vbaPartHeader(p.type, p.list.length), { b: true }), { jc: 'both', before: 240, after: 120, keepNext: true }));
+            doc.body.push(P(C.textRun(vbaPartHeader(p.type, p.list.length, vbaRomanFor(p.type)), { b: true }), { jc: 'both', before: 240, after: 120, keepNext: true }));
             p.list.forEach(function (q, i) {
                 var num = i + 1;
                 var label = C.textRun('Câu ' + num + ': ', { b: true });
                 var qTextOut = (withAns ? formatLevelPrefix(q) : '') + String(q.text || '');
-                richBlock(doc, qTextOut, label, { jc: 'both', before: 80, after: 0, keepNext: q.type !== 'sa' || withAns }, {}).forEach(function (x) { doc.body.push(x); });
+                richBlock(doc, qTextOut, label, { jc: 'both', before: 80, after: 0, keepNext: (q.type !== 'sa' && q.type !== 'es') || withAns }, {}).forEach(function (x) { doc.body.push(x); });
                 if (q.type === 'mc') {
                     optionsBlock(doc, q, withAns).forEach(function (x) { doc.body.push(x); });
                 } else if (q.type === 'tf') {
@@ -2599,7 +2608,7 @@ function enHeader(doc, cfg, ver, withAns, total) {
 
     /* [CODE162] XUẤT FILE WORD TỪ NGÂN HÀNG ĐỀ: dùng đúng bộ dựng Word của TRỘN ĐỀ (giữ thứ tự ngân hàng, không trộn, không có mã đề trừ khi nhập) */
     function bankToDraft(q) {
-        var t = (q && (q.type === 'tf' || q.type === 'sa')) ? q.type : 'mc';
+        var t = (q && (q.type === 'tf' || q.type === 'sa' || q.type === 'es')) ? q.type : 'mc';
         var d = { type: t, text: String((q && q.text) || ''), solution: String((q && (q.solution || q.sol)) || ''), level: String((q && q.level) || ''), levelTag: String((q && q.levelTag) || ''), yccd: String((q && q.yccd) || ''), gid: q && q.gid ? String(q.gid) : '', ginfo: q && q.ginfo ? String(q.ginfo) : '' };
         if (q && q.gm) d.gm = String(q.gm);
         d.options = ((q && q.options) || []).map(function (o) { return { text: String((o && o.text) || '') }; });
@@ -2610,6 +2619,8 @@ function enHeader(doc, cfg, ver, withAns, total) {
             d.tfAnswers = [0, 1, 2, 3].map(function (i) { return !!(q.tfAnswers && q.tfAnswers[i]); });
             d.tfSol = [0, 1, 2, 3].map(function (i) { return String((q.tfSol && q.tfSol[i]) || ''); });
             d.detectedByStyle = Array.isArray(q.tfAnswers);
+        } else if (t === 'es') {
+            d.shortAnswer = '';
         } else {
             d.shortAnswer = String(q.shortAnswer == null ? '' : q.shortAnswer);
         }

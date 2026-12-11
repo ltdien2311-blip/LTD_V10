@@ -2532,12 +2532,36 @@
             }
             deckTitle = stripHsSuffix(deckTitle) || 'BÀI GIẢNG';
             setStatus('Đang tạo PDF A4 tiết kiệm giấy...');
-            return Promise.all(slidesList.map(function (sl) {
+            function resolveOneHsSlide(sl) {
                 return getSlideDataUrl(sl.id).then(function (url) {
-                    return { id: sl.id, title: sl.title, w: sl.w || 794, h: sl.h || 500, dataUrl: url || sl.dataUrl || '' };
+                    var found = url || sl.dataUrl || '';
+                    if (found) return found;
+                    if (global.GasBridge && typeof global.GasBridge.loadImageFromDrive === 'function' && sl.id) {
+                        return global.GasBridge.loadImageFromDrive(sl.id).then(function (r) {
+                            var remoteUrl = (r && r.ok && ((r.data && r.data.dataUrl) || r.dataUrl)) || '';
+                            if (remoteUrl) {
+                                sl.dataUrl = remoteUrl;
+                                if (typeof putSlideDataUrl === 'function') {
+                                    try { putSlideDataUrl(sl.id, remoteUrl); } catch (ePut) {}
+                                }
+                            }
+                            return remoteUrl;
+                        }).catch(function () { return ''; });
+                    }
+                    return '';
+                }).then(function (finalUrl) {
+                    return { id: sl.id, title: sl.title, w: sl.w || 794, h: sl.h || 500, dataUrl: finalUrl || '' };
                 });
-            })).then(function (resolved) {
+            }
+            return Promise.all(slidesList.map(resolveOneHsSlide)).then(function (resolved) {
+                var missingCount = resolved.filter(function (x) { return !x.dataUrl; }).length;
+                if (missingCount >= resolved.length) {
+                    showToast('Không tải được ảnh phiếu học tập từ Drive. Vui lòng kiểm tra mạng và thử lại!', 'error');
+                    setStatus('✗ Lỗi: không tải được ảnh Phiếu HS từ Drive');
+                    return null;
+                }
                 var pages = packSlidesIntoA4Pages(resolved);
+                var drawFailed = 0;
                 return Promise.all(pages.map(function (pg) {
                     return new Promise(function (resolve) {
                         var cv = document.createElement('canvas');
@@ -2558,13 +2582,14 @@
                                 ctx.textAlign = 'left';
                                 var cleanSub = String(it.title || '').replace(/^[^\p{L}\p{N}]+/gu, '').replace(/^Câu\s*\d+\s*[:.]\s*/i, '').trim();
                                 ctx.fillText('Câu ' + it.num + ': ' + cleanSub, 84, it.y + 32);
-                                if (!it.dataUrl || typeof Image === 'undefined') { resItem(); return; }
+                                if (!it.dataUrl) { drawFailed++; resItem(); return; }
+                                if (typeof Image === 'undefined') { resItem(); return; }
                                 var img = new Image();
                                 img.onload = function () {
                                     ctx.drawImage(img, it.x, it.y + 48, it.drawW, it.drawH);
                                     resItem();
                                 };
-                                img.onerror = function () { resItem(); };
+                                img.onerror = function () { drawFailed++; resItem(); };
                                 img.src = it.dataUrl;
                             });
                         })).then(function () {
@@ -2576,8 +2601,15 @@
                             resolve({ w: 1654, h: 2339, bytes: bytes });
                         });
                     });
-                }));
+                })).then(function (jpegPages) {
+                    if (drawFailed >= resolved.length) {
+                        showToast('Không vẽ được ảnh phiếu học tập lên PDF. Vui lòng thử lại!', 'error');
+                        return null;
+                    }
+                    return jpegPages;
+                });
             }).then(function (jpegPages) {
+                if (!jpegPages) return null;
                 var pdfBytes = buildA4PdfBytesFromJpegs(jpegPages);
                 var blob = new Blob([pdfBytes], { type: 'application/pdf' });
                 var cleanName = String(deckTitle || 'Phieu_HS').replace(/[\\/:*?"<>|]/g, '_') + '_HS_A4.pdf';
@@ -4048,12 +4080,29 @@
                 return Promise.resolve(null);
             }
             deckTitle = stripHsSuffix(deckTitle) || 'BÀI GIẢNG';
-            return Promise.all(slidesList.map(function (sl) {
+            function resolveOneHsSlideFallback(sl) {
                 return getSlideDataUrl(sl.id).then(function (url) {
-                    return { id: sl.id, title: sl.title, w: sl.w || 794, h: sl.h || 500, dataUrl: url || sl.dataUrl || '' };
+                    var found = url || sl.dataUrl || '';
+                    if (found) return found;
+                    if (global.GasBridge && typeof global.GasBridge.loadImageFromDrive === 'function' && sl.id) {
+                        return global.GasBridge.loadImageFromDrive(sl.id).then(function (r) {
+                            var remoteUrl = (r && r.ok && ((r.data && r.data.dataUrl) || r.dataUrl)) || '';
+                            if (remoteUrl) sl.dataUrl = remoteUrl;
+                            return remoteUrl;
+                        }).catch(function () { return ''; });
+                    }
+                    return '';
+                }).then(function (finalUrl) {
+                    return { id: sl.id, title: sl.title, w: sl.w || 794, h: sl.h || 500, dataUrl: finalUrl || '' };
                 });
-            })).then(function (resolved) {
+            }
+            return Promise.all(slidesList.map(resolveOneHsSlideFallback)).then(function (resolved) {
+                if (resolved.every(function (x) { return !x.dataUrl; })) {
+                    if (global.LTDLibBridge && typeof global.LTDLibBridge.notify === 'function') global.LTDLibBridge.notify('Lỗi tải ảnh', 'Không tải được ảnh phiếu học tập từ Drive. Vui lòng thử lại.', 'error');
+                    return null;
+                }
                 var pages = packSlidesIntoA4Pages(resolved);
+                var drawFailed = 0;
                 return Promise.all(pages.map(function (pg) {
                     return new Promise(function (resolve) {
                         var cv = document.createElement('canvas');
@@ -4074,10 +4123,11 @@
                                 ctx.textAlign = 'left';
                                 var cleanSub = String(it.title || '').replace(/^[^\p{L}\p{N}]+/gu, '').replace(/^Câu\s*\d+\s*[:.]\s*/i, '').trim();
                                 ctx.fillText('Câu ' + it.num + ': ' + cleanSub, 84, it.y + 32);
-                                if (!it.dataUrl || typeof Image === 'undefined') { resItem(); return; }
+                                if (!it.dataUrl) { drawFailed++; resItem(); return; }
+                                if (typeof Image === 'undefined') { resItem(); return; }
                                 var img = new Image();
                                 img.onload = function () { ctx.drawImage(img, it.x, it.y + 48, it.drawW, it.drawH); resItem(); };
-                                img.onerror = function () { resItem(); };
+                                img.onerror = function () { drawFailed++; resItem(); };
                                 img.src = it.dataUrl;
                             });
                         })).then(function () {
@@ -4089,8 +4139,15 @@
                             resolve({ w: 1654, h: 2339, bytes: bytes });
                         });
                     });
-                }));
+                })).then(function (jpegPages) {
+                    if (drawFailed >= resolved.length) {
+                        if (global.LTDLibBridge && typeof global.LTDLibBridge.notify === 'function') global.LTDLibBridge.notify('Lỗi tải ảnh', 'Không vẽ được ảnh phiếu học tập lên PDF.', 'error');
+                        return null;
+                    }
+                    return jpegPages;
+                });
             }).then(function (jpegPages) {
+                if (!jpegPages) return null;
                 var pdfBytes = buildA4PdfBytesFromJpegs(jpegPages);
                 var blob = new Blob([pdfBytes], { type: 'application/pdf' });
                 var cleanName = String(deckTitle || 'Phieu_HS').replace(/[\\/:*?"<>|]/g, '_') + '_HS_A4.pdf';

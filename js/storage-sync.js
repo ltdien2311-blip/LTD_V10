@@ -6235,7 +6235,9 @@
         var key = String(topicId);
         var localTopics = getGlobalVarSafe('savedTopics', []);
         var existing = (Array.isArray(localTopics) ? localTopics : []).find(function (t) { return t && String(t.id) === key; });
-        var hasContent = existing && ((Array.isArray(existing.questions) && existing.questions.length > 0) || (Array.isArray(existing.hsSlideKeys) && existing.hsSlideKeys.length > 0));
+        var isHsMinMap = !!(existing && existing.isMinMapDeck && (existing.minMapRole === 'hs' || existing.minMapRole === 'both'));
+        var hasHsData = !!(existing && Array.isArray(existing.hsSlideKeys) && existing.hsSlideKeys.length > 0 && existing.hsSlideKeys.every(function (k) { return !!(k && k.dataUrl); }));
+        var hasContent = existing && (isHsMinMap ? hasHsData : ((Array.isArray(existing.questions) && existing.questions.length > 0) || (Array.isArray(existing.hsSlideKeys) && existing.hsSlideKeys.length > 0)));
         var cachedTs = existing ? Number(existing._cachedUpdatedAt || existing.updatedAt || 0) : 0;
         var remoteTs = existing ? Number(existing._remoteUpdatedAt || 0) : 0;
         if (hasContent && cachedTs >= remoteTs) {
