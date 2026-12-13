@@ -3264,6 +3264,7 @@ const COLS = 24;
             _autoFitTimer = requestAnimationFrame(() => {
                 _autoFitTimer = null;
                 try { autoFitOptionLayouts(); } catch (e) {}
+                try { if (typeof window.__MT93B4_FIT_KATEX === 'function') window.__MT93B4_FIT_KATEX(); } catch (e) {}
                 if (_pendingScrollTop !== null) {
                     const qc = document.getElementById('questions-container');
                     if (qc) qc.scrollTop = _pendingScrollTop;

@@ -467,9 +467,10 @@ body, button, input, select, textarea { font-family: 'UTM HelvetIns', 'Roboto', 
             line-height: 1.45;
         }
     </style>
-    <script id="mt93b3-katex-smart-wrap">
+    <script id="mt93b4-katex-smart-wrap">
     (function () {
         if (typeof window === 'undefined' || typeof document === 'undefined') return;
+        var _isFitting = false;
         function isMobileView() {
             if (document.body && document.body.classList && document.body.classList.contains('printing-a4')) return false;
             var portrait = !!(document.body && document.body.classList && document.body.classList.contains('layout-portrait'));
@@ -477,9 +478,37 @@ body, button, input, select, textarea { font-family: 'UTM HelvetIns', 'Roboto', 
         }
         function getAvailWidth(kEl) {
             var host = kEl.closest ? (kEl.closest('.q-option-text') || kEl.closest('.q-tf-btn') || kEl.closest('#questions-container') || kEl.parentElement) : kEl.parentElement;
-            if (!host) return 320;
-            var w = host.clientWidth || (host.getBoundingClientRect ? host.getBoundingClientRect().width : 320);
-            return w > 40 ? (w - 6) : 320;
+            if (!host) return 0;
+            var w = host.clientWidth || (host.getBoundingClientRect ? host.getBoundingClientRect().width : 0);
+            return w > 40 ? (w - 6) : 0;
+        }
+        function measureNaturalWidth(kEl, htmlEl) {
+            var prevMax = kEl.style.maxWidth;
+            kEl.style.maxWidth = 'none';
+            var w1 = kEl.scrollWidth || 0;
+            var w2 = kEl.getBoundingClientRect ? kEl.getBoundingClientRect().width : 0;
+            var w3 = htmlEl ? (htmlEl.scrollWidth || 0) : 0;
+            var w4 = (htmlEl && htmlEl.getBoundingClientRect) ? htmlEl.getBoundingClientRect().width : 0;
+            kEl.style.maxWidth = prevMax;
+            return Math.max(w1, w2, w3, w4);
+        }
+        function classifyNode(ch) {
+            if (!ch || !ch.classList) return 0;
+            if (ch.classList.contains('mrel')) {
+                var txt = (ch.textContent || '').trim();
+                var hasArrow = !!(ch.querySelector && ch.querySelector('.x-arrow, .stretchy')) || /[→⟶←⟵⇌⇄↔⇒⇔]/.test(txt);
+                return hasArrow ? 1 : 3;
+            }
+            if (ch.classList.contains('mbin')) {
+                var btxt = (ch.textContent || '').trim();
+                return (btxt === '+') ? 2 : 3;
+            }
+            return 0;
+        }
+        function insertBreakBefore(parent, node) {
+            var br = document.createElement('span');
+            br.className = 'mt93b3-katex-br';
+            parent.insertBefore(br, node);
         }
         function fitOneKatex(kEl) {
             if (!kEl || !kEl.querySelector) return;
@@ -490,62 +519,108 @@ body, button, input, select, textarea { font-family: 'UTM HelvetIns', 'Roboto', 
             }
             if (!isMobileView()) return;
             var avail = getAvailWidth(kEl);
-            var fullW = kEl.scrollWidth || (kEl.getBoundingClientRect ? kEl.getBoundingClientRect().width : 0);
-            if (!fullW || fullW <= avail) return;
+            if (!avail) return;
 
             var htmlEl = kEl.querySelector('.katex-html');
+            var fullW = measureNaturalWidth(kEl, htmlEl);
+            if (!fullW || fullW <= avail) return;
+
             var bases = htmlEl ? htmlEl.querySelectorAll(':scope > .base') : [];
             if (bases && bases.length) {
-                var accW = 0;
+                var items = [];
                 for (var bi = 0; bi < bases.length; bi++) {
                     var children = Array.from(bases[bi].children || []);
                     for (var ci = 0; ci < children.length; ci++) {
                         var ch = children[ci];
                         var cw = ch.getBoundingClientRect ? ch.getBoundingClientRect().width : 0;
-                        var isRel = ch.classList && ch.classList.contains('mrel');
-                        var isBin = ch.classList && ch.classList.contains('mbin');
-                        if ((isRel && accW > avail * 0.35) || (isBin && accW + cw > avail * 0.88 && accW > avail * 0.35)) {
-                            var br = document.createElement('span');
-                            br.className = 'mt93b3-katex-br';
-                            bases[bi].insertBefore(br, ch);
-                            accW = cw;
+                        if (!cw && ch.offsetWidth) cw = ch.offsetWidth;
+                        items.push({
+                            base: bases[bi],
+                            isFirstInBase: ci === 0 && bi > 0,
+                            node: ch,
+                            w: cw,
+                            tier: classifyNode(ch)
+                        });
+                    }
+                }
+                // Pass 1: ngắt ưu tiên trước mũi tên phản ứng (Tier 1) hoặc dấu + (Tier 2)
+                var accW = 0;
+                var broke = false;
+                for (var idx1 = 0; idx1 < items.length; idx1++) {
+                    var it = items[idx1];
+                    if (it.tier === 1 && accW > avail * 0.22) {
+                        insertBreakBefore(it.isFirstInBase ? htmlEl : it.base, it.isFirstInBase ? it.base : it.node);
+                        accW = it.w;
+                        broke = true;
+                    } else if (it.tier === 2 && accW > avail * 0.28) {
+                        insertBreakBefore(it.isFirstInBase ? htmlEl : it.base, it.isFirstInBase ? it.base : it.node);
+                        accW = it.w;
+                        broke = true;
+                    } else {
+                        accW += it.w;
+                    }
+                }
+                // Pass 2: nếu vẫn tràn và chưa ngắt được (VD phương trình chỉ có = hoặc -), dùng Tier 3
+                var midW = measureNaturalWidth(kEl, htmlEl);
+                if (midW > avail && !broke) {
+                    var acc2 = 0;
+                    for (var idx2 = 0; idx2 < items.length; idx2++) {
+                        var it2 = items[idx2];
+                        if (it2.tier === 3 && acc2 > avail * 0.35) {
+                            insertBreakBefore(it2.isFirstInBase ? htmlEl : it2.base, it2.isFirstInBase ? it2.base : it2.node);
+                            acc2 = it2.w;
                         } else {
-                            accW += cw;
+                            acc2 += it2.w;
                         }
                     }
                 }
             }
-            var afterW = kEl.scrollWidth || (kEl.getBoundingClientRect ? kEl.getBoundingClientRect().width : 0);
+            var afterW = measureNaturalWidth(kEl, htmlEl);
             if (afterW > avail) {
                 var ratio = Math.max(0.78, (avail - 2) / afterW);
                 kEl.style.fontSize = (ratio * 100).toFixed(1) + '%';
             }
         }
         function runFitAll() {
-            var ids = ['questions-container', 'my-results-modal', 'review-modal', 'solution-modal'];
-            for (var i = 0; i < ids.length; i++) {
-                var root = document.getElementById(ids[i]);
-                if (!root) continue;
-                var list = root.querySelectorAll('.katex');
-                for (var j = 0; j < list.length; j++) fitOneKatex(list[j]);
+            if (_isFitting) return;
+            _isFitting = true;
+            try {
+                var ids = ['questions-container', 'my-results-modal', 'review-modal', 'solution-modal'];
+                for (var i = 0; i < ids.length; i++) {
+                    var root = document.getElementById(ids[i]);
+                    if (!root) continue;
+                    var list = root.querySelectorAll('.katex');
+                    for (var j = 0; j < list.length; j++) fitOneKatex(list[j]);
+                }
+            } finally {
+                _isFitting = false;
             }
         }
+        window.__MT93B4_FIT_KATEX = runFitAll;
         window.__MT93B3_FIT_KATEX = runFitAll;
         var _t = null, _lastW = window.innerWidth;
         function sched() {
+            if (_isFitting) return;
             if (_t) clearTimeout(_t);
             _t = setTimeout(function () { _t = null; runFitAll(); }, 80);
         }
         if (typeof MutationObserver === 'function') {
-            var mo = new MutationObserver(sched);
+            var mo = new MutationObserver(function () { if (!_isFitting) sched(); });
             document.addEventListener('DOMContentLoaded', function () {
                 ['questions-container', 'my-results-modal', 'review-modal', 'solution-modal'].forEach(function (id) {
                     var el = document.getElementById(id);
                     if (el) mo.observe(el, { childList: true, subtree: true });
                 });
+                if (document.body) {
+                    new MutationObserver(function () { if (!_isFitting) sched(); }).observe(document.body, { attributes: true, attributeFilter: ['class'] });
+                }
                 sched();
             });
         }
+        if (document.fonts && document.fonts.ready) {
+            document.fonts.ready.then(sched).catch(function () {});
+        }
+        window.addEventListener('load', function () { sched(); setTimeout(sched, 350); });
         window.addEventListener('resize', function () {
             if (window.innerWidth !== _lastW) {
                 _lastW = window.innerWidth;
@@ -1486,12 +1561,12 @@ body, button, input, select, textarea { font-family: 'UTM HelvetIns', 'Roboto', 
         </div>
     </div>
 
-    <script src="js/storage-sync.js?v=mt93b3"></script>
+    <script src="js/storage-sync.js?v=mt93b4"></script>
     
     
     
     <script src="js/essay.js?v=mt83"></script>
-    <script src="js/quiz-core.js?v=mt93b3"></script>
+    <script src="js/quiz-core.js?v=mt93b4"></script>
     <script>
         // [CODE28] Điện thoại: thu gọn mục chia điểm mặc định để thấy câu hỏi ngay (bấm tiêu đề để mở rộng)
         (function(){
