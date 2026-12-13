@@ -401,6 +401,21 @@ body, button, input, select, textarea { font-family: 'UTM HelvetIns', 'Roboto', 
             -webkit-overflow-scrolling: touch;
         }
         @media (max-width: 640px) {
+            #questions-container .q-option-btn {
+                font-size: 15px !important;
+                padding: 8px 10px !important;
+                align-items: flex-start !important;
+            }
+            #questions-container .q-option-btn > .q-opt-badge {
+                margin-top: 2px;
+                flex-shrink: 0;
+            }
+            #questions-container .q-option-text,
+            #questions-container .q-tf-btn {
+                font-size: 15px !important;
+                line-height: 1.5 !important;
+                overflow-wrap: break-word;
+            }
             #questions-container .katex,
             #my-results-modal .katex,
             #review-modal .katex,
@@ -410,10 +425,46 @@ body, button, input, select, textarea { font-family: 'UTM HelvetIns', 'Roboto', 
                 overflow-y: hidden;
                 display: inline-block;
                 vertical-align: middle;
-                padding-bottom: 4px;
-                font-size: 0.95em;
+                padding-bottom: 2px;
+                font-size: 0.88em;
+                line-height: 1.55;
+                white-space: normal !important;
                 -webkit-overflow-scrolling: touch;
             }
+            #questions-container .katex-html,
+            #questions-container .katex-html > .base,
+            #my-results-modal .katex-html,
+            #my-results-modal .katex-html > .base,
+            #review-modal .katex-html,
+            #review-modal .katex-html > .base,
+            #solution-modal .katex-html,
+            #solution-modal .katex-html > .base {
+                white-space: normal !important;
+            }
+        }
+        body.layout-portrait:not(.printing-a4) #questions-container .q-option-btn {
+            font-size: 15px !important;
+            padding: 8px 10px !important;
+            align-items: flex-start !important;
+        }
+        body.layout-portrait:not(.printing-a4) #questions-container .q-option-text,
+        body.layout-portrait:not(.printing-a4) #questions-container .q-tf-btn {
+            font-size: 15px !important;
+            line-height: 1.5 !important;
+        }
+        body.layout-portrait:not(.printing-a4) #questions-container .katex,
+        body.layout-portrait:not(.printing-a4) #questions-container .katex-html,
+        body.layout-portrait:not(.printing-a4) #questions-container .katex-html > .base {
+            white-space: normal !important;
+            max-width: 100%;
+        }
+        body.layout-portrait:not(.printing-a4) #questions-container .katex {
+            font-size: 0.88em;
+            line-height: 1.55;
+            overflow-x: auto;
+            overflow-y: hidden;
+            display: inline-block;
+            vertical-align: middle;
         }
     </style>
 </head>
@@ -1348,7 +1399,7 @@ body, button, input, select, textarea { font-family: 'UTM HelvetIns', 'Roboto', 
         </div>
     </div>
 
-    <script src="js/storage-sync.js?v=mt93b"></script>
+    <script src="js/storage-sync.js?v=mt93b2"></script>
     
     
     

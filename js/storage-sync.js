@@ -5630,9 +5630,12 @@
     }
 
     function savePubIndexToDrive(pubObj) {
-        syncPubIndexToFbPool(pubObj);
+        var pFb = Promise.resolve(syncPubIndexToFbPool(pubObj)).catch(function () { return null; });
         clearPubCacheAllGas('');
-        return postToPrimaryGas({ action: 'savePubIndex', data: pubObj || {} }, 1);
+        return Promise.all([
+            postToPrimaryGas({ action: 'savePubIndex', data: pubObj || {} }, 1),
+            pFb
+        ]).then(function (arr) { return arr[0]; });
     }
 
     function loadPubIndexFromDrive(forceDrive) {
@@ -6263,9 +6266,11 @@
             var rTopics = Array.isArray(rData.topics) ? rData.topics.slice() : [];
             var safeFolders = mergeFoldersProtectRemote(folders, rFolders);
             var pubPayload = buildPubIndexPayload(topics, safeFolders);
+            var pFbTopic = Promise.resolve(null);
             if (topicObj && topicObj.id) {
-                if (topicObj.isPublished) syncPubTopicToFbPool(topicObj);
-                else deletePubTopicFromFbPool(topicObj.id);
+                pFbTopic = topicObj.isPublished
+                    ? Promise.resolve(syncPubTopicToFbPool(topicObj)).catch(function () { return null; })
+                    : Promise.resolve(deletePubTopicFromFbPool(topicObj.id)).catch(function () { return null; });
                 clearPubCacheAllGas(topicObj.id);
             }
             var pTopic = (topicObj && topicObj.id) ? pushSingleTopicWithImages(topicObj) : Promise.resolve({ ok: true });
@@ -6285,7 +6290,7 @@
                 };
             }
 
-            return pTopic.then(function () {
+            return Promise.all([pTopic, pFbTopic]).then(function () {
                 return savePubIndexToDrive(pubPayload).then(function (pubRes) {
                     if (nextLibPayload && typeof saveLibIndexToDrive === 'function') {
                         return saveLibIndexToDrive(nextLibPayload).catch(function () { return null; }).then(function () {
@@ -6408,7 +6413,8 @@
                     }).catch(function () {});
                 }
             }).then(function () {
-                _teacherPubSyncedOnce = true;
+                var curCheck = getGlobalVarSafe('savedTopics', []);
+                if (Array.isArray(curCheck) && curCheck.length > 0) _teacherPubSyncedOnce = true;
                 _teacherPubSyncRunning = false;
                 return { ok: true };
             }, function () {
@@ -6668,6 +6674,7 @@
                         var hasLocalF = Array.isArray(bootFolders) && bootFolders.length > 0;
                         // [MT-54B-Fix] Luôn tự động kéo nền LIB_INDEX_V2.json khi mở trang Giáo viên để khôi phục ngay cây thư mục nếu thiếu
                         pullLibraryIndexOnly({ silent: hasLocalF });
+                        syncTeacherPubStatusFromDrive();
                     }
                 }
             } catch (e) {}
