@@ -2726,6 +2726,7 @@
     }
     function syncTeacher() {
         var doPush = false;
+        try { if (!isStu() && typeof window !== 'undefined' && window.GasBridge && typeof window.GasBridge.syncTeacherPubStatusFromDrive === 'function') window.GasBridge.syncTeacherPubStatusFromDrive(); } catch (e) {}
         return waitLocal()
             .then(function () { return pullTeacher(); })
             .then(function (ch) {
@@ -4545,6 +4546,15 @@
         };
     }
 
+    function pushSingleTopicWithImagesAndFb(t) {
+        return pushSingleTopicWithImages(t).then(function (r) {
+            if (r && r.ok && t && t.isPublished) {
+                try { syncPubTopicToFbPool(t); } catch (e) {}
+            }
+            return r;
+        });
+    }
+
     function pushSingleTopicWithImages(t) {
         if (!t || !t.id) return Promise.resolve({ ok: false, images: 0 });
         var imgTasks = [];
@@ -4751,7 +4761,7 @@
             (function (slice, isFirst) {
                 chain = chain.then(function () {
                     return (isFirst ? Promise.resolve() : sleepMs(150)).then(function () {
-                        return Promise.all(slice.map(pushSingleTopicWithImages)).then(function (results) {
+                        return Promise.all(slice.map(pushSingleTopicWithImagesAndFb)).then(function (results) {
                             results.forEach(function (r) { if (r && r.ok) imgTotal += (r.images || 0); });
                             done += slice.length;
                             if (typeof onProgress === 'function') {
@@ -5050,7 +5060,7 @@
                 (function (slice, isFirst) {
                     chain = chain.then(function () {
                         return (isFirst ? Promise.resolve() : sleepMs(150)).then(function () {
-                            return Promise.all(slice.map(pushSingleTopicWithImages)).then(function (results) {
+                            return Promise.all(slice.map(pushSingleTopicWithImagesAndFb)).then(function (results) {
                                 results.forEach(function (r) {
                                     if (r && r.ok) imgTotal += (r.images || 0);
                                 });
@@ -5109,7 +5119,7 @@
         var restIds = q.slice(TOPIC_BATCH_SIZE);
         var jobs = batchIds.map(function (id) {
             var t = map[String(id)];
-            return t ? pushSingleTopicWithImages(t) : Promise.resolve({ ok: true });
+            return t ? pushSingleTopicWithImagesAndFb(t) : Promise.resolve({ ok: true });
         });
         return saveLibIndexToDrive(buildLightLibIndex(topics, folders, deletedIds)).then(function () {
             return Promise.all(jobs).then(function (results) {
@@ -5395,7 +5405,9 @@
         try { return (typeof window !== 'undefined' && typeof window.__LTD_GET_FB_POOL === 'function') ? window.__LTD_GET_FB_POOL() : []; } catch (e) { return []; }
     }
     // [MT-82] Tang toc 4 Firebase + 2 GAS CacheService cho Hoc sinh doc PUB_INDEX & chon lam bai
-    var FB_PUB_MAX_BYTES = 500000;
+    var FB_CHUNK_THRESHOLD = 450000;
+    var FB_CHUNK_SIZE = 380000;
+    var FB_PUB_MAX_BYTES = 5000000;
 
     function fetchJsonWithTimeout(url, opts, timeoutMs) {
         var ms = timeoutMs || 6000;
@@ -5425,21 +5437,31 @@
         return out;
     }
 
+    function fbPutAllShards(relPath, rawStr, timeoutMs) {
+        var pool = getFbPool();
+        if (!pool.length) return Promise.resolve([]);
+        return Promise.all(pool.map(function (c) {
+            var u = c.u + '/s/' + encodeURIComponent(c.p) + '/' + relPath;
+            return fetchJsonWithTimeout(u, {
+                method: 'PUT',
+                cache: 'no-store',
+                headers: { 'Content-Type': 'application/json' },
+                body: rawStr
+            }, timeoutMs || 5000).then(function (r) { return !!(r && r.ok); }).catch(function () { return false; });
+        })).catch(function () { return []; });
+    }
+
     function syncPubIndexToFbPool(pubObj) {
         try {
             var pool = getFbPool();
             if (!pool.length || !pubObj) return Promise.resolve({ skipped: true });
             var raw = JSON.stringify(pubObj);
             if (raw.length > FB_PUB_MAX_BYTES) return Promise.resolve({ skipped: true, tooLarge: true });
-            return Promise.all(pool.map(function (c) {
-                var u = c.u + '/s/' + encodeURIComponent(c.p) + '/pub_index.json';
-                return fetchJsonWithTimeout(u, {
-                    method: 'PUT',
-                    cache: 'no-store',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: raw
-                }, 5000).then(function (r) { return r && r.ok; }).catch(function () { return false; });
-            })).catch(function () { return []; });
+            var verStr = JSON.stringify(Number(pubObj.updatedAt || Date.now()));
+            return Promise.all([
+                fbPutAllShards('pub_index.json', raw, 5000),
+                fbPutAllShards('pub_ver.json', verStr, 4000)
+            ]).then(function (res) { return res[0]; }).catch(function () { return []; });
         } catch (e) { return Promise.resolve([]); }
     }
 
@@ -5457,15 +5479,27 @@
             var raw = JSON.stringify(lite);
             if (raw.length > FB_PUB_MAX_BYTES) return Promise.resolve({ skipped: true, tooLarge: true });
             var tidEnc = encodeURIComponent(String(topicObj.id));
-            return Promise.all(pool.map(function (c) {
-                var u = c.u + '/s/' + encodeURIComponent(c.p) + '/pub_topics/' + tidEnc + '.json';
-                return fetchJsonWithTimeout(u, {
-                    method: 'PUT',
-                    cache: 'no-store',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: raw
-                }, 5000).then(function (r) { return r && r.ok; }).catch(function () { return false; });
-            })).catch(function () { return []; });
+            if (raw.length <= FB_CHUNK_THRESHOLD) {
+                return fbPutAllShards('pub_topics/' + tidEnc + '.json', raw, 5000);
+            }
+            var totalChunks = Math.ceil(raw.length / FB_CHUNK_SIZE);
+            var chunkJobs = [];
+            for (var ci = 0; ci < totalChunks; ci++) {
+                var partStr = raw.slice(ci * FB_CHUNK_SIZE, (ci + 1) * FB_CHUNK_SIZE);
+                chunkJobs.push(fbPutAllShards('pub_topics/' + tidEnc + '_p' + ci + '.json', JSON.stringify(partStr), 6000));
+            }
+            var manifest = JSON.stringify({
+                _chunked: true,
+                id: topicObj.id,
+                updatedAt: Number(topicObj.updatedAt || Date.now()),
+                chunks: totalChunks,
+                totalLen: raw.length
+            });
+            return Promise.all(chunkJobs).then(function (allRes) {
+                var okAll = allRes.every(function (arr) { return Array.isArray(arr) && arr.some(Boolean); });
+                if (!okAll) return { ok: false, chunked: true };
+                return fbPutAllShards('pub_topics/' + tidEnc + '.json', manifest, 5000);
+            }).catch(function () { return []; });
         } catch (e) { return Promise.resolve([]); }
     }
 
@@ -5494,7 +5528,7 @@
             return fetchJsonWithTimeout(u, { method: 'GET', cache: 'no-store' }, 4000).then(function (res) {
                 if (!res || !res.ok) return tryNext();
                 return res.json().then(function (data) {
-                    if (!data || (typeof validatorFn === 'function' && !validatorFn(data))) return tryNext();
+                    if (data === null || data === undefined || (typeof validatorFn === 'function' && !validatorFn(data))) return tryNext();
                     return { ok: true, data: data, fromFirebase: true };
                 }).catch(function () { return tryNext(); });
             }).catch(function () {
@@ -5502,6 +5536,41 @@
             });
         }
         return tryNext();
+    }
+
+    function readTopicFromFbPoolSmart(topicId, remoteTs) {
+        var pool = getFbPool();
+        if (!pool.length || !topicId) return Promise.resolve(null);
+        var tidEnc = encodeURIComponent(String(topicId));
+        var tries = pool.length;
+        return readFromFbPoolFast('pub_topics/' + tidEnc + '.json', tries, function (d) {
+            if (!d || !d.id) return false;
+            if (Number(d.updatedAt || 0) < remoteTs) return false;
+            if (d._chunked === true && Number(d.chunks || 0) > 0) return true;
+            return (Array.isArray(d.questions) && d.questions.length > 0) || (Array.isArray(d.hsSlideKeys) && d.hsSlideKeys.length > 0);
+        }).then(function (fbRes) {
+            if (!fbRes || !fbRes.ok || !fbRes.data) return null;
+            var d = fbRes.data;
+            if (d._chunked !== true) return fbRes;
+            var n = Number(d.chunks || 0);
+            var jobs = [];
+            for (var i = 0; i < n; i++) {
+                jobs.push(readFromFbPoolFast('pub_topics/' + tidEnc + '_p' + i + '.json', tries, function (s) {
+                    return typeof s === 'string' && s.length > 0;
+                }));
+            }
+            return Promise.all(jobs).then(function (parts) {
+                if (!parts.length || parts.some(function (p) { return !p || !p.ok || typeof p.data !== 'string'; })) {
+                    return null;
+                }
+                var fullRaw = parts.map(function (p) { return p.data; }).join('');
+                var parsed = safeJsonParse(fullRaw, null);
+                if (!parsed || !parsed.id) return null;
+                var hasBody = (Array.isArray(parsed.questions) && parsed.questions.length > 0) || (Array.isArray(parsed.hsSlideKeys) && parsed.hsSlideKeys.length > 0);
+                if (!hasBody) return null;
+                return { ok: true, data: parsed, fromFirebase: true, chunked: true };
+            }).catch(function () { return null; });
+        });
     }
 
     function clearPubCacheAllGas(topicId) {
@@ -6231,30 +6300,124 @@
 
     var _stuPullPromise = null;
     var _stuSyncDone = false;
+    var _teacherPubSyncedOnce = false;
+    var _teacherPubSyncRunning = false;
+    var LS_STU_PUB_CACHE = 'matrix_stu_pub_cache_v1';
+    var LS_STU_GAS_CHK_TS = 'matrix_stu_gas_chk_ts';
+    var LS_STU_TOPIC_CACHE = 'matrix_stu_topic_cache_v1';
+    var STU_GAS_CHK_INTERVAL_MS = 15 * 60 * 1000;
+
     function safeLsSet(key, valStr) {
         if (typeof localStorage === 'undefined') return false;
+        try { localStorage.setItem(key, valStr); return true; } catch (e) { return false; }
+    }
+
+    function getStuTopicCache(topicId, remoteTs) {
         try {
-            localStorage.setItem(key, valStr);
-            return true;
-        } catch (e) {
-            try {
-                if (key === 'matrix_stu_topics_v1') {
-                    var arr = JSON.parse(valStr);
-                    if (Array.isArray(arr)) {
-                        var slim = arr.map(function (t) {
-                            if (!t || typeof t !== 'object') return t;
-                            var c = Object.assign({}, t);
-                            c.questions = [];
-                            c.hsSlideKeys = [];
-                            return c;
-                        });
-                        localStorage.setItem(key, JSON.stringify(slim));
-                        return true;
-                    }
-                }
-            } catch (e2) {}
-            try { localStorage.removeItem(key); } catch (e3) {}
+            if (typeof localStorage === 'undefined' || !topicId) return null;
+            var map = safeJsonParse(localStorage.getItem(LS_STU_TOPIC_CACHE), null);
+            if (!map || typeof map !== 'object') return null;
+            var item = map[String(topicId)];
+            if (!item || !item.id) return null;
+            if (Number(item.updatedAt || 0) < Number(remoteTs || 0)) return null;
+            var isHsMm = !!(item.isMinMapDeck && (item.minMapRole === 'hs' || item.minMapRole === 'both'));
+            var okBody = isHsMm
+                ? (Array.isArray(item.hsSlideKeys) && item.hsSlideKeys.length > 0 && item.hsSlideKeys.every(function (k) { return !!(k && k.dataUrl); }))
+                : ((Array.isArray(item.questions) && item.questions.length > 0) || (Array.isArray(item.hsSlideKeys) && item.hsSlideKeys.length > 0));
+            return okBody ? item : null;
+        } catch (e) { return null; }
+    }
+
+    function setStuTopicCache(topicObj) {
+        try {
+            if (typeof localStorage === 'undefined' || !topicObj || !topicObj.id) return false;
+            var map = safeJsonParse(localStorage.getItem(LS_STU_TOPIC_CACHE), {});
+            if (!map || typeof map !== 'object' || Array.isArray(map)) map = {};
+            var copy = JSON.parse(JSON.stringify(topicObj));
+            copy._lruTs = Date.now();
+            map[String(copy.id)] = copy;
+            var keys = Object.keys(map).sort(function (a, b) {
+                return Number((map[b] && map[b]._lruTs) || 0) - Number((map[a] && map[a]._lruTs) || 0);
+            });
+            while (keys.length > 3) {
+                var dropK = keys.pop();
+                delete map[dropK];
+            }
+            if (safeLsSet(LS_STU_TOPIC_CACHE, JSON.stringify(map))) return true;
+            while (keys.length > 1) {
+                var oldest = keys.pop();
+                delete map[oldest];
+                if (safeLsSet(LS_STU_TOPIC_CACHE, JSON.stringify(map))) return true;
+            }
             return false;
+        } catch (e) { return false; }
+    }
+
+    function syncTeacherPubStatusFromDrive() {
+        try {
+            if (_teacherPubSyncedOnce || _teacherPubSyncRunning) return Promise.resolve({ skipped: true });
+            if (typeof window !== 'undefined' && window.LTDLibBridge && typeof window.LTDLibBridge.getVar === 'function' && window.LTDLibBridge.getVar('isStudentMode') === true) {
+                return Promise.resolve({ skipped: true });
+            }
+            var pool = getFbPool();
+            if (!pool.length && !isGasEnabled()) return Promise.resolve({ skipped: true });
+            _teacherPubSyncRunning = true;
+
+            function applyPubMapToTeacher(pubData) {
+                if (!pubData || !Array.isArray(pubData.topics)) return false;
+                var pubMap = {};
+                pubData.topics.forEach(function (pt) { if (pt && pt.id) pubMap[String(pt.id)] = pt; });
+                var outbox = {};
+                getTopicOutbox().forEach(function (id) { outbox[String(id)] = true; });
+                var cur = getGlobalVarSafe('savedTopics', []);
+                if (!Array.isArray(cur) || !cur.length) return false;
+                var changed = false;
+                var next = cur.map(function (t) {
+                    if (!t || !t.id) return t;
+                    var tid = String(t.id);
+                    if (outbox[tid]) return t;
+                    var pt = pubMap[tid];
+                    var targetPub = !!pt;
+                    var targetScope = pt ? (pt.publishScope || { mode: 'all' }) : (t.publishScope || { mode: 'all' });
+                    var samePub = (!!t.isPublished === targetPub);
+                    var sameScope = !pt || (JSON.stringify(t.publishScope || { mode: 'all' }) === JSON.stringify(targetScope));
+                    if (samePub && sameScope) return t;
+                    changed = true;
+                    return Object.assign({}, t, { isPublished: targetPub, publishScope: targetScope });
+                });
+                if (changed) {
+                    setGlobalVarSafe('savedTopics', next);
+                    try { if (typeof window !== 'undefined' && typeof window.saveToStorage === 'function') window.saveToStorage(); } catch (e) {}
+                    try { if (typeof window !== 'undefined' && typeof window.renderLibraryList === 'function') window.renderLibraryList(); } catch (e) {}
+                }
+                return changed;
+            }
+
+            return readFromFbPoolFast('pub_index.json', pool.length || 2, function (d) {
+                return d && Array.isArray(d.topics);
+            }).then(function (fbRes) {
+                if (fbRes && fbRes.ok && fbRes.data) {
+                    applyPubMapToTeacher(fbRes.data);
+                }
+                if (isGasEnabled()) {
+                    return getFromBalancedGas('getPubIndex').then(function (gasRes) {
+                        if (gasRes && gasRes.ok && gasRes.data && Array.isArray(gasRes.data.topics)) {
+                            applyPubMapToTeacher(gasRes.data);
+                            try { syncPubIndexToFbPool(gasRes.data); } catch (e) {}
+                        }
+                    }).catch(function () {});
+                }
+            }).then(function () {
+                _teacherPubSyncedOnce = true;
+                _teacherPubSyncRunning = false;
+                return { ok: true };
+            }, function () {
+                _teacherPubSyncRunning = false;
+                return { ok: false };
+            });
+        } catch (e) {
+            _teacherPubSyncRunning = false;
+            return Promise.resolve({ ok: false });
         }
     }
 
@@ -6263,6 +6426,7 @@
         if (_stuSyncDone) return Promise.resolve(lastStuPullStatus || { ok: true });
         return pullPublishedForStudent();
     }
+
 
     function pullPublishedForStudent() {
         if (_stuPullPromise) return _stuPullPromise;
@@ -6345,7 +6509,23 @@
             return remoteTopics.length;
         }
 
-        _stuPullPromise = loadPubIndexFromDrive(false).then(function (res) {
+        function fetchPubWithVerGuard() {
+            var pool = getFbPool();
+            var cached = (typeof localStorage !== 'undefined') ? safeJsonParse(localStorage.getItem(LS_STU_PUB_CACHE), null) : null;
+            if (pool.length > 0 && cached && Array.isArray(cached.topics) && Number(cached.updatedAt || 0) > 0) {
+                return readFromFbPoolFast('pub_ver.json', 2, function (v) {
+                    return typeof v === 'number' || (typeof v === 'string' && /^\d+$/.test(v));
+                }).then(function (verRes) {
+                    if (verRes && verRes.ok && Number(verRes.data || 0) > 0 && Number(verRes.data) <= Number(cached.updatedAt)) {
+                        return { ok: true, data: cached, fromFirebase: true, fromVerCache: true };
+                    }
+                    return loadPubIndexFromDrive(false);
+                });
+            }
+            return loadPubIndexFromDrive(false);
+        }
+
+        _stuPullPromise = fetchPubWithVerGuard().then(function (res) {
             if (!res || !res.ok || !res.data) {
                 _stuSyncDone = true;
                 _stuPullPromise = null;
@@ -6355,25 +6535,37 @@
                 return lastStuPullStatus;
             }
             var fbData = res.data;
+            if (!res.fromVerCache) {
+                try { safeLsSet(LS_STU_PUB_CACHE, JSON.stringify(fbData)); } catch (e) {}
+            }
             var cnt = applyPubIndexDataForStudent(fbData);
             _stuPullPromise = null;
             lastStuPullStatus = { ok: true, count: cnt, ts: Date.now() };
 
-            // [MT-93] Doi chieu ngam ban PUB_INDEX.json moi nhat tren Drive de chong ket cache Firebase cu
+            // [MT-93b] Gian nhip GAS 15 phut/lan + tre ngau nhien (0.5-3s) de bao ve GAS khi >100 HS mo cung luc
             if (isGasEnabled() && getFbPool().length > 0) {
-                getFromBalancedGas('getPubIndex').then(function (driveRes) {
-                    if (!driveRes || !driveRes.ok || !driveRes.data || !Array.isArray(driveRes.data.topics)) return;
-                    var dd = driveRes.data;
-                    var fbUpd = Number(fbData.updatedAt || 0);
-                    var ddUpd = Number(dd.updatedAt || 0);
-                    var fbLen = Array.isArray(fbData.topics) ? fbData.topics.length : 0;
-                    var ddLen = dd.topics.length;
-                    if (ddUpd > fbUpd || ddLen !== fbLen) {
-                        var freshCnt = applyPubIndexDataForStudent(dd);
-                        lastStuPullStatus = { ok: true, count: freshCnt, ts: Date.now() };
-                        try { syncPubIndexToFbPool(dd); } catch (e) {}
-                    }
-                }).catch(function () {});
+                var lastChk = 0;
+                try { lastChk = (typeof localStorage !== 'undefined') ? Number(localStorage.getItem(LS_STU_GAS_CHK_TS) || 0) : 0; } catch (e) {}
+                if ((Date.now() - lastChk) >= STU_GAS_CHK_INTERVAL_MS) {
+                    var jitterMs = 500 + Math.floor(Math.random() * 2500);
+                    setTimeout(function () {
+                        try { if (typeof localStorage !== 'undefined') localStorage.setItem(LS_STU_GAS_CHK_TS, String(Date.now())); } catch (e) {}
+                        getFromBalancedGas('getPubIndex').then(function (driveRes) {
+                            if (!driveRes || !driveRes.ok || !driveRes.data || !Array.isArray(driveRes.data.topics)) return;
+                            var dd = driveRes.data;
+                            var fbUpd = Number(fbData.updatedAt || 0);
+                            var ddUpd = Number(dd.updatedAt || 0);
+                            var fbLen = Array.isArray(fbData.topics) ? fbData.topics.length : 0;
+                            var ddLen = dd.topics.length;
+                            if (ddUpd > fbUpd || ddLen !== fbLen) {
+                                try { safeLsSet(LS_STU_PUB_CACHE, JSON.stringify(dd)); } catch (e) {}
+                                var freshCnt = applyPubIndexDataForStudent(dd);
+                                lastStuPullStatus = { ok: true, count: freshCnt, ts: Date.now() };
+                                try { syncPubIndexToFbPool(dd); } catch (e) {}
+                            }
+                        }).catch(function () {});
+                    }, jitterMs);
+                }
             }
             return lastStuPullStatus;
         }, function (err) {
@@ -6400,16 +6592,19 @@
         if (hasContent && cachedTs >= remoteTs) {
             return Promise.resolve({ ok: true, data: existing, fromCache: true });
         }
-        if (_topicFetchInflight[key]) return _topicFetchInflight[key];
-        var tidEnc = encodeURIComponent(key);
         var isStuFetch = (typeof window !== 'undefined' && window.LTDLibBridge && typeof window.LTDLibBridge.getVar === 'function' && window.LTDLibBridge.getVar('isStudentMode') === true);
+        if (isStuFetch) {
+            var lsCached = getStuTopicCache(key, remoteTs);
+            if (lsCached) {
+                lsCached._cachedUpdatedAt = Number(lsCached.updatedAt || remoteTs || Date.now());
+                lsCached._remoteUpdatedAt = Number(remoteTs || lsCached.updatedAt || 0);
+                upsertLocalTopicSafe(lsCached);
+                return Promise.resolve({ ok: true, data: lsCached, fromCache: true });
+            }
+        }
+        if (_topicFetchInflight[key]) return _topicFetchInflight[key];
         var fetchPromise = isStuFetch
-            ? readFromFbPoolFast('pub_topics/' + tidEnc + '.json', 2, function (d) {
-                if (!d || !d.id) return false;
-                var hasBody = (Array.isArray(d.questions) && d.questions.length > 0) || (Array.isArray(d.hsSlideKeys) && d.hsSlideKeys.length > 0);
-                if (!hasBody) return false;
-                return Number(d.updatedAt || 0) >= remoteTs;
-            }).then(function (fbRes) {
+            ? readTopicFromFbPoolSmart(key, remoteTs).then(function (fbRes) {
                 if (fbRes && fbRes.ok && fbRes.data) return fbRes;
                 return loadTopicFromDrive(key, existing && existing.driveFolderId ? String(existing.driveFolderId) : '');
             })
@@ -6427,6 +6622,12 @@
                 res.data._cachedUpdatedAt = Number(res.data.updatedAt || remoteTs || Date.now());
                 res.data._remoteUpdatedAt = Number(remoteTs || res.data.updatedAt || 0);
                 upsertLocalTopicSafe(res.data);
+                if (isStu) {
+                    setStuTopicCache(res.data);
+                    if (!res.fromFirebase && getFbPool().length > 0) {
+                        try { syncPubTopicToFbPool(res.data); } catch (e) {}
+                    }
+                }
                 return { ok: true, data: res.data, fromCache: false };
             }
             return { ok: false, error: (res && res.error) || 'Không tải được đề từ Drive.' };
@@ -6564,6 +6765,7 @@
         pullMinMapDraftsFromDrive: pullMinMapDraftsFromDrive,
         syncAfterDelete: syncAfterDelete,
         publishTopicToDrive: publishTopicToDrive,
+        syncTeacherPubStatusFromDrive: syncTeacherPubStatusFromDrive,
         pullPublishedForStudent: pullPublishedForStudent,
         waitForStudentSync: waitForStudentSync,
         isStudentSyncReady: function () { return _stuSyncDone; },

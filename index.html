@@ -383,6 +383,39 @@ body.layout-portrait #tguest-note{display:none}
 /* [CODE203] Dự phòng font Roboto khi máy không có UTM HelvetIns */
 body, button, input, select, textarea { font-family: 'UTM HelvetIns', 'Roboto', Arial, sans-serif; }
 </style>
+    <style id="mt93b-mobile-katex-css">
+        #questions-container,
+        #questions-container > div,
+        #questions-container .q-option-btn,
+        #questions-container .q-tf-btn,
+        #questions-container .q-option-btn > span:last-child,
+        #questions-container .q-tf-btn > span:first-child {
+            min-width: 0;
+            max-width: 100%;
+        }
+        .katex-display {
+            max-width: 100%;
+            overflow-x: auto;
+            overflow-y: hidden;
+            padding: 4px 0;
+            -webkit-overflow-scrolling: touch;
+        }
+        @media (max-width: 640px) {
+            #questions-container .katex,
+            #my-results-modal .katex,
+            #review-modal .katex,
+            #solution-modal .katex {
+                max-width: 100%;
+                overflow-x: auto;
+                overflow-y: hidden;
+                display: inline-block;
+                vertical-align: middle;
+                padding-bottom: 4px;
+                font-size: 0.95em;
+                -webkit-overflow-scrolling: touch;
+            }
+        }
+    </style>
 </head>
 <body>
     <div id="app-wrapper" style="width: 1990px; height: 900px; --stage-h: 900px; transform: translate(0.0111111px, 0px) scale(0.857778); top: 0px;">
@@ -1315,7 +1348,7 @@ body, button, input, select, textarea { font-family: 'UTM HelvetIns', 'Roboto', 
         </div>
     </div>
 
-    <script src="js/storage-sync.js?v=mt93"></script>
+    <script src="js/storage-sync.js?v=mt93b"></script>
     
     
     
