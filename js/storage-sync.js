@@ -2950,6 +2950,7 @@
             '<div style="margin-top:6px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">' +
             '<button type="button" onclick="CloudSync.saveFbPoolUI()" style="' + btn('#4f46e5') + '">💾 Lưu kho Live</button>' +
             '<button type="button" onclick="CloudSync.testFbPoolUI()" style="' + btn('#059669') + '">🔌 Kiểm tra kho Live</button>' +
+            '<button type="button" onclick="window.GasBridge&&GasBridge.pushAllPublishedToFbPool&&GasBridge.pushAllPublishedToFbPool({force:true,uiTargetId:\'fb-pool-diag\'})" style="' + btn('#ea580c') + '">🚀 Đẩy lại 4 kho Firebase</button>' +
             '<span id="fb-pool-status" style="font-size:12.5px;font-weight:800;color:#3730a3"></span></div><div id="fb-pool-diag" style="margin-top:6px"></div></div>';
         h += '<details style="margin-top:10px"><summary style="cursor:pointer;font-weight:900;color:#334155">🔐 Rules Firebase (bấm để xem)</summary><textarea id="cloud-rules" readonly rows="6" style="' + inp + ';font-family:monospace;font-size:12px">' + esc(RULES) + '</textarea><button type="button" onclick="CloudSync.copyRules()" style="' + btn('#475569') + ';margin-top:6px">📋 Sao chép Rules</button></details>';
         h += '</details>';
@@ -4547,6 +4548,7 @@
     }
 
     function pushSingleTopicWithImagesAndFb(t) {
+        if (t && t.isPublished) normalizeTopicGradeScope(t);
         return pushSingleTopicWithImages(t).then(function (r) {
             if (r && r.ok && t && t.isPublished) {
                 try { syncPubTopicToFbPool(t); } catch (e) {}
@@ -5662,6 +5664,42 @@
         });
     }
 
+    function inferGradeFromFolderPath(topicObj, folders) {
+        try {
+            var list = Array.isArray(folders) ? folders : getGlobalVarSafe('libraryFolders', []);
+            var byF = {};
+            (Array.isArray(list) ? list : []).forEach(function (f) { if (f && f.id) byF[String(f.id)] = f; });
+            var fid = topicObj && topicObj.folderId ? String(topicObj.folderId) : '';
+            var g = 0;
+            while (fid && byF[fid] && g++ < 25) {
+                var nm = String(byF[fid].name || '').toLowerCase();
+                if (/h[oó]a\s*h[oọ]c\s*10|\bl[oớ]p\s*10\b/.test(nm)) return 'Lớp 10';
+                if (/h[oó]a\s*h[oọ]c\s*11|\bl[oớ]p\s*11\b/.test(nm)) return 'Lớp 11';
+                if (/h[oó]a\s*h[oọ]c\s*12|\bl[oớ]p\s*12\b/.test(nm)) return 'Lớp 12';
+                fid = byF[fid].parentId ? String(byF[fid].parentId) : '';
+            }
+        } catch (e) {}
+        var tg = String((topicObj && topicObj.grade) || '').trim();
+        if (/10/.test(tg)) return 'Lớp 10';
+        if (/11/.test(tg)) return 'Lớp 11';
+        if (/12/.test(tg)) return 'Lớp 12';
+        return '';
+    }
+
+    function normalizeTopicGradeScope(topicObj, folders) {
+        if (!topicObj || typeof topicObj !== 'object') return topicObj;
+        var g = inferGradeFromFolderPath(topicObj, folders);
+        if (!g) return topicObj;
+        var sc = topicObj.publishScope;
+        if (!sc || !sc.mode || sc.mode === 'all') {
+            topicObj.grade = g;
+            topicObj.publishScope = { mode: 'grades', grades: [g], classIds: [], classNames: [] };
+        } else if (!topicObj.grade) {
+            topicObj.grade = g;
+        }
+        return topicObj;
+    }
+
     function buildPubIndexPayload(topics, folders) {
         var pubTopics = (Array.isArray(topics) ? topics : []).filter(function (t) { return t && t.id && t.isPublished; });
         var byF = {}, needF = {};
@@ -5689,7 +5727,7 @@
                     timeLimit: Number(t.timeLimit || 50),
                     folderId: t.folderId || null,
                     isPublished: true,
-                    publishScope: t.publishScope || { mode: 'all' },
+                    publishScope: (normalizeTopicGradeScope(t, folders) && t.publishScope) ? t.publishScope : { mode: 'grades', grades: [inferGradeFromFolderPath(t, folders) || 'Lớp 12'], classIds: [], classNames: [] },
                     isMinMapDeck: !!t.isMinMapDeck,
                     minMapRole: (t.isMinMapDeck && t.minMapRole === 'both') ? 'hs' : (t.minMapRole || ''),
                     hsCount: Array.isArray(t.hsSlideKeys) ? t.hsSlideKeys.length : (t.hsCount || 0),
@@ -6220,6 +6258,7 @@
         var deletedIds = getGlobalVarSafe('deletedTopicIds', []);
         if (!Array.isArray(topics)) topics = [];
         if (!Array.isArray(folders)) folders = [];
+        if (topicObj) normalizeTopicGradeScope(topicObj, folders);
         return loadLibIndexFromDrive().catch(function () { return null; }).then(function (remoteRes) {
             var rFolders = (remoteRes && remoteRes.ok && remoteRes.data && Array.isArray(remoteRes.data.folders)) ? remoteRes.data.folders : [];
             var safeFolders = mergeFoldersProtectRemote(folders, rFolders);
@@ -6383,7 +6422,10 @@
                     if (outbox[tid]) return t;
                     var pt = pubMap[tid];
                     var targetPub = !!pt;
-                    var targetScope = pt ? (pt.publishScope || { mode: 'all' }) : (t.publishScope || { mode: 'all' });
+                    var normG = inferGradeFromFolderPath(t);
+                    var defScope = normG ? { mode: 'grades', grades: [normG], classIds: [], classNames: [] } : (t.publishScope || { mode: 'grades', grades: ['Lớp 12'], classIds: [], classNames: [] });
+                    var ptSc = pt && pt.publishScope;
+                    var targetScope = (ptSc && ptSc.mode && ptSc.mode !== 'all') ? ptSc : (normG ? defScope : (ptSc || defScope));
                     var samePub = (!!t.isPublished === targetPub);
                     var sameScope = !pt || (JSON.stringify(t.publishScope || { mode: 'all' }) === JSON.stringify(targetScope));
                     if (samePub && sameScope) return t;
@@ -6674,11 +6716,75 @@
                         var hasLocalF = Array.isArray(bootFolders) && bootFolders.length > 0;
                         // [MT-54B-Fix] Luôn tự động kéo nền LIB_INDEX_V2.json khi mở trang Giáo viên để khôi phục ngay cây thư mục nếu thiếu
                         pullLibraryIndexOnly({ silent: hasLocalF });
-                        syncTeacherPubStatusFromDrive();
+                        syncTeacherPubStatusFromDrive().then(function () {
+                            try { pushAllPublishedToFbPool({ autoOnce: true }); } catch (e) {}
+                        });
                     }
                 }
             } catch (e) {}
         }, 450);
+    }
+
+    var LS_FB_PUB_MIGRATED = 'matrix_fb_pub_migrated_v93b3';
+    function pushAllPublishedToFbPool(opts) {
+        try {
+            opts = opts || {};
+            var pool = getFbPool();
+            if (!pool.length) return Promise.resolve({ ok: false, skipped: true, reason: 'no_fb_pool' });
+            if (opts.autoOnce && typeof localStorage !== 'undefined' && localStorage.getItem(LS_FB_PUB_MIGRATED) === '1') {
+                return Promise.resolve({ ok: true, skipped: true, reason: 'already_migrated' });
+            }
+            var topics = getGlobalVarSafe('savedTopics', []);
+            var folders = getGlobalVarSafe('libraryFolders', []);
+            if (!Array.isArray(topics) || !topics.length) return Promise.resolve({ ok: false, skipped: true, reason: 'empty_topics' });
+            var diagEl = (opts.uiTargetId && typeof document !== 'undefined') ? document.getElementById(opts.uiTargetId) : null;
+            var changedLocal = false;
+            topics.forEach(function (t) {
+                if (!t || !t.id || !t.isPublished) return;
+                var before = JSON.stringify(t.publishScope || null);
+                normalizeTopicGradeScope(t, folders);
+                if (JSON.stringify(t.publishScope || null) !== before) changedLocal = true;
+            });
+            if (changedLocal) {
+                setGlobalVarSafe('savedTopics', topics);
+                try { if (typeof window !== 'undefined' && typeof window.saveToStorage === 'function') window.saveToStorage(); } catch (e) {}
+                try { if (typeof window !== 'undefined' && typeof window.renderLibraryList === 'function') window.renderLibraryList(); } catch (e) {}
+            }
+            var pubPayload = buildPubIndexPayload(topics, folders);
+            var pubList = topics.filter(function (t) { return t && t.id && t.isPublished; });
+            if (diagEl) diagEl.innerHTML = '<div style="font-size:12.5px;font-weight:800;color:#ea580c">⏳ Đang đồng bộ ' + pubList.length + ' đề xuất bản lên 4 kho Firebase...</div>';
+
+            return Promise.resolve(syncPubIndexToFbPool(pubPayload)).then(function (idxRes) {
+                var idxOk = Array.isArray(idxRes) ? idxRes.some(Boolean) : !!(idxRes && !idxRes.skipped);
+                var pushed = 0, i = 0;
+                function nextBatch() {
+                    if (i >= pubList.length) return Promise.resolve();
+                    var slice = pubList.slice(i, i + 2);
+                    i += 2;
+                    return Promise.all(slice.map(function (t) {
+                        var hasBody = (Array.isArray(t.questions) && t.questions.length > 0) || (Array.isArray(t.hsSlideKeys) && t.hsSlideKeys.length > 0);
+                        var pLoad = hasBody ? Promise.resolve(t) : loadTopicFromDrive(String(t.id), t.driveFolderId ? String(t.driveFolderId) : '').then(function (r) {
+                            return (r && r.ok && r.data) ? normalizeTopicGradeScope(r.data, folders) : t;
+                        }).catch(function () { return t; });
+                        return pLoad.then(function (fullT) {
+                            return syncPubTopicToFbPool(fullT).then(function () { pushed++; }).catch(function () {});
+                        });
+                    })).then(function () {
+                        return new Promise(function (r) { setTimeout(r, 120); });
+                    }).then(nextBatch);
+                }
+                return nextBatch().then(function () {
+                    if (idxOk && typeof localStorage !== 'undefined') {
+                        try { localStorage.setItem(LS_FB_PUB_MIGRATED, '1'); } catch (e) {}
+                    }
+                    if (diagEl) diagEl.innerHTML = '<div style="font-size:12.5px;font-weight:800;color:#059669">✅ Đã đồng bộ xong ' + pushed + '/' + pubList.length + ' đề &amp; mục lục chuẩn khối lên 4 kho Firebase!</div>';
+                    return { ok: idxOk, total: pubList.length, pushed: pushed };
+                });
+            }).catch(function (err) {
+                if (diagEl) diagEl.innerHTML = '<div style="font-size:12.5px;font-weight:800;color:#dc2626">⚠️ Lỗi đẩy 4 kho Firebase: ' + ((err && err.message) || err) + '</div>';
+                return { ok: false, error: (err && err.message) || 'Lỗi đồng bộ Firebase' };
+            });
+        } catch (e) { return Promise.resolve({ ok: false, error: e && e.message }); }
     }
 
     window.GasBridge = {
@@ -6773,6 +6879,7 @@
         syncAfterDelete: syncAfterDelete,
         publishTopicToDrive: publishTopicToDrive,
         syncTeacherPubStatusFromDrive: syncTeacherPubStatusFromDrive,
+        pushAllPublishedToFbPool: pushAllPublishedToFbPool,
         pullPublishedForStudent: pullPublishedForStudent,
         waitForStudentSync: waitForStudentSync,
         isStudentSyncReady: function () { return _stuSyncDone; },

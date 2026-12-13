@@ -3271,7 +3271,13 @@ const COLS = 24;
                 }
             });
         }
-        window.addEventListener('resize', scheduleAutoFitOptions);
+        let _lastAutoFitW = typeof window !== 'undefined' ? window.innerWidth : 0;
+        window.addEventListener('resize', () => {
+            if (typeof window !== 'undefined' && window.innerWidth !== _lastAutoFitW) {
+                _lastAutoFitW = window.innerWidth;
+                scheduleAutoFitOptions();
+            }
+        });
         window.addEventListener('orientationchange', () => setTimeout(scheduleAutoFitOptions, 250));
         try {   // [CODE117] đo lại khi khung đề đổi bề ngang / đổi chế độ dọc-ngang (không chỉ khi resize cửa sổ)
             const _qc = document.getElementById('questions-container');
@@ -12423,12 +12429,37 @@ const COLS = 24;
         }
         window._ltdClassifyPubFiles = classifyPublishFiles;
 
+        function inferDefaultGradeFromTopic(topic) {
+            try {
+                const folders = Array.isArray(libraryFolders) ? libraryFolders : [];
+                const byF = {};
+                folders.forEach(f => { if (f && f.id) byF[String(f.id)] = f; });
+                let fid = topic && topic.folderId ? String(topic.folderId) : '';
+                let guard = 0;
+                while (fid && byF[fid] && guard++ < 20) {
+                    const nm = String(byF[fid].name || '').toLowerCase();
+                    if (/h[oó]a\s*h[oọ]c\s*10|\bl[oớ]p\s*10\b/.test(nm)) return 'Lớp 10';
+                    if (/h[oó]a\s*h[oọ]c\s*11|\bl[oớ]p\s*11\b/.test(nm)) return 'Lớp 11';
+                    if (/h[oó]a\s*h[oọ]c\s*12|\bl[oớ]p\s*12\b/.test(nm)) return 'Lớp 12';
+                    fid = byF[fid].parentId ? String(byF[fid].parentId) : '';
+                }
+            } catch (e) {}
+            const g = String((topic && topic.grade) || '').trim();
+            if (/10/.test(g)) return 'Lớp 10';
+            if (/11/.test(g)) return 'Lớp 11';
+            if (/12/.test(g)) return 'Lớp 12';
+            return 'Lớp 12';
+        }
         function openPublishScopeModal(topicId) {
             const topic = savedTopics.find(t => t.id === topicId);
             if (!topic) return;
             const old = document.getElementById('pub-scope-modal');
             if (old) old.remove();
-            const curSc = topic.publishScope || { mode: 'all', grades: [topic.grade || 'Lớp 12'], classIds: [], classNames: [] };
+            const defGrade = inferDefaultGradeFromTopic(topic);
+            const rawSc = topic.publishScope;
+            const curSc = (!rawSc || !rawSc.mode || rawSc.mode === 'all')
+                ? { mode: 'grades', grades: [defGrade], classIds: [], classNames: [] }
+                : { mode: rawSc.mode, grades: (Array.isArray(rawSc.grades) && rawSc.grades.length) ? rawSc.grades : [defGrade], classIds: Array.isArray(rawSc.classIds) ? rawSc.classIds : [], classNames: Array.isArray(rawSc.classNames) ? rawSc.classNames : [] };
             const clsList = Array.isArray(classesData) ? classesData : [];
             const pdfState = {
                 allowStudentPdf: Boolean(topic.allowStudentPdf),
@@ -12456,7 +12487,6 @@ const COLS = 24;
                 `  </div>` +
                 `  <div style="padding:16px 18px;display:flex;flex-direction:column;gap:10px">` +
                 `    <div style="font-weight:800;color:#0f172a">Bài: ${_escHtml(topic.subtitle || topic.title || '')}</div>` +
-                `    <label style="display:flex;align-items:center;gap:8px;padding:10px;border:1.5px solid #cbd5e1;border-radius:10px;cursor:pointer;font-weight:800"><input type="radio" name="ps-mode" value="all" ${curSc.mode === 'all' ? 'checked' : ''}> 🌐 Tất cả học sinh</label>` +
                 `    <div style="padding:10px;border:1.5px solid #cbd5e1;border-radius:10px">` +
                 `      <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-weight:800"><input type="radio" name="ps-mode" value="grades" ${curSc.mode === 'grades' ? 'checked' : ''}> 🎓 Theo Khối (HS phải đăng nhập có Lớp)</label>` +
                 `      <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:8px;padding-left:22px">` +
@@ -12596,7 +12626,7 @@ const COLS = 24;
             ov.querySelector('#ps-cancel').onclick = () => ov.remove();
             ov.querySelector('#ps-confirm').onclick = () => {
                 if (pdfState.uploading) { alert('Đang tải file lên Drive, vui lòng đợi vài giây...'); return; }
-                const mode = (ov.querySelector('input[name="ps-mode"]:checked') || {}).value || 'all';
+                const mode = (ov.querySelector('input[name="ps-mode"]:checked') || {}).value || 'grades';
                 const grades = Array.from(ov.querySelectorAll('.ps-grd-chk:checked')).map(el => el.value);
                 const clsEls = Array.from(ov.querySelectorAll('.ps-cls-chk:checked'));
                 const classIds = clsEls.map(el => el.value);
@@ -12624,7 +12654,7 @@ const COLS = 24;
                 openPublishScopeModal(id);
                 return;
             }
-            commitPublishTopic(id, false, savedTopics[idx].publishScope || { mode: 'all' });
+            commitPublishTopic(id, false, savedTopics[idx].publishScope || { mode: 'grades', grades: [inferDefaultGradeFromTopic(savedTopics[idx])], classIds: [], classNames: [] });
         }
         window.togglePublishTopic = togglePublishTopic;
 

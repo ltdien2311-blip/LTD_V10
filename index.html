@@ -398,12 +398,19 @@ body, button, input, select, textarea { font-family: 'UTM HelvetIns', 'Roboto', 
             overflow-x: auto;
             overflow-y: hidden;
             padding: 4px 0;
-            -webkit-overflow-scrolling: touch;
+        }
+        .mt93b3-katex-br {
+            display: block;
+            width: 100%;
+            height: 3px;
         }
         @media (max-width: 640px) {
+            #questions-container .q-options-two-rows {
+                grid-template-columns: minmax(0, 1fr) !important;
+            }
             #questions-container .q-option-btn {
                 font-size: 15px !important;
-                padding: 8px 10px !important;
+                padding: 9px 11px !important;
                 align-items: flex-start !important;
             }
             #questions-container .q-option-btn > .q-opt-badge {
@@ -413,60 +420,140 @@ body, button, input, select, textarea { font-family: 'UTM HelvetIns', 'Roboto', 
             #questions-container .q-option-text,
             #questions-container .q-tf-btn {
                 font-size: 15px !important;
-                line-height: 1.5 !important;
-                overflow-wrap: break-word;
+                line-height: 1.55 !important;
+                overflow-x: auto;
+                overflow-y: hidden;
+                touch-action: pan-x pan-y;
+                scrollbar-width: thin;
             }
             #questions-container .katex,
             #my-results-modal .katex,
             #review-modal .katex,
             #solution-modal .katex {
                 max-width: 100%;
-                overflow-x: auto;
-                overflow-y: hidden;
                 display: inline-block;
                 vertical-align: middle;
-                padding-bottom: 2px;
-                font-size: 0.88em;
-                line-height: 1.55;
-                white-space: normal !important;
-                -webkit-overflow-scrolling: touch;
+                line-height: 1.45;
             }
-            #questions-container .katex-html,
-            #questions-container .katex-html > .base,
-            #my-results-modal .katex-html,
-            #my-results-modal .katex-html > .base,
-            #review-modal .katex-html,
-            #review-modal .katex-html > .base,
-            #solution-modal .katex-html,
-            #solution-modal .katex-html > .base {
-                white-space: normal !important;
-            }
+        }
+        body.layout-portrait:not(.printing-a4) #questions-container .q-options-two-rows {
+            grid-template-columns: minmax(0, 1fr) !important;
         }
         body.layout-portrait:not(.printing-a4) #questions-container .q-option-btn {
             font-size: 15px !important;
-            padding: 8px 10px !important;
+            padding: 9px 11px !important;
             align-items: flex-start !important;
+        }
+        body.layout-portrait:not(.printing-a4) #questions-container .q-option-btn > .q-opt-badge {
+            margin-top: 2px;
+            flex-shrink: 0;
         }
         body.layout-portrait:not(.printing-a4) #questions-container .q-option-text,
         body.layout-portrait:not(.printing-a4) #questions-container .q-tf-btn {
             font-size: 15px !important;
-            line-height: 1.5 !important;
-        }
-        body.layout-portrait:not(.printing-a4) #questions-container .katex,
-        body.layout-portrait:not(.printing-a4) #questions-container .katex-html,
-        body.layout-portrait:not(.printing-a4) #questions-container .katex-html > .base {
-            white-space: normal !important;
-            max-width: 100%;
-        }
-        body.layout-portrait:not(.printing-a4) #questions-container .katex {
-            font-size: 0.88em;
-            line-height: 1.55;
+            line-height: 1.55 !important;
             overflow-x: auto;
             overflow-y: hidden;
+            touch-action: pan-x pan-y;
+            scrollbar-width: thin;
+        }
+        body.layout-portrait:not(.printing-a4) #questions-container .katex,
+        body.layout-portrait:not(.printing-a4) #my-results-modal .katex,
+        body.layout-portrait:not(.printing-a4) #review-modal .katex,
+        body.layout-portrait:not(.printing-a4) #solution-modal .katex {
+            max-width: 100%;
             display: inline-block;
             vertical-align: middle;
+            line-height: 1.45;
         }
     </style>
+    <script id="mt93b3-katex-smart-wrap">
+    (function () {
+        if (typeof window === 'undefined' || typeof document === 'undefined') return;
+        function isMobileView() {
+            if (document.body && document.body.classList && document.body.classList.contains('printing-a4')) return false;
+            var portrait = !!(document.body && document.body.classList && document.body.classList.contains('layout-portrait'));
+            return portrait || (window.innerWidth <= 640);
+        }
+        function getAvailWidth(kEl) {
+            var host = kEl.closest ? (kEl.closest('.q-option-text') || kEl.closest('.q-tf-btn') || kEl.closest('#questions-container') || kEl.parentElement) : kEl.parentElement;
+            if (!host) return 320;
+            var w = host.clientWidth || (host.getBoundingClientRect ? host.getBoundingClientRect().width : 320);
+            return w > 40 ? (w - 6) : 320;
+        }
+        function fitOneKatex(kEl) {
+            if (!kEl || !kEl.querySelector) return;
+            kEl.style.fontSize = '';
+            var oldBrs = kEl.querySelectorAll('.mt93b3-katex-br');
+            for (var b = 0; b < oldBrs.length; b++) {
+                if (oldBrs[b].parentNode) oldBrs[b].parentNode.removeChild(oldBrs[b]);
+            }
+            if (!isMobileView()) return;
+            var avail = getAvailWidth(kEl);
+            var fullW = kEl.scrollWidth || (kEl.getBoundingClientRect ? kEl.getBoundingClientRect().width : 0);
+            if (!fullW || fullW <= avail) return;
+
+            var htmlEl = kEl.querySelector('.katex-html');
+            var bases = htmlEl ? htmlEl.querySelectorAll(':scope > .base') : [];
+            if (bases && bases.length) {
+                var accW = 0;
+                for (var bi = 0; bi < bases.length; bi++) {
+                    var children = Array.from(bases[bi].children || []);
+                    for (var ci = 0; ci < children.length; ci++) {
+                        var ch = children[ci];
+                        var cw = ch.getBoundingClientRect ? ch.getBoundingClientRect().width : 0;
+                        var isRel = ch.classList && ch.classList.contains('mrel');
+                        var isBin = ch.classList && ch.classList.contains('mbin');
+                        if ((isRel && accW > avail * 0.35) || (isBin && accW + cw > avail * 0.88 && accW > avail * 0.35)) {
+                            var br = document.createElement('span');
+                            br.className = 'mt93b3-katex-br';
+                            bases[bi].insertBefore(br, ch);
+                            accW = cw;
+                        } else {
+                            accW += cw;
+                        }
+                    }
+                }
+            }
+            var afterW = kEl.scrollWidth || (kEl.getBoundingClientRect ? kEl.getBoundingClientRect().width : 0);
+            if (afterW > avail) {
+                var ratio = Math.max(0.78, (avail - 2) / afterW);
+                kEl.style.fontSize = (ratio * 100).toFixed(1) + '%';
+            }
+        }
+        function runFitAll() {
+            var ids = ['questions-container', 'my-results-modal', 'review-modal', 'solution-modal'];
+            for (var i = 0; i < ids.length; i++) {
+                var root = document.getElementById(ids[i]);
+                if (!root) continue;
+                var list = root.querySelectorAll('.katex');
+                for (var j = 0; j < list.length; j++) fitOneKatex(list[j]);
+            }
+        }
+        window.__MT93B3_FIT_KATEX = runFitAll;
+        var _t = null, _lastW = window.innerWidth;
+        function sched() {
+            if (_t) clearTimeout(_t);
+            _t = setTimeout(function () { _t = null; runFitAll(); }, 80);
+        }
+        if (typeof MutationObserver === 'function') {
+            var mo = new MutationObserver(sched);
+            document.addEventListener('DOMContentLoaded', function () {
+                ['questions-container', 'my-results-modal', 'review-modal', 'solution-modal'].forEach(function (id) {
+                    var el = document.getElementById(id);
+                    if (el) mo.observe(el, { childList: true, subtree: true });
+                });
+                sched();
+            });
+        }
+        window.addEventListener('resize', function () {
+            if (window.innerWidth !== _lastW) {
+                _lastW = window.innerWidth;
+                sched();
+            }
+        });
+    })();
+    </script>
 </head>
 <body>
     <div id="app-wrapper" style="width: 1990px; height: 900px; --stage-h: 900px; transform: translate(0.0111111px, 0px) scale(0.857778); top: 0px;">
@@ -1399,12 +1486,12 @@ body, button, input, select, textarea { font-family: 'UTM HelvetIns', 'Roboto', 
         </div>
     </div>
 
-    <script src="js/storage-sync.js?v=mt93b2"></script>
+    <script src="js/storage-sync.js?v=mt93b3"></script>
     
     
     
     <script src="js/essay.js?v=mt83"></script>
-    <script src="js/quiz-core.js?v=mt93"></script>
+    <script src="js/quiz-core.js?v=mt93b3"></script>
     <script>
         // [CODE28] Điện thoại: thu gọn mục chia điểm mặc định để thấy câu hỏi ngay (bấm tiêu đề để mở rộng)
         (function(){
