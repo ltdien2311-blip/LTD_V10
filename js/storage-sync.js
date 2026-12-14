@@ -5477,15 +5477,33 @@
     function syncPubIndexToFbPool(pubObj) {
         try {
             var pool = getFbPool();
-            if (!pool.length || !pubObj) return Promise.resolve({ skipped: true });
+            if (!pool.length || !pubObj) return Promise.resolve({ ok: true, skipped: true });
             var raw = JSON.stringify(pubObj);
-            if (raw.length > FB_PUB_MAX_BYTES) return Promise.resolve({ skipped: true, tooLarge: true });
+            if (raw.length > FB_PUB_MAX_BYTES) return Promise.resolve({ ok: false, skipped: true, tooLarge: true, error: 'PUB_INDEX vượt ngưỡng Firebase' });
             var verStr = JSON.stringify(Number(pubObj.updatedAt || Date.now()));
-            return Promise.all([
-                fbPutAllShards('pub_index.json', raw, 5000),
-                fbPutAllShards('pub_ver.json', verStr, 4000)
-            ]).then(function (res) { return res[0]; }).catch(function () { return []; });
-        } catch (e) { return Promise.resolve([]); }
+            function putWithRetry(path, payload, timeoutMs) {
+                return Promise.resolve(fbPutAllShards(path, payload, timeoutMs)).then(function (arr) {
+                    if (Array.isArray(arr) && arr.some(Boolean)) return { ok: true, results: arr };
+                    return Promise.resolve(fbPutAllShards(path, payload, timeoutMs)).then(function (arr2) {
+                        var ok2 = Array.isArray(arr2) && arr2.some(Boolean);
+                        return { ok: ok2, results: arr2 || [], error: ok2 ? '' : ('Ghi ' + path + ' thất bại') };
+                    });
+                }).catch(function (err) {
+                    return { ok: false, error: (err && err.message) || ('Lỗi ghi ' + path) };
+                });
+            }
+            return putWithRetry('pub_index.json', raw, 5500).then(function (idxRes) {
+                if (!idxRes || !idxRes.ok) {
+                    return { ok: false, error: (idxRes && idxRes.error) || 'Ghi pub_index.json thất bại' };
+                }
+                return putWithRetry('pub_ver.json', verStr, 4500).then(function (verRes) {
+                    if (!verRes || !verRes.ok) {
+                        return { ok: false, error: (verRes && verRes.error) || 'Ghi pub_ver.json thất bại' };
+                    }
+                    return { ok: true, results: idxRes.results };
+                });
+            });
+        } catch (e) { return Promise.resolve({ ok: false, error: (e && e.message) || 'Lỗi syncPubIndexToFbPool' }); }
     }
 
     function syncPubTopicToFbPool(topicObj) {
@@ -5653,12 +5671,26 @@
     }
 
     function savePubIndexToDrive(pubObj) {
-        var pFb = Promise.resolve(syncPubIndexToFbPool(pubObj)).catch(function () { return null; });
+        var pFb = Promise.resolve(syncPubIndexToFbPool(pubObj)).catch(function (e) { return { ok: false, error: (e && e.message) || 'Lỗi ghi Firebase' }; });
         clearPubCacheAllGas('');
         return Promise.all([
             postToPrimaryGas({ action: 'savePubIndex', data: pubObj || {} }, 1),
             pFb
-        ]).then(function (arr) { return arr[0]; });
+        ]).then(function (arr) {
+            var gasRes = arr[0];
+            var fbRes = arr[1];
+            if (gasRes && typeof gasRes === 'object') {
+                if (fbRes && fbRes.skipped && !fbRes.tooLarge) {
+                    gasRes.fbOk = true;
+                } else if (fbRes && fbRes.ok) {
+                    gasRes.fbOk = true;
+                } else {
+                    gasRes.fbOk = false;
+                    gasRes.fbError = (fbRes && fbRes.error) || 'Không ghi được Firebase Pool';
+                }
+            }
+            return gasRes;
+        });
     }
 
     function loadPubIndexFromDrive(forceDrive) {
@@ -6545,8 +6577,8 @@
     }
 
 
-    function pullPublishedForStudent() {
-        if (_stuPullPromise) return _stuPullPromise;
+    function pullPublishedForStudent(forceFresh) {
+        if (_stuPullPromise && !forceFresh) return _stuPullPromise;
         if (!isGasEnabled() && !getFbPool().length) {
             _stuSyncDone = true;
             lastStuPullStatus = { ok: false, error: 'Chưa gắn link Apps Script hoặc Firebase.', ts: Date.now() };
@@ -6636,10 +6668,10 @@
                     if (verRes && verRes.ok && Number(verRes.data || 0) > 0 && Number(verRes.data) <= Number(cached.updatedAt)) {
                         return { ok: true, data: cached, fromFirebase: true, fromVerCache: true };
                     }
-                    return loadPubIndexFromDrive(false);
+                    return loadPubIndexFromDrive(!!forceFresh);
                 });
             }
-            return loadPubIndexFromDrive(false);
+            return loadPubIndexFromDrive(!!forceFresh);
         }
 
         _stuPullPromise = fetchPubWithVerGuard().then(function (res) {
@@ -6663,8 +6695,9 @@
             if (isGasEnabled() && getFbPool().length > 0) {
                 var lastChk = 0;
                 try { lastChk = (typeof localStorage !== 'undefined') ? Number(localStorage.getItem(LS_STU_GAS_CHK_TS) || 0) : 0; } catch (e) {}
-                if ((Date.now() - lastChk) >= STU_GAS_CHK_INTERVAL_MS) {
-                    var jitterMs = 500 + Math.floor(Math.random() * 2500);
+                var minGapMs = forceFresh ? 15000 : STU_GAS_CHK_INTERVAL_MS;
+                if ((Date.now() - lastChk) >= minGapMs) {
+                    var jitterMs = forceFresh ? 100 : (500 + Math.floor(Math.random() * 2500));
                     setTimeout(function () {
                         try { if (typeof localStorage !== 'undefined') localStorage.setItem(LS_STU_GAS_CHK_TS, String(Date.now())); } catch (e) {}
                         getFromBalancedGas('getPubIndex').then(function (driveRes) {

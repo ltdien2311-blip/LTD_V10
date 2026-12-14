@@ -2844,7 +2844,7 @@ const COLS = 24;
                     badgeStyle = 'q-opt-badge--key';
                 }
 
-                btn.className = `q-option-btn flex items-center gap-2 px-3 py-1.5 rounded-2xl border text-[20px] font-normal transition-all ${btnStyle} ${isLocked ? 'cursor-default opacity-95' : 'active:scale-95 cursor-pointer'}`;
+                btn.className = `q-option-btn w-full max-w-full min-w-0 overflow-hidden flex items-center gap-2 px-3 py-1.5 rounded-2xl border text-[20px] font-normal transition-all ${btnStyle} ${isLocked ? 'cursor-default opacity-95' : 'active:scale-95 cursor-pointer'}`;
                 btn.innerHTML = `
                     <span class="q-opt-badge flex items-center justify-center shrink-0 ${badgeStyle}">${['A', 'B', 'C', 'D', 'E', 'F'][optIdxForLabel] || opt.letter}</span>
                     <span class="q-option-text math-content font-normal break-words leading-snug text-left flex-1">${formatMathAndChemHTML(opt.text)}</span>
@@ -12254,7 +12254,7 @@ const COLS = 24;
 
         function openLibrary() {
             if (isStudentMode && window.GasBridge && window.GasBridge.isGasEnabled && window.GasBridge.isGasEnabled() && typeof window.GasBridge.pullPublishedForStudent === 'function') {
-                Promise.resolve(window.GasBridge.pullPublishedForStudent()).then(() => {
+                Promise.resolve(window.GasBridge.pullPublishedForStudent(true)).then(() => {
                     try { renderLibraryList(); } catch (e) {}
                     try { if (window.CODE83Home && typeof window.CODE83Home.refresh === 'function') window.CODE83Home.refresh(); } catch (e) {}
                 }).catch(() => {});
@@ -12385,8 +12385,10 @@ const COLS = 24;
                 if (newStatus) _plSet('publink-server', '⏳ Đang đẩy bài & PUB_INDEX.json lên Google Drive...', 'text-amber-700');
                 Promise.resolve(window.GasBridge.publishTopicToDrive(savedTopics[idx])).then(res => {
                     if (newStatus) {
-                        if (res && res.ok) {
-                            _plSet('publink-server', '✅ Đã xuất bản lên Google Drive (PUB_INDEX.json) — học sinh mở app là thấy ngay.', 'text-emerald-700');
+                        if (res && res.ok && res.fbOk !== false) {
+                            _plSet('publink-server', '✅ Đã xuất bản lên Google Drive & Firebase — học sinh mở app là thấy ngay.', 'text-emerald-700');
+                        } else if (res && res.ok && res.fbOk === false) {
+                            _plSet('publink-server', '⚠️ Đã lưu Drive nhưng đồng bộ nhanh Firebase bị lỗi (' + (res.fbError || 'mạng/timeout') + '). Hãy bấm Xuất bản lại để học sinh thấy ngay.', 'text-amber-700');
                         } else {
                             _plSet('publink-server', '⚠️ Lỗi đẩy Drive: ' + ((res && res.error) || 'Không rõ lỗi. Hãy kiểm tra kết nối GAS #1.'), 'text-red-600');
                         }

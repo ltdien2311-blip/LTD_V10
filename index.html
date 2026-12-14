@@ -391,12 +391,27 @@ body, button, input, select, textarea { font-family: 'UTM HelvetIns', 'Roboto', 
         body.layout-portrait:not(.printing-a4) #app-wrapper {
             max-width: 100vw !important;
             overflow-x: hidden;
-            overflow-x: clip;
             overscroll-behavior-x: none;
         }
         body.layout-portrait:not(.printing-a4) #questions-container {
+            overflow-y: auto;
+            overflow-x: hidden;
             -webkit-overflow-scrolling: touch;
             overscroll-behavior-x: none;
+            overscroll-behavior-y: contain;
+        }
+        body:not(.printing-a4) #questions-container .q-option-btn {
+            width: 100%;
+            max-width: 100%;
+            min-width: 0;
+            overflow: hidden;
+            box-sizing: border-box;
+        }
+        body:not(.printing-a4) #questions-container .q-option-text {
+            flex: 1 1 0%;
+            width: 0;
+            min-width: 0;
+            max-width: 100%;
         }
         #questions-container,
         #questions-container > div,
@@ -435,7 +450,6 @@ body, button, input, select, textarea { font-family: 'UTM HelvetIns', 'Roboto', 
         @media (max-width: 640px) {
             body:not(.printing-a4) {
                 overflow-x: hidden;
-                overflow-x: clip;
                 overscroll-behavior-x: none;
             }
             #questions-container .q-options-two-rows {
@@ -500,7 +514,7 @@ body, button, input, select, textarea { font-family: 'UTM HelvetIns', 'Roboto', 
             line-height: 1.45;
         }
     </style>
-    <script id="mt93b6-katex-smart-wrap">
+    <script id="mt93b7-katex-smart-wrap">
     (function () {
         if (typeof window === 'undefined' || typeof document === 'undefined') return;
         var _isFitting = false;
@@ -512,8 +526,28 @@ body, button, input, select, textarea { font-family: 'UTM HelvetIns', 'Roboto', 
         function getAvailWidth(kEl) {
             var host = kEl.closest ? (kEl.closest('.q-option-text') || kEl.closest('.q-tf-btn') || kEl.closest('#questions-container') || kEl.parentElement) : kEl.parentElement;
             if (!host) return 0;
-            var w = host.clientWidth || (host.getBoundingClientRect ? host.getBoundingClientRect().width : 0);
-            return w > 40 ? (w - 6) : 0;
+            var hw = host.clientWidth || (host.getBoundingClientRect ? host.getBoundingClientRect().width : 0);
+            var cap = hw;
+            var optBtn = kEl.closest ? kEl.closest('.q-option-btn') : null;
+            if (optBtn) {
+                var box = optBtn.closest('.q-options-two-rows') || optBtn.closest('.q-card') || optBtn.closest('#questions-container') || optBtn.parentElement;
+                if (box) {
+                    var bw = box.clientWidth || (box.getBoundingClientRect ? box.getBoundingClientRect().width : 0);
+                    if (bw > 60) {
+                        var badge = optBtn.querySelector('.q-opt-badge');
+                        var badgeW = badge ? (badge.offsetWidth || 28) : 28;
+                        var btnCap = bw - badgeW - 34;
+                        if (btnCap > 40 && (!cap || btnCap < cap)) cap = btnCap;
+                    }
+                }
+            } else {
+                var qc = kEl.closest ? (kEl.closest('.q-card') || kEl.closest('#questions-container')) : null;
+                if (qc) {
+                    var qw = qc.clientWidth || (qc.getBoundingClientRect ? qc.getBoundingClientRect().width : 0);
+                    if (qw > 60 && (!cap || (qw - 28) < cap)) cap = qw - 28;
+                }
+            }
+            return cap > 40 ? (cap - 6) : 0;
         }
         function measureNaturalWidth(kEl, htmlEl) {
             var prevMax = kEl.style.maxWidth;
@@ -586,6 +620,20 @@ body, button, input, select, textarea { font-family: 'UTM HelvetIns', 'Roboto', 
             }
             return true;
         }
+        function collectBaseItems(htmlEl) {
+            var bases = htmlEl ? htmlEl.querySelectorAll(':scope > .base') : [];
+            var items = [];
+            for (var bi = 0; bi < bases.length; bi++) {
+                var children = Array.from(bases[bi].children || []);
+                for (var ci = 0; ci < children.length; ci++) {
+                    var ch = children[ci];
+                    var cw = ch.getBoundingClientRect ? ch.getBoundingClientRect().width : 0;
+                    if (!cw && ch.offsetWidth) cw = ch.offsetWidth;
+                    items.push({ base: bases[bi], node: ch, w: cw, tier: classifyNode(ch) });
+                }
+            }
+            return items;
+        }
         function fitOneKatex(kEl, force) {
             if (!kEl || !kEl.querySelector) return;
             var mobile = isMobileView();
@@ -612,28 +660,13 @@ body, button, input, select, textarea { font-family: 'UTM HelvetIns', 'Roboto', 
                 return;
             }
 
-            var bases = htmlEl ? htmlEl.querySelectorAll(':scope > .base') : [];
+            var items = collectBaseItems(htmlEl);
             var didSplit = false;
-            if (bases && bases.length) {
-                var items = [];
-                for (var bi = 0; bi < bases.length; bi++) {
-                    var children = Array.from(bases[bi].children || []);
-                    for (var ci = 0; ci < children.length; ci++) {
-                        var ch = children[ci];
-                        var cw = ch.getBoundingClientRect ? ch.getBoundingClientRect().width : 0;
-                        if (!cw && ch.offsetWidth) cw = ch.offsetWidth;
-                        items.push({
-                            base: bases[bi],
-                            node: ch,
-                            w: cw,
-                            tier: classifyNode(ch)
-                        });
-                    }
-                }
+            if (items.length) {
                 var accW = 0;
                 for (var idx1 = 0; idx1 < items.length; idx1++) {
                     var it = items[idx1];
-                    if (it.tier === 1 && accW > 24) {
+                    if (it.tier === 1 && accW > 20) {
                         if (splitBaseAndBreakBefore(htmlEl, it, items, idx1)) didSplit = true;
                         accW = it.w;
                     } else if (it.tier === 2 && accW > avail * 0.28) {
@@ -655,13 +688,41 @@ body, button, input, select, textarea { font-family: 'UTM HelvetIns', 'Roboto', 
                         }
                     }
                 }
+                // [MT-93b7] Tach tiep cac ve con dai hon avail tai dau + hoac = phu
+                var curBases = htmlEl ? htmlEl.querySelectorAll(':scope > .base') : [];
+                for (var cb = 0; cb < curBases.length; cb++) {
+                    var bNode = curBases[cb];
+                    var bw = bNode.getBoundingClientRect ? bNode.getBoundingClientRect().width : (bNode.scrollWidth || 0);
+                    if (bw > avail) {
+                        var subItems = [];
+                        var bCh = Array.from(bNode.children || []);
+                        for (var sci = 0; sci < bCh.length; sci++) {
+                            var sc = bCh[sci];
+                            var sw = sc.getBoundingClientRect ? sc.getBoundingClientRect().width : (sc.offsetWidth || 0);
+                            subItems.push({ base: bNode, node: sc, w: sw, tier: classifyNode(sc) });
+                        }
+                        var sacc = 0;
+                        for (var si = 0; si < subItems.length; si++) {
+                            var sit = subItems[si];
+                            if ((sit.tier === 2 || sit.tier === 3) && sacc > avail * 0.25) {
+                                if (splitBaseAndBreakBefore(htmlEl, sit, subItems, si)) didSplit = true;
+                                sacc = sit.w;
+                            } else {
+                                sacc += sit.w;
+                            }
+                        }
+                    }
+                }
             }
             if (didSplit && kEl.classList) {
                 kEl.classList.add('mt93b6-wrapped');
             }
             var afterW = measureNaturalWidth(kEl, htmlEl);
             if (afterW > avail) {
-                var ratio = Math.max(0.76, (avail - 2) / afterW);
+                var ratio = Math.max(0.84, (avail - 2) / afterW);
+                if (afterW * ratio > avail) {
+                    ratio = Math.max(0.76, (avail - 2) / afterW);
+                }
                 kEl.style.fontSize = (ratio * 100).toFixed(1) + '%';
             }
             kEl.setAttribute('data-kx-fitted', key);
@@ -681,6 +742,7 @@ body, button, input, select, textarea { font-family: 'UTM HelvetIns', 'Roboto', 
                 _isFitting = false;
             }
         }
+        window.__MT93B7_FIT_KATEX = runFitAll;
         window.__MT93B6_FIT_KATEX = runFitAll;
         window.__MT93B5_FIT_KATEX = runFitAll;
         window.__MT93B4_FIT_KATEX = runFitAll;
@@ -1654,12 +1716,12 @@ body, button, input, select, textarea { font-family: 'UTM HelvetIns', 'Roboto', 
         </div>
     </div>
 
-    <script src="js/storage-sync.js?v=mt93b6"></script>
+    <script src="js/storage-sync.js?v=mt93b7"></script>
     
     
     
     <script src="js/essay.js?v=mt83"></script>
-    <script src="js/quiz-core.js?v=mt93b6"></script>
+    <script src="js/quiz-core.js?v=mt93b7"></script>
     <script>
         // [CODE28] Điện thoại: thu gọn mục chia điểm mặc định để thấy câu hỏi ngay (bấm tiêu đề để mở rộng)
         (function(){
