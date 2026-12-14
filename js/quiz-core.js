@@ -1728,16 +1728,30 @@ const COLS = 24;
             }
             document.body.classList.toggle('layout-portrait', portrait);
 
-            const finalScale = portrait ? 1 : Math.min(vw / STAGE_W, vh / STAGE_H) * userZoomFactor;
-            const offsetX = (vw - STAGE_W * finalScale) / 2;
-            const offsetY = (vh - STAGE_H * finalScale) / 2;
-            const transform = `translate(${offsetX}px, ${offsetY}px) scale(${finalScale})`;
-            wrapper.style.width = STAGE_W + 'px';
-            wrapper.style.height = STAGE_H + 'px';
-            wrapper.style.setProperty('--stage-h', STAGE_H + 'px');
-            wrapper.style.transform = transform;
-            // [CODE34] iOS cuộn trang khi bật bàn phím: đặt khung bám đúng đầu vùng nhìn thấy
-            wrapper.style.top = (portrait && typing && vvp ? Math.max(0, Math.round(vvp.offsetTop)) : 0) + 'px';
+            if (portrait) {
+                // [MT-93c2] Man hinh doc: go bo transform: scale(1) & khoa chieu cao de Safari cuon 1 tang muot khong chop trang
+                wrapper.style.transform = 'none';
+                wrapper.style.setProperty('--stage-h', STAGE_H + 'px');
+                if (typing) {
+                    wrapper.style.width = STAGE_W + 'px';
+                    wrapper.style.height = STAGE_H + 'px';
+                    wrapper.style.top = (vvp ? Math.max(0, Math.round(vvp.offsetTop)) : 0) + 'px';
+                } else {
+                    wrapper.style.width = '100%';
+                    wrapper.style.height = 'auto';
+                    wrapper.style.top = '';
+                }
+            } else {
+                const finalScale = Math.min(vw / STAGE_W, vh / STAGE_H) * userZoomFactor;
+                const offsetX = (vw - STAGE_W * finalScale) / 2;
+                const offsetY = (vh - STAGE_H * finalScale) / 2;
+                const transform = `translate(${offsetX}px, ${offsetY}px) scale(${finalScale})`;
+                wrapper.style.width = STAGE_W + 'px';
+                wrapper.style.height = STAGE_H + 'px';
+                wrapper.style.setProperty('--stage-h', STAGE_H + 'px');
+                wrapper.style.transform = transform;
+                wrapper.style.top = '0px';
+            }
             document.body.classList.toggle('kb-typing', Boolean(portrait && typing));
             document.body.classList.toggle('kb-form', Boolean(portrait && typingForm));   // [CODE78]
 
@@ -6115,7 +6129,7 @@ const COLS = 24;
 
             if (wrapper) wrapper.style.transform = 'none';
             if (qContainer) {
-                qContainer.scrollTop = 0;
+                qContainer.scrollTop = 0; if (document.body && document.body.classList.contains('layout-portrait') && !document.body.classList.contains('kb-typing')) { try { window.scrollTo(0, 0); } catch (e) {} }
                 qContainer.style.zoom = '1';
             }
             window.scrollTo(0, 0);
@@ -6127,7 +6141,7 @@ const COLS = 24;
             document.body.classList.add('printing-a4');
 
             if (qContainer && questionsData.length > 0) {
-                qContainer.scrollTop = 0;
+                qContainer.scrollTop = 0; if (document.body && document.body.classList.contains('layout-portrait') && !document.body.classList.contains('kb-typing')) { try { window.scrollTo(0, 0); } catch (e) {} }
                 qContainer.classList.add('measuring-print');
 
                 const availHeight = qContainer.clientHeight;
@@ -6149,7 +6163,7 @@ const COLS = 24;
                 }
 
                 qContainer.classList.remove('measuring-print');
-                qContainer.scrollTop = 0;
+                qContainer.scrollTop = 0; if (document.body && document.body.classList.contains('layout-portrait') && !document.body.classList.contains('kb-typing')) { try { window.scrollTo(0, 0); } catch (e) {} }
             }
         }
 
