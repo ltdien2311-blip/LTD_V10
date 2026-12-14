@@ -485,6 +485,16 @@ body, button, input, select, textarea { font-family: 'UTM HelvetIns', 'Roboto', 
             display: inline-block !important;
             max-width: 100% !important;
         }
+        /* [MT-93c3] Luoi an toan chong cat cut chu cho mach polymer sieu dai khong the tach them */
+        .katex.mt93c3-scroll-x {
+            display: block !important;
+            width: 100% !important;
+            max-width: 100% !important;
+            overflow-x: auto !important;
+            overflow-y: hidden !important;
+            -webkit-overflow-scrolling: touch;
+            padding-bottom: 2px;
+        }
         @media (max-width: 640px) {
             body:not(.printing-a4) {
                 overflow-x: hidden;
@@ -601,19 +611,57 @@ body, button, input, select, textarea { font-family: 'UTM HelvetIns', 'Roboto', 
         }
         function classifyNode(ch) {
             if (!ch || !ch.classList) return 0;
+            var txt = (ch.textContent || '').trim();
+            var hasArrow = !!(ch.classList.contains('x-arrow') || (ch.querySelector && ch.querySelector('svg, .x-arrow, .stretchy'))) || /[→⟶←⟵⇌⇄↔⇒⇔]/.test(txt);
             if (ch.classList.contains('mrel')) {
-                var txt = (ch.textContent || '').trim();
-                var hasArrow = !!(ch.querySelector && ch.querySelector('svg, .x-arrow, .stretchy')) || /[→⟶←⟵⇌⇄↔⇒⇔]/.test(txt);
                 return hasArrow ? 1 : 3;
             }
+            if (hasArrow && !ch.classList.contains('vlist') && !ch.classList.contains('mfrac') && !(ch.classList.contains('mord') && ch.children && ch.children.length > 1)) {
+                return 1;
+            }
             if (ch.classList.contains('mbin')) {
-                var btxt = (ch.textContent || '').trim();
-                return (btxt === '+') ? 2 : 3;
+                return (txt === '+') ? 2 : 3;
             }
             return 0;
         }
+        // [MT-93c3] Trai phang .mord boc ngoai neu ben trong chua mui ten (\xrightarrow) hoac dau +/=
+        function isSafeUnwrapMord(node) {
+            if (!node || !node.classList || !node.classList.contains('mord')) return false;
+            var blocked = ['vlist', 'vlist-t', 'vlist-r', 'msupsub', 'mfrac', 'accent', 'sqrt', 'root', 'delimsizing', 'sizing', 'op-limits'];
+            for (var i = 0; i < blocked.length; i++) {
+                if (node.classList.contains(blocked[i])) return false;
+            }
+            if (node.style && (node.style.position === 'absolute' || node.style.top || node.style.height)) return false;
+            return !!(node.children && node.children.length > 1);
+        }
+        function hasBreakableInside(node) {
+            if (!node || !node.querySelector) return false;
+            if (node.querySelector('.mrel, .x-arrow, .stretchy, .mbin, svg')) return true;
+            var t = (node.textContent || '');
+            return /[→⟶←⟵⇌⇄↔⇒⇔]/.test(t);
+        }
+        function flattenBreakableMords(baseEl, depth) {
+            if (!baseEl || (depth || 0) > 4) return;
+            var chs = Array.from(baseEl.children || []);
+            for (var i = 0; i < chs.length; i++) {
+                var ch = chs[i];
+                if (ch.classList && (ch.classList.contains('mrel') || ch.classList.contains('mbin'))) continue;
+                if (isSafeUnwrapMord(ch) && hasBreakableInside(ch)) {
+                    var inner = Array.from(ch.childNodes || []);
+                    for (var j = 0; j < inner.length; j++) {
+                        baseEl.insertBefore(inner[j], ch);
+                    }
+                    if (ch.parentNode) ch.parentNode.removeChild(ch);
+                    flattenBreakableMords(baseEl, (depth || 0) + 1);
+                    return;
+                }
+            }
+        }
         function resetKatexBreaks(kEl) {
-            if (kEl.classList) kEl.classList.remove('mt93b6-wrapped');
+            if (kEl.classList) {
+                kEl.classList.remove('mt93b6-wrapped');
+                kEl.classList.remove('mt93c3-scroll-x');
+            }
             var splits = kEl.querySelectorAll('.base[data-mt93b-split="1"]');
             for (var s = 0; s < splits.length; s++) {
                 var sp = splits[s];
@@ -662,6 +710,7 @@ body, button, input, select, textarea { font-family: 'UTM HelvetIns', 'Roboto', 
             var bases = htmlEl ? htmlEl.querySelectorAll(':scope > .base') : [];
             var items = [];
             for (var bi = 0; bi < bases.length; bi++) {
+                flattenBreakableMords(bases[bi], 0);
                 var children = Array.from(bases[bi].children || []);
                 for (var ci = 0; ci < children.length; ci++) {
                     var ch = children[ci];
@@ -757,11 +806,12 @@ body, button, input, select, textarea { font-family: 'UTM HelvetIns', 'Roboto', 
             }
             var afterW = measureNaturalWidth(kEl, htmlEl);
             if (afterW > avail) {
-                var ratio = Math.max(0.84, (avail - 2) / afterW);
-                if (afterW * ratio > avail) {
-                    ratio = Math.max(0.76, (avail - 2) / afterW);
-                }
+                // [MT-93c3] Co ty le linh hoat xuong san doc duoc 68%; neu van tran thi bat cuon ngang cuc bo
+                var ratio = Math.max(0.68, (avail - 2) / afterW);
                 kEl.style.fontSize = (ratio * 100).toFixed(1) + '%';
+                if (afterW * ratio > avail + 1 && kEl.classList) {
+                    kEl.classList.add('mt93c3-scroll-x');
+                }
             }
             kEl.setAttribute('data-kx-fitted', key);
         }
@@ -780,6 +830,7 @@ body, button, input, select, textarea { font-family: 'UTM HelvetIns', 'Roboto', 
                 _isFitting = false;
             }
         }
+        window.__MT93C3_FIT_KATEX = runFitAll;
         window.__MT93B7_FIT_KATEX = runFitAll;
         window.__MT93B6_FIT_KATEX = runFitAll;
         window.__MT93B5_FIT_KATEX = runFitAll;
