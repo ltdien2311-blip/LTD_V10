@@ -599,24 +599,37 @@ body, button, input, select, textarea { font-family: 'UTM HelvetIns', 'Roboto', 
             return (isMobileView() ? 'M' : 'D') + '|' + (isPrintingA4() ? 'P' : 'N');
         }
         function getAvailWidth(kEl) {
-            var host = kEl.closest ? (kEl.closest('.q-option-text') || kEl.closest('.q-tf-btn') || kEl.closest('#questions-container') || kEl.parentElement) : kEl.parentElement;
+            var host = kEl.closest ? (
+                kEl.closest('.q-option-text') ||
+                kEl.closest('.q-tf-text') ||
+                kEl.closest('.q-tf-btn') ||
+                kEl.closest('.lv-ot') ||
+                kEl.closest('.lv-qt') ||
+                kEl.closest('.lv-sol') ||
+                kEl.closest('.sol-panel') ||
+                kEl.closest('.q-title-text') ||
+                kEl.closest('.q-group-box') ||
+                kEl.closest('#questions-container') ||
+                kEl.parentElement
+            ) : kEl.parentElement;
             if (!host) return 0;
             var hw = host.clientWidth || (host.getBoundingClientRect ? host.getBoundingClientRect().width : 0);
             var cap = hw;
-            var optBtn = kEl.closest ? kEl.closest('.q-option-btn') : null;
+            var optBtn = kEl.closest ? (kEl.closest('.q-option-btn') || kEl.closest('.lv-o')) : null;
             if (optBtn) {
-                var box = optBtn.closest('.q-options-two-rows') || optBtn.closest('.q-card') || optBtn.closest('#questions-container') || optBtn.parentElement;
+                var box = optBtn.closest('.q-options-two-rows') || optBtn.closest('.q-card') || optBtn.closest('[data-qid]') || optBtn.closest('.lv-c') || optBtn.closest('.lv-pane') || optBtn.closest('.lv-w') || optBtn.closest('#questions-container') || optBtn.parentElement;
                 if (box) {
                     var bw = box.clientWidth || (box.getBoundingClientRect ? box.getBoundingClientRect().width : 0);
                     if (bw > 60) {
-                        var badge = optBtn.querySelector('.q-opt-badge');
-                        var badgeW = badge ? (badge.offsetWidth || 28) : 28;
-                        var btnCap = bw - badgeW - 34;
+                        var isQOpt = !!(optBtn.classList && optBtn.classList.contains('q-option-btn'));
+                        var badge = isQOpt && optBtn.querySelector ? optBtn.querySelector('.q-opt-badge') : null;
+                        var badgeW = isQOpt ? (badge ? (badge.offsetWidth || 28) : 28) : 0;
+                        var btnCap = isQOpt ? (bw - badgeW - 34) : (bw - 28);
                         if (btnCap > 40 && (!cap || btnCap < cap)) cap = btnCap;
                     }
                 }
             } else {
-                var qc = kEl.closest ? (kEl.closest('.q-card') || kEl.closest('#questions-container')) : null;
+                var qc = kEl.closest ? (kEl.closest('.q-card') || kEl.closest('[data-qid]') || kEl.closest('.lv-c') || kEl.closest('.lv-pane') || kEl.closest('.lv-w') || kEl.closest('#questions-container')) : null;
                 if (qc) {
                     var qw = qc.clientWidth || (qc.getBoundingClientRect ? qc.getBoundingClientRect().width : 0);
                     if (qw > 60 && (!cap || (qw - 28) < cap)) cap = qw - 28;
@@ -899,11 +912,16 @@ body, button, input, select, textarea { font-family: 'UTM HelvetIns', 'Roboto', 
             }
             kEl.setAttribute('data-kx-fitted', key);
         }
-        function runFitAll(force) {
+        function runFitAll(force, rootEl) {
             if (_isFitting) return;
             _isFitting = true;
             try {
-                var ids = ['questions-container', 'my-results-modal', 'review-modal', 'solution-modal'];
+                if (rootEl && rootEl.querySelectorAll) {
+                    var rList = rootEl.querySelectorAll('.katex');
+                    for (var rj = 0; rj < rList.length; rj++) fitOneKatex(rList[rj], !!force);
+                    return;
+                }
+                var ids = ['questions-container', 'my-results-modal', 'review-modal', 'solution-modal', 'lv-s', 'lv-t', 'lv-d'];
                 for (var i = 0; i < ids.length; i++) {
                     var root = document.getElementById(ids[i]);
                     if (!root) continue;
@@ -914,6 +932,7 @@ body, button, input, select, textarea { font-family: 'UTM HelvetIns', 'Roboto', 
                 _isFitting = false;
             }
         }
+        window.__MT93C4_FIT_KATEX = runFitAll;
         window.__MT93C3_FIT_KATEX = runFitAll;
         window.__MT93B7_FIT_KATEX = runFitAll;
         window.__MT93B6_FIT_KATEX = runFitAll;
@@ -1905,7 +1924,7 @@ body, button, input, select, textarea { font-family: 'UTM HelvetIns', 'Roboto', 
         </div>
     </div>
 
-    <script src="js/storage-sync.js?v=mt93c3"></script>
+    <script src="js/storage-sync.js?v=mt93c4"></script>
     
     
     

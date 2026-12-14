@@ -394,10 +394,20 @@
 .lv-qt,.lv-qt *:not(.katex):not(.katex *),.lv-ot,.lv-ot *:not(.katex):not(.katex *),.lv-o,.lv-o *:not(.katex):not(.katex *),.lv-sol,.lv-sol *:not(.katex):not(.katex *),.lv-i{}.lv-qt,.lv-qt .math-content,.lv-ot,.lv-ot .math-content{font-weight:400!important;text-align:justify!important;text-justify:inter-word}.lv-qt b,.lv-ot b,.lv-o>span:first-child{font-weight:700!important}.lv-o.lk{opacity:.55;cursor:not-allowed}.lv-tag{display:inline-block;margin-left:8px;font-size:13px;font-weight:700;padding:1px 10px;border-radius:99px;background:#1e293b;color:#fff}.lv-g{display:grid;gap:8px}.lv-g.c4{grid-template-columns:repeat(4,minmax(0,1fr))}.lv-g.c2{grid-template-columns:repeat(2,minmax(0,1fr))}.lv-g.c1{grid-template-columns:minmax(0,1fr)}.lv-g .lv-o{margin:0;min-width:0}.lv-tb th,.lv-tb td{white-space:nowrap}.lv-tb td:nth-child(2){width:100%}.lv-b{white-space:nowrap}#lv-s,#lv-t,#lv-d{overscroll-behavior:contain;-webkit-overflow-scrolling:touch}.lv-o,.lv-b,.lv-i{touch-action:manipulation;-webkit-tap-highlight-color:transparent}#lv-s.guard{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}#lv-s.guard input{-webkit-user-select:text;user-select:text}.lv-tag.r{background:#dc2626}.lv-i{border:2px solid #cbd5e1;border-radius:12px;padding:8px 12px;font-size:17px;font-weight:700;width:100%}.lv-tq{border-radius:18px;border:4px solid;background:#fff;overflow:hidden;text-align:center}.lv-tq h4{color:#fff;font-weight:900;font-size:20px;padding:8px 10px;word-break:break-word}.lv-qb{padding:10px;cursor:zoom-in}.lv-mem{display:flex;flex-wrap:wrap;gap:4px;justify-content:center;margin-top:4px}.lv-mem span{font-size:13px;font-weight:700;padding:1px 8px;border-radius:99px}.lv-sh-t .lv-tag{font-size:12px;vertical-align:middle}`;
     document.head.appendChild(st);
     const fl = document.createElement('link'); fl.rel = 'stylesheet'; fl.href = 'https://fonts.googleapis.com/css2?family=Roboto:wght@400;700&display=swap&subset=vietnamese'; document.head.appendChild(fl);
+    /* [MT-93c4] Kích hoạt bộ ngắt phương trình KaTeX hóa học riêng cho khung Live Play */
+    function fitLiveKatex(el) {
+        if (!el || typeof window.__MT93C3_FIT_KATEX !== 'function') return;
+        try { window.__MT93C3_FIT_KATEX(true, el); } catch (e) { }
+        if (typeof requestAnimationFrame === 'function') {
+            requestAnimationFrame(() => {
+                try { if (el.isConnected !== false) window.__MT93C3_FIT_KATEX(true, el); } catch (e) { }
+            });
+        }
+    }
     function layer(id, html) {
         let d = $(id);
         if (!d) { d = document.createElement('div'); d.id = id; d.style.cssText = 'position:fixed;inset:0;z-index:9000;overflow:auto;background:#f1f5f9'; document.body.appendChild(d); }
-        d.innerHTML = html; d.classList.toggle('guard', id === 'lv-s' && !!(window.LS && window.LS.guard && window.LS.guard.on)); d.querySelectorAll(GS).forEach(fit); return d;
+        d.innerHTML = html; d.classList.toggle('guard', id === 'lv-s' && !!(window.LS && window.LS.guard && window.LS.guard.on)); d.querySelectorAll(GS).forEach(fit); fitLiveKatex(d); return d;
     }
     /* [CODE49] Tự chọn bố cục đáp án 1 hàng / 2x2 / 4 hàng theo độ rộng thực tế (giống màn hình làm bài về nhà) */
     function fit(g) {
@@ -405,6 +415,10 @@
         const gw = g.clientWidth; if (!gw) return;
         g.removeAttribute('data-fit');
         const order = ['q-options-one-row', 'q-options-two-rows', 'q-options-four-rows'];
+        /* [MT-93c4] Khóa cứng bố cục 4 hàng dọc nếu đáp án đã ngắt dòng phương trình KaTeX */
+        if (g.querySelector && g.querySelector('.katex.mt93b6-wrapped')) {
+            g.classList.remove.apply(g.classList, order); g.classList.add(order[2]); g.setAttribute('data-f', '1'); g.removeAttribute('data-fit'); return;
+        }
         const fits = () => btns.every(btn => {   /* [CODE64] thử thật: nội dung đáp án (không xuống dòng) phải nhỏ hơn chỗ trống trong ô */
             const txt = btn.querySelector('.q-option-text'); if (!txt) return true;
             const avail = txt.clientWidth, keep = txt.style.cssText;
@@ -558,6 +572,7 @@
         const open = force !== undefined ? !!force : d.style.display === 'none';
         if (open) d.innerHTML = solHtml(id);
         d.style.display = open ? 'block' : 'none';
+        if (open) fitLiveKatex(d);
         if (b) { b.classList.toggle('open', open); b.textContent = open ? '✖ ẨN HƯỚNG DẪN' : '💡 XEM HƯỚNG DẪN'; }
         (window.LVSO = window.LVSO || {})[id] = open;
     };
