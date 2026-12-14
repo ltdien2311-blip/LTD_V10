@@ -5077,15 +5077,31 @@
             }
 
             return chain.then(function () {
-                var indexObj = buildLightLibIndex(topics, folders, deletedIds);
-                return saveLibIndexToDrive(indexObj);
-            }).then(function (idxRes) {
+                var rData = (remoteIdxRes && remoteIdxRes.ok && remoteIdxRes.data) ? remoteIdxRes.data : {};
+                var rTopics = Array.isArray(rData.topics) ? rData.topics : [];
+                var rFolders = Array.isArray(rData.folders) ? rData.folders : [];
+                var safeFolders = mergeFoldersProtectRemote(folders, rFolders);
+                var safeTopicsForLib = mergeRemoteTopicsProtect(topics, rTopics, deletedIds);
+                var indexObj = buildLightLibIndex(safeTopicsForLib, safeFolders, deletedIds);
+                return saveLibIndexToDrive(indexObj).then(function (idxRes) {
+                    return { idxRes: idxRes, safeFolders: safeFolders, safeTopicsForLib: safeTopicsForLib };
+                });
+            }).then(function (wrap) {
+                var idxRes = wrap.idxRes;
+                var safeFolders = wrap.safeFolders;
+                var safeTopicsForLib = wrap.safeTopicsForLib;
                 if (!idxRes || !idxRes.ok) {
                     return { ok: false, error: (idxRes && idxRes.error) || 'Không lưu được Mục lục LIB_INDEX_V2 lên Drive.' };
                 }
-                var pubPayload = buildPubIndexPayload(topics, folders);
-                var keepIds = topics.map(function (t) { return t && t.id ? String(t.id) : ''; }).filter(Boolean);
-                return savePubIndexToDrive(pubPayload).then(function () {
+                var keepIds = safeTopicsForLib.map(function (t) { return t && t.id ? String(t.id) : ''; }).filter(Boolean);
+                return loadPubIndexFromDrive(true).catch(function () { return null; }).then(function (pubRemoteRes) {
+                    var rpTopics = (pubRemoteRes && pubRemoteRes.ok && pubRemoteRes.data && Array.isArray(pubRemoteRes.data.topics)) ? pubRemoteRes.data.topics : [];
+                    var rpFolders = (pubRemoteRes && pubRemoteRes.ok && pubRemoteRes.data && Array.isArray(pubRemoteRes.data.folders)) ? pubRemoteRes.data.folders : [];
+                    var mergedPubTopics = mergeRemoteTopicsProtect(topics.filter(function (t) { return t && t.isPublished; }), rpTopics, deletedIds);
+                    var mergedPubFolders = mergeFoldersProtectRemote(safeFolders, rpFolders);
+                    var pubPayload = buildPubIndexPayload(mergedPubTopics, mergedPubFolders);
+                    return savePubIndexToDrive(pubPayload);
+                }).then(function () {
                     return postToPrimaryGas({ action: 'pruneDriveTopics', keepTopicIds: keepIds }, 1)
                         .catch(function () { return { ok: false, prunedCount: 0 }; });
                 }).then(function (pruneRes) {
@@ -5123,7 +5139,12 @@
             var t = map[String(id)];
             return t ? pushSingleTopicWithImagesAndFb(t) : Promise.resolve({ ok: true });
         });
-        return saveLibIndexToDrive(buildLightLibIndex(topics, folders, deletedIds)).then(function () {
+        return loadLibIndexFromDrive().catch(function () { return null; }).then(function (remoteRes) {
+            var rData = (remoteRes && remoteRes.ok && remoteRes.data) ? remoteRes.data : {};
+            var safeFolders = mergeFoldersProtectRemote(folders, Array.isArray(rData.folders) ? rData.folders : []);
+            var safeTopics = mergeRemoteTopicsProtect(topics, Array.isArray(rData.topics) ? rData.topics : [], deletedIds);
+            return saveLibIndexToDrive(buildLightLibIndex(safeTopics, safeFolders, deletedIds));
+        }).then(function () {
             return Promise.all(jobs).then(function (results) {
                 var remaining = restIds.slice();
                 results.forEach(function (r, idx) {
@@ -6206,6 +6227,27 @@
         });
     }
 
+    function mergeRemoteTopicsProtect(localTopics, remoteTopics, deletedIds) {
+        var delSet = {};
+        (Array.isArray(deletedIds) ? deletedIds : []).forEach(function (id) { if (id) delSet[String(id)] = true; });
+        var map = {}, out = [];
+        (Array.isArray(localTopics) ? localTopics : []).forEach(function (lt) {
+            if (!lt || !lt.id) return;
+            var tid = String(lt.id);
+            if (delSet[tid] || map[tid]) return;
+            map[tid] = true;
+            out.push(lt);
+        });
+        (Array.isArray(remoteTopics) ? remoteTopics : []).forEach(function (rt) {
+            if (!rt || !rt.id) return;
+            var tid = String(rt.id);
+            if (delSet[tid] || map[tid]) return;
+            map[tid] = true;
+            out.push(rt);
+        });
+        return out;
+    }
+
     function mergeFoldersProtectRemote(localFolders, remoteFolders) {
         var delF = getGlobalVarSafe('deletedFolderIds', []);
         var delSet = {};
@@ -6258,16 +6300,27 @@
         var deletedIds = getGlobalVarSafe('deletedTopicIds', []);
         if (!Array.isArray(topics)) topics = [];
         if (!Array.isArray(folders)) folders = [];
-        if (topicObj) normalizeTopicGradeScope(topicObj, folders);
-        return loadLibIndexFromDrive().catch(function () { return null; }).then(function (remoteRes) {
-            var rFolders = (remoteRes && remoteRes.ok && remoteRes.data && Array.isArray(remoteRes.data.folders)) ? remoteRes.data.folders : [];
+        return Promise.all([
+            loadLibIndexFromDrive().catch(function () { return null; }),
+            loadPubIndexFromDrive(true).catch(function () { return null; })
+        ]).then(function (pairRes) {
+            var remoteRes = pairRes[0];
+            var pubRemoteRes = pairRes[1];
+            var rData = (remoteRes && remoteRes.ok && remoteRes.data) ? remoteRes.data : {};
+            var rFolders = Array.isArray(rData.folders) ? rData.folders : [];
+            var rTopics = Array.isArray(rData.topics) ? rData.topics : [];
+            var rpTopics = (pubRemoteRes && pubRemoteRes.ok && pubRemoteRes.data && Array.isArray(pubRemoteRes.data.topics)) ? pubRemoteRes.data.topics : [];
+            var rpFolders = (pubRemoteRes && pubRemoteRes.ok && pubRemoteRes.data && Array.isArray(pubRemoteRes.data.folders)) ? pubRemoteRes.data.folders : [];
             var safeFolders = mergeFoldersProtectRemote(folders, rFolders);
             if (safeFolders.length > folders.length) {
                 setGlobalVarSafe('libraryFolders', safeFolders);
                 try { if (typeof localStorage !== 'undefined') localStorage.setItem('matrix_library_folders_v1', JSON.stringify(safeFolders)); } catch (e) {}
             }
-            var libPayload = buildLightLibIndex(topics, safeFolders, deletedIds);
-            var pubPayload = buildPubIndexPayload(topics, safeFolders);
+            var safeLibTopics = mergeRemoteTopicsProtect(topics, rTopics, deletedIds);
+            var safePubTopics = mergeRemoteTopicsProtect(topics.filter(function (t) { return t && t.isPublished; }), rpTopics, deletedIds);
+            var safePubFolders = mergeFoldersProtectRemote(safeFolders, rpFolders);
+            var libPayload = buildLightLibIndex(safeLibTopics, safeFolders, deletedIds);
+            var pubPayload = buildPubIndexPayload(safePubTopics, safePubFolders);
             (Array.isArray(deletedItems) ? deletedItems : [deletedItems]).forEach(function (it) {
                 var did = typeof it === 'string' ? it : (it && it.id ? it.id : '');
                 if (did) { deletePubTopicFromFbPool(did); clearPubCacheAllGas(did); }
@@ -6299,12 +6352,28 @@
         if ((!folders || !folders.length) && typeof window !== 'undefined' && window.LTDLibBridge && typeof window.LTDLibBridge.getFolders === 'function') {
             folders = window.LTDLibBridge.getFolders();
         }
-        return loadLibIndexFromDrive().catch(function () { return null; }).then(function (remoteRes) {
+        return Promise.all([
+            loadLibIndexFromDrive().catch(function () { return null; }),
+            loadPubIndexFromDrive(true).catch(function () { return null; })
+        ]).then(function (pairRes) {
+            var remoteRes = pairRes[0];
+            var pubRemoteRes = pairRes[1];
             var rData = (remoteRes && remoteRes.ok && remoteRes.data) ? remoteRes.data : {};
             var rFolders = Array.isArray(rData.folders) ? rData.folders : [];
             var rTopics = Array.isArray(rData.topics) ? rData.topics.slice() : [];
+            var rpTopics = (pubRemoteRes && pubRemoteRes.ok && pubRemoteRes.data && Array.isArray(pubRemoteRes.data.topics)) ? pubRemoteRes.data.topics : [];
+            var rpFolders = (pubRemoteRes && pubRemoteRes.ok && pubRemoteRes.data && Array.isArray(pubRemoteRes.data.folders)) ? pubRemoteRes.data.folders : [];
             var safeFolders = mergeFoldersProtectRemote(folders, rFolders);
-            var pubPayload = buildPubIndexPayload(topics, safeFolders);
+            var delIds = getGlobalVarSafe('deletedTopicIds', []);
+            var pubLocalAndTarget = topics.filter(function (t) { return t && t.isPublished; });
+            if (topicObj && topicObj.id) {
+                pubLocalAndTarget = pubLocalAndTarget.filter(function (t) { return String(t.id) !== String(topicObj.id); });
+                if (topicObj.isPublished) pubLocalAndTarget.push(topicObj);
+                else delIds = (Array.isArray(delIds) ? delIds : []).concat([String(topicObj.id)]);
+            }
+            var safePubTopics = mergeRemoteTopicsProtect(pubLocalAndTarget, rpTopics, delIds);
+            var safePubFolders = mergeFoldersProtectRemote(safeFolders, rpFolders);
+            var pubPayload = buildPubIndexPayload(safePubTopics, safePubFolders);
             var pFbTopic = Promise.resolve(null);
             if (topicObj && topicObj.id) {
                 pFbTopic = topicObj.isPublished

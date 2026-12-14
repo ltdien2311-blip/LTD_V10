@@ -384,6 +384,22 @@ body.layout-portrait #tguest-note{display:none}
 body, button, input, select, textarea { font-family: 'UTM HelvetIns', 'Roboto', Arial, sans-serif; }
 </style>
     <style id="mt93b-mobile-katex-css">
+        html, body {
+            overscroll-behavior-x: none;
+        }
+        body.layout-portrait:not(.printing-a4),
+        body.layout-portrait:not(.printing-a4) #app-wrapper {
+            max-width: 100vw !important;
+            overflow-x: hidden;
+            overflow-x: clip;
+            overscroll-behavior-x: none;
+        }
+        body.layout-portrait:not(.printing-a4) #questions-container {
+            overflow-x: hidden;
+            overflow-x: clip;
+            overscroll-behavior-x: none;
+            touch-action: pan-y;
+        }
         #questions-container,
         #questions-container > div,
         #questions-container .q-option-btn,
@@ -405,6 +421,11 @@ body, button, input, select, textarea { font-family: 'UTM HelvetIns', 'Roboto', 
             height: 3px;
         }
         @media (max-width: 640px) {
+            body:not(.printing-a4) {
+                overflow-x: hidden;
+                overflow-x: clip;
+                overscroll-behavior-x: none;
+            }
             #questions-container .q-options-two-rows {
                 grid-template-columns: minmax(0, 1fr) !important;
             }
@@ -467,7 +488,7 @@ body, button, input, select, textarea { font-family: 'UTM HelvetIns', 'Roboto', 
             line-height: 1.45;
         }
     </style>
-    <script id="mt93b4-katex-smart-wrap">
+    <script id="mt93b5-katex-smart-wrap">
     (function () {
         if (typeof window === 'undefined' || typeof document === 'undefined') return;
         var _isFitting = false;
@@ -496,7 +517,7 @@ body, button, input, select, textarea { font-family: 'UTM HelvetIns', 'Roboto', 
             if (!ch || !ch.classList) return 0;
             if (ch.classList.contains('mrel')) {
                 var txt = (ch.textContent || '').trim();
-                var hasArrow = !!(ch.querySelector && ch.querySelector('.x-arrow, .stretchy')) || /[→⟶←⟵⇌⇄↔⇒⇔]/.test(txt);
+                var hasArrow = !!(ch.querySelector && ch.querySelector('svg, .x-arrow, .stretchy')) || /[→⟶←⟵⇌⇄↔⇒⇔]/.test(txt);
                 return hasArrow ? 1 : 3;
             }
             if (ch.classList.contains('mbin')) {
@@ -505,18 +526,59 @@ body, button, input, select, textarea { font-family: 'UTM HelvetIns', 'Roboto', 
             }
             return 0;
         }
-        function insertBreakBefore(parent, node) {
-            var br = document.createElement('span');
-            br.className = 'mt93b3-katex-br';
-            parent.insertBefore(br, node);
-        }
-        function fitOneKatex(kEl) {
-            if (!kEl || !kEl.querySelector) return;
-            kEl.style.fontSize = '';
+        function resetKatexBreaks(kEl) {
+            var splits = kEl.querySelectorAll('.base[data-mt93b-split="1"]');
+            for (var s = 0; s < splits.length; s++) {
+                var sp = splits[s];
+                var prev = sp.previousElementSibling;
+                while (prev && prev.classList && prev.classList.contains('mt93b3-katex-br')) {
+                    prev = prev.previousElementSibling;
+                }
+                if (prev && prev.classList && prev.classList.contains('base')) {
+                    while (sp.firstChild) prev.appendChild(sp.firstChild);
+                    if (sp.parentNode) sp.parentNode.removeChild(sp);
+                }
+            }
             var oldBrs = kEl.querySelectorAll('.mt93b3-katex-br');
             for (var b = 0; b < oldBrs.length; b++) {
                 if (oldBrs[b].parentNode) oldBrs[b].parentNode.removeChild(oldBrs[b]);
             }
+        }
+        function splitBaseAndBreakBefore(htmlEl, item, allItems, startIdx) {
+            if (!htmlEl || !item || !item.base || !item.node) return;
+            var br = document.createElement('span');
+            br.className = 'mt93b3-katex-br';
+            var curBase = item.base;
+            if (item.node === curBase.firstElementChild) {
+                htmlEl.insertBefore(br, curBase);
+                return;
+            }
+            var newBase = document.createElement('span');
+            newBase.className = curBase.className || 'base';
+            newBase.setAttribute('data-mt93b-split', '1');
+            var cur = item.node;
+            while (cur) {
+                var next = cur.nextSibling;
+                newBase.appendChild(cur);
+                cur = next;
+            }
+            if (curBase.nextSibling) {
+                htmlEl.insertBefore(br, curBase.nextSibling);
+                htmlEl.insertBefore(newBase, br.nextSibling);
+            } else {
+                htmlEl.appendChild(br);
+                htmlEl.appendChild(newBase);
+            }
+            for (var k = startIdx; k < allItems.length; k++) {
+                if (allItems[k].base === curBase && allItems[k].node.parentNode === newBase) {
+                    allItems[k].base = newBase;
+                }
+            }
+        }
+        function fitOneKatex(kEl) {
+            if (!kEl || !kEl.querySelector) return;
+            kEl.style.fontSize = '';
+            resetKatexBreaks(kEl);
             if (!isMobileView()) return;
             var avail = getAvailWidth(kEl);
             if (!avail) return;
@@ -536,38 +598,35 @@ body, button, input, select, textarea { font-family: 'UTM HelvetIns', 'Roboto', 
                         if (!cw && ch.offsetWidth) cw = ch.offsetWidth;
                         items.push({
                             base: bases[bi],
-                            isFirstInBase: ci === 0 && bi > 0,
                             node: ch,
                             w: cw,
                             tier: classifyNode(ch)
                         });
                     }
                 }
-                // Pass 1: ngắt ưu tiên trước mũi tên phản ứng (Tier 1) hoặc dấu + (Tier 2)
                 var accW = 0;
                 var broke = false;
                 for (var idx1 = 0; idx1 < items.length; idx1++) {
                     var it = items[idx1];
-                    if (it.tier === 1 && accW > avail * 0.22) {
-                        insertBreakBefore(it.isFirstInBase ? htmlEl : it.base, it.isFirstInBase ? it.base : it.node);
+                    if (it.tier === 1 && accW > avail * 0.20) {
+                        splitBaseAndBreakBefore(htmlEl, it, items, idx1);
                         accW = it.w;
                         broke = true;
                     } else if (it.tier === 2 && accW > avail * 0.28) {
-                        insertBreakBefore(it.isFirstInBase ? htmlEl : it.base, it.isFirstInBase ? it.base : it.node);
+                        splitBaseAndBreakBefore(htmlEl, it, items, idx1);
                         accW = it.w;
                         broke = true;
                     } else {
                         accW += it.w;
                     }
                 }
-                // Pass 2: nếu vẫn tràn và chưa ngắt được (VD phương trình chỉ có = hoặc -), dùng Tier 3
                 var midW = measureNaturalWidth(kEl, htmlEl);
                 if (midW > avail && !broke) {
                     var acc2 = 0;
                     for (var idx2 = 0; idx2 < items.length; idx2++) {
                         var it2 = items[idx2];
                         if (it2.tier === 3 && acc2 > avail * 0.35) {
-                            insertBreakBefore(it2.isFirstInBase ? htmlEl : it2.base, it2.isFirstInBase ? it2.base : it2.node);
+                            splitBaseAndBreakBefore(htmlEl, it2, items, idx2);
                             acc2 = it2.w;
                         } else {
                             acc2 += it2.w;
@@ -596,6 +655,7 @@ body, button, input, select, textarea { font-family: 'UTM HelvetIns', 'Roboto', 
                 _isFitting = false;
             }
         }
+        window.__MT93B5_FIT_KATEX = runFitAll;
         window.__MT93B4_FIT_KATEX = runFitAll;
         window.__MT93B3_FIT_KATEX = runFitAll;
         var _t = null, _lastW = window.innerWidth;
@@ -1561,12 +1621,12 @@ body, button, input, select, textarea { font-family: 'UTM HelvetIns', 'Roboto', 
         </div>
     </div>
 
-    <script src="js/storage-sync.js?v=mt93b4"></script>
+    <script src="js/storage-sync.js?v=mt93b5"></script>
     
     
     
     <script src="js/essay.js?v=mt83"></script>
-    <script src="js/quiz-core.js?v=mt93b4"></script>
+    <script src="js/quiz-core.js?v=mt93b5"></script>
     <script>
         // [CODE28] Điện thoại: thu gọn mục chia điểm mặc định để thấy câu hỏi ngay (bấm tiêu đề để mở rộng)
         (function(){
