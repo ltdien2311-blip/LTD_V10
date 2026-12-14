@@ -1701,13 +1701,13 @@ const COLS = 24;
                     document.body.classList.add('is-pinch-zoomed');
                     return;
                 }
-                document.body.classList.remove('is-pinch-zoomed');
+                if (document.body.classList.contains('is-pinch-zoomed')) document.body.classList.remove('is-pinch-zoomed');
             } catch (e) {}
 
             // [CODE14] Khung làm việc tự điều chỉnh theo hướng màn hình để luôn TRÀN MÀN HÌNH:
             //  - Màn hình ngang: cao 900 (điện thoại ngang: 560), rộng theo tỉ lệ thật của màn hình.
             //  - Màn hình dọc: rộng 640, cao theo tỉ lệ thật; các nút lệnh chuyển thành hàng ngang phía trên.
-            document.body.classList.remove('portrait-mode');
+            if (document.body.classList.contains('portrait-mode')) document.body.classList.remove('portrait-mode');
             const vw = window.innerWidth;
             const vh = window.innerHeight;
             // [CODE34] Đang gõ trong ô trả lời (bàn phím mở): giữ nguyên hướng màn hình đã xác định, không đổi bố cục
@@ -1759,7 +1759,11 @@ const COLS = 24;
             if (zoomBadge) {
                 zoomBadge.textContent = `${Math.round(userZoomFactor * 100)}%`;
             }
-            if (typeof scheduleAutoFitOptions === 'function') scheduleAutoFitOptions();
+            const _fitKey = vw + '|' + (portrait ? '1' : '0');
+            if (_fitKey !== window.__mt93c3LastFitKey) {
+                window.__mt93c3LastFitKey = _fitKey;
+                if (typeof scheduleAutoFitOptions === 'function') scheduleAutoFitOptions();
+            }
         }
 
         function zoomInApp() {
@@ -3249,6 +3253,13 @@ const COLS = 24;
                 const btns = Array.from(grid.querySelectorAll('.q-option-btn'));
                 if (!btns.length) return;
                 const order = ['q-options-one-row', 'q-options-two-rows', 'q-options-four-rows'];
+                if (grid.querySelector('.mt93b6-wrapped')) {
+                    if (!grid.classList.contains('q-options-four-rows')) {
+                        grid.classList.remove('q-options-one-row', 'q-options-two-rows');
+                        grid.classList.add('q-options-four-rows');
+                    }
+                    return;
+                }
                 grid.removeAttribute('data-fit');   // [CODE117] đo ở chế độ tự do rồi mới khóa 1 dòng
                 const fitsNow = () => btns.every(btn => {   // [CODE64] thử thật từng bố cục, đáp án không bị xuống dòng thì mới nhận
                     const txt = btn.querySelector('.q-option-text'); if (!txt) return true;
@@ -3297,7 +3308,11 @@ const COLS = 24;
         try {   // [CODE117] đo lại khi khung đề đổi bề ngang / đổi chế độ dọc-ngang (không chỉ khi resize cửa sổ)
             const _qc = document.getElementById('questions-container');
             if (window.ResizeObserver && _qc) { let _lw = _qc.clientWidth; new ResizeObserver(() => { const w = _qc.clientWidth; if (w !== _lw) { _lw = w; scheduleAutoFitOptions(); } }).observe(_qc); }
-            new MutationObserver(scheduleAutoFitOptions).observe(document.body, { attributes: true, attributeFilter: ['class'] });
+            let _lastBodyFitMode = (document.body.classList.contains('layout-portrait') ? 'P' : 'L') + '|' + (document.body.classList.contains('printing-a4') ? 'A4' : 'N');
+            new MutationObserver(() => {
+                const _curMode = (document.body.classList.contains('layout-portrait') ? 'P' : 'L') + '|' + (document.body.classList.contains('printing-a4') ? 'A4' : 'N');
+                if (_curMode !== _lastBodyFitMode) { _lastBodyFitMode = _curMode; scheduleAutoFitOptions(); }
+            }).observe(document.body, { attributes: true, attributeFilter: ['class'] });
         } catch (e) { }
         if (document.fonts && document.fonts.ready) document.fonts.ready.then(scheduleAutoFitOptions).catch(() => {});
         /* [CODE124] font Roboto tải chậm / ảnh trong đáp án tải xong / trang tải xong => đo lại bố cục đáp án */

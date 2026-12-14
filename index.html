@@ -392,8 +392,9 @@ body, button, input, select, textarea { font-family: 'UTM HelvetIns', 'Roboto', 
         body.layout-portrait:not(.printing-a4):not(.kb-typing) {
             height: auto !important;
             min-height: 100% !important;
-            overflow-y: auto !important;
-            overflow-x: hidden !important;
+            overflow: visible !important;
+            overflow-x: visible !important;
+            overflow-y: visible !important;
             position: static !important;
             overscroll-behavior-x: none;
         }
@@ -493,7 +494,6 @@ body, button, input, select, textarea { font-family: 'UTM HelvetIns', 'Roboto', 
         }
         @media (max-width: 640px) {
             body:not(.printing-a4) {
-                overflow-x: hidden;
                 overscroll-behavior-x: none;
             }
             #questions-container .q-options-two-rows {
@@ -1880,12 +1880,12 @@ body, button, input, select, textarea { font-family: 'UTM HelvetIns', 'Roboto', 
         </div>
     </div>
 
-    <script src="js/storage-sync.js?v=mt93b7"></script>
+    <script src="js/storage-sync.js?v=mt93c3"></script>
     
     
     
     <script src="js/essay.js?v=mt83"></script>
-    <script src="js/quiz-core.js?v=mt93b7"></script>
+    <script src="js/quiz-core.js?v=mt93c3"></script>
     <script>
         // [CODE28] Điện thoại: thu gọn mục chia điểm mặc định để thấy câu hỏi ngay (bấm tiêu đề để mở rộng)
         (function(){
@@ -2324,13 +2324,13 @@ body, button, input, select, textarea { font-family: 'UTM HelvetIns', 'Roboto', 
             if (!blocked) for (i = 0; i < MODALS.length; i++) { e = $(MODALS[i].id); if (e && MODALS[i].on(e)) { top = MODALS[i]; break; } }
         }
         cur = top;
-        if (!top) { if (bar) bar.classList.remove('on'); document.body.classList.remove('c191-on'); lastKey = ''; return; }
+        if (!top) { if (bar && bar.classList.contains('on')) bar.classList.remove('on'); if (document.body.classList.contains('c191-on')) document.body.classList.remove('c191-on'); lastKey = ''; return; }
         build();
         var isBack = !!(top.back && top.back());
         var key = top.id + (isBack ? '1' : '0');
         if (key !== lastKey) { lastKey = key; bar.querySelector('.c191-back').innerHTML = (isBack ? BACK_SVG : X_SVG) + '<span>' + (isBack ? 'Quay lại' : 'Đóng') + '</span>'; bar.querySelector('.c191-back').setAttribute('aria-label', isBack ? 'Quay lại' : 'Đóng'); }
         bar.style.zIndex = String(top.z + 1);
-        bar.classList.add('on'); document.body.classList.add('c191-on');
+        if (!bar.classList.contains('on')) bar.classList.add('on'); if (!document.body.classList.contains('c191-on')) document.body.classList.add('c191-on');
     }
     setInterval(update, 250);
     document.addEventListener('click', function () { setTimeout(update, 30); }, true);
