@@ -3264,7 +3264,7 @@ const COLS = 24;
             _autoFitTimer = requestAnimationFrame(() => {
                 _autoFitTimer = null;
                 try { autoFitOptionLayouts(); } catch (e) {}
-                try { var _fnK = window.__MT93B5_FIT_KATEX || window.__MT93B4_FIT_KATEX || window.__MT93B3_FIT_KATEX; if (typeof _fnK === 'function') _fnK(); } catch (e) {}
+                try { var _fnK = window.__MT93B6_FIT_KATEX || window.__MT93B5_FIT_KATEX || window.__MT93B4_FIT_KATEX || window.__MT93B3_FIT_KATEX; if (typeof _fnK === 'function') _fnK(); } catch (e) {}
                 if (_pendingScrollTop !== null) {
                     const qc = document.getElementById('questions-container');
                     if (qc) qc.scrollTop = _pendingScrollTop;
