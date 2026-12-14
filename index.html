@@ -284,16 +284,41 @@
 
 
 <script id="code77-sakb">
-/* [CODE77] SAKB: chuyển bàn phím ô trả lời ngắn giữa SỐ (decimal) và CHỮ/KÝ HIỆU (text) để nhập dấu trừ (–) */
+/* [CODE77 + MT-93c3] SAKB: nút dấu trừ nhanh (−) + chuyển bàn phím ô trả lời ngắn giữa SỐ (decimal) và CHỮ/KÝ HIỆU (text) */
 window.SAKB = {
     text: false,
     mode: function () { return this.text ? 'text' : 'decimal'; },
     label: function () { return this.text ? '🔢 Bàn phím số' : '⌨ Nhập dấu (–) / chữ'; },
     btnHtml: function () {
-        return '<button type="button" class="sa-kb-btn' + (this.text ? ' is-text' : '') + '" tabindex="-1" onmousedown="event.preventDefault()" onclick="SAKB.toggle(this)">' + this.label() + '</button>';
+        return '<span class="sa-kb-grp" style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap">'
+            + '<button type="button" class="sa-kb-btn sa-minus-btn" style="min-width:44px;font-weight:900" tabindex="-1" onpointerdown="event.preventDefault()" onmousedown="event.preventDefault()" onclick="SAKB.insertMinus(this)" aria-label="Nhập dấu trừ">− Dấu trừ</button>'
+            + '<button type="button" class="sa-kb-btn' + (this.text ? ' is-text' : '') + '" tabindex="-1" onpointerdown="event.preventDefault()" onmousedown="event.preventDefault()" onclick="SAKB.toggle(this)">' + this.label() + '</button>'
+            + '</span>';
     },
     makeBtn: function () {
         var t = document.createElement('div'); t.innerHTML = this.btnHtml(); return t.firstChild;
+    },
+    insertMinus: function (btn) {
+        var row = btn && btn.closest ? btn.closest('.q-sa-row') : null;
+        if (!row) return;
+        var boxes = Array.prototype.slice.call(row.querySelectorAll('.q-sa-box')).filter(function (b) { return !b.readOnly; });
+        if (!boxes.length) return;
+        var cur = boxes.map(function (b) { return (b.value || '').trim(); }).join('');
+        if (cur.charAt(0) === '-') {
+            var nextEmpty = boxes.filter(function (b) { return !b.value; })[0] || boxes[boxes.length - 1];
+            try { nextEmpty.focus({ preventScroll: true }); } catch (e) { try { nextEmpty.focus(); } catch (e2) {} }
+            return;
+        }
+        if (cur.length >= boxes.length) return;
+        var nextVal = ('-' + cur).slice(0, boxes.length);
+        for (var i = 0; i < boxes.length; i++) {
+            boxes[i].value = nextVal.charAt(i) || '';
+        }
+        try {
+            boxes[0].dispatchEvent(new Event('input', { bubbles: true }));
+        } catch (e) {
+            var ev = document.createEvent('Event'); ev.initEvent('input', true, true); boxes[0].dispatchEvent(ev);
+        }
     },
     toggle: function (btn) {
         this.text = !this.text;
@@ -301,7 +326,7 @@ window.SAKB = {
         var ae = document.activeElement;
         document.querySelectorAll('.q-sa-box').forEach(function (b) { if (!b.readOnly) b.setAttribute('inputmode', m); });
         var self = this;
-        document.querySelectorAll('.sa-kb-btn').forEach(function (b) { b.textContent = self.label(); b.classList.toggle('is-text', self.text); });
+        document.querySelectorAll('.sa-kb-btn:not(.sa-minus-btn)').forEach(function (b) { b.textContent = self.label(); b.classList.toggle('is-text', self.text); });
         // Mở lại bàn phím đúng loại: blur -> focus ngay trong cử chỉ bấm của người dùng (iOS yêu cầu)
         var target = (ae && ae.classList && ae.classList.contains('q-sa-box') && (!row || row.contains(ae))) ? ae : null;
         if (!target && row) {
@@ -1885,7 +1910,7 @@ body, button, input, select, textarea { font-family: 'UTM HelvetIns', 'Roboto', 
     
     
     <script src="js/essay.js?v=mt83"></script>
-    <script src="js/quiz-core.js?v=mt93c3"></script>
+    <script src="js/quiz-core.js?v=mt93c3b"></script>
     <script>
         // [CODE28] Điện thoại: thu gọn mục chia điểm mặc định để thấy câu hỏi ngay (bấm tiêu đề để mở rộng)
         (function(){

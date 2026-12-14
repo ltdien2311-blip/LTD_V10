@@ -1641,7 +1641,21 @@ const COLS = 24;
         function keepQuestionInView(card) {
             const qc = document.getElementById('questions-container');
             if (!qc || !card || !card.isConnected) return;
+            const body = document.body;
+            const isNativeWindowScroll = Boolean(
+                body && body.classList &&
+                body.classList.contains('layout-portrait') &&
+                !body.classList.contains('kb-typing') &&
+                !body.classList.contains('printing-a4')
+            );
             const cr = card.getBoundingClientRect();
+            if (isNativeWindowScroll) {
+                // [MT-93c3] Khi bàn phím đóng (trở về cuộn 1 tầng của window), giữ đúng vị trí câu Phần III, cấm nhảy lên đầu trang
+                const curY = window.scrollY || window.pageYOffset || 0;
+                const targetY = Math.max(0, Math.round(curY + cr.top - 90));
+                try { window.scrollTo({ top: targetY, behavior: 'instant' }); } catch (e) { window.scrollTo(0, targetY); }
+                return;
+            }
             const qr = qc.getBoundingClientRect();
             if (!qr.height) return;
             let delta;
@@ -1752,8 +1766,13 @@ const COLS = 24;
                 wrapper.style.transform = transform;
                 wrapper.style.top = '0px';
             }
-            document.body.classList.toggle('kb-typing', Boolean(portrait && typing));
+            const _wasKbTyping = document.body.classList.contains('kb-typing');
+            const _nowKbTyping = Boolean(portrait && typing);
+            document.body.classList.toggle('kb-typing', _nowKbTyping);
             document.body.classList.toggle('kb-form', Boolean(portrait && typingForm));   // [CODE78]
+            if (_wasKbTyping && !_nowKbTyping && _typingCard) {
+                keepQuestionInView(_typingCard);
+            }
 
             const zoomBadge = document.getElementById('zoom-level-badge');
             if (zoomBadge) {
