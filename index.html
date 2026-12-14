@@ -472,7 +472,7 @@ body, button, input, select, textarea { font-family: 'UTM HelvetIns', 'Roboto', 
             align-items: flex-start !important;
             max-width: 100% !important;
             white-space: normal !important;
-            vertical-align: top !important;
+            vertical-align: baseline !important;
         }
         .katex.mt93b6-wrapped > .katex-html {
             display: flex !important;
@@ -485,15 +485,11 @@ body, button, input, select, textarea { font-family: 'UTM HelvetIns', 'Roboto', 
             display: inline-block !important;
             max-width: 100% !important;
         }
-        /* [MT-93c3] Luoi an toan chong cat cut chu cho mach polymer sieu dai khong the tach them */
-        .katex.mt93c3-scroll-x {
-            display: block !important;
-            width: 100% !important;
-            max-width: 100% !important;
-            overflow-x: auto !important;
-            overflow-y: hidden !important;
-            -webkit-overflow-scrolling: touch;
-            padding-bottom: 2px;
+        /* [MT-93c3] Dau cau ket thuc dinh gon cuoi dong cuoi khi cong thuc ngat dong */
+        .mt93c3-tail-punct {
+            display: inline;
+            margin-left: 1px;
+            font-family: inherit;
         }
         @media (max-width: 640px) {
             body:not(.printing-a4) {
@@ -566,10 +562,16 @@ body, button, input, select, textarea { font-family: 'UTM HelvetIns', 'Roboto', 
     (function () {
         if (typeof window === 'undefined' || typeof document === 'undefined') return;
         var _isFitting = false;
+        function isPrintingA4() {
+            return !!(document.body && document.body.classList && document.body.classList.contains('printing-a4'));
+        }
         function isMobileView() {
-            if (document.body && document.body.classList && document.body.classList.contains('printing-a4')) return false;
+            if (isPrintingA4()) return false;
             var portrait = !!(document.body && document.body.classList && document.body.classList.contains('layout-portrait'));
             return portrait || (window.innerWidth <= 640);
+        }
+        function getLayoutModeKey() {
+            return (isMobileView() ? 'M' : 'D') + '|' + (isPrintingA4() ? 'P' : 'N');
         }
         function getAvailWidth(kEl) {
             var host = kEl.closest ? (kEl.closest('.q-option-text') || kEl.closest('.q-tf-btn') || kEl.closest('#questions-container') || kEl.parentElement) : kEl.parentElement;
@@ -609,22 +611,38 @@ body, button, input, select, textarea { font-family: 'UTM HelvetIns', 'Roboto', 
             kEl.style.display = prevDisp;
             return Math.max(w1, w2, w3, w4);
         }
-        function classifyNode(ch) {
+        // [MT-93c3] Dem do sau ngoac (...) va [...] ke ca khi ngoac dong dinh chi so nhu -)m
+        function countParenDelta(node) {
+            if (!node) return 0;
+            var t = (node.textContent || '');
+            var delta = 0;
+            for (var i = 0; i < t.length; i++) {
+                var c = t.charAt(i);
+                if (c === '(' || c === '[') delta++;
+                else if (c === ')' || c === ']') delta--;
+            }
+            return delta;
+        }
+        function classifyNode(ch, parenDepth) {
             if (!ch || !ch.classList) return 0;
+            var depth = parenDepth || 0;
             var txt = (ch.textContent || '').trim();
             var hasArrow = !!(ch.classList.contains('x-arrow') || (ch.querySelector && ch.querySelector('svg, .x-arrow, .stretchy'))) || /[→⟶←⟵⇌⇄↔⇒⇔]/.test(txt);
             if (ch.classList.contains('mrel')) {
-                return hasArrow ? 1 : 3;
+                if (hasArrow && depth === 0) return 1;
+                return 0; // Cam cat giua lien ket doi '=' trong cong thuc hoa hoc
             }
-            if (hasArrow && !ch.classList.contains('vlist') && !ch.classList.contains('mfrac') && !(ch.classList.contains('mord') && ch.children && ch.children.length > 1)) {
+            if (hasArrow && depth === 0 && !ch.classList.contains('vlist') && !ch.classList.contains('mfrac') && !(ch.classList.contains('mord') && ch.children && ch.children.length > 1)) {
                 return 1;
             }
             if (ch.classList.contains('mbin')) {
-                return (txt === '+') ? 2 : 3;
+                if (depth > 0) return 0; // Cam tuyet doi cat giua mat xich trong (...) hoac [...]
+                if (txt === '+') return 2;
+                if (txt === '-' || txt === '\u2212' || txt === '\u2013') return 3; // Chi cat o lien ket noi giua 2 mat xich ngoai ngoac
             }
             return 0;
         }
-        // [MT-93c3] Trai phang .mord boc ngoai neu ben trong chua mui ten (\xrightarrow) hoac dau +/=
+        // [MT-93c3] Trai phang .mord boc ngoai neu ben trong chua mui ten (\xrightarrow) hoac dau + / -
         function isSafeUnwrapMord(node) {
             if (!node || !node.classList || !node.classList.contains('mord')) return false;
             var blocked = ['vlist', 'vlist-t', 'vlist-r', 'msupsub', 'mfrac', 'accent', 'sqrt', 'root', 'delimsizing', 'sizing', 'op-limits'];
@@ -657,7 +675,46 @@ body, button, input, select, textarea { font-family: 'UTM HelvetIns', 'Roboto', 
                 }
             }
         }
+        // [MT-93c3] Gan dau cau ket thuc (.,;:?!) sau .katex vao cuoi dong .base cuoi cung & hoan tac an toan
+        function restoreTrailingPunct(kEl) {
+            if (!kEl || !kEl.querySelectorAll) return;
+            var pNodes = kEl.querySelectorAll('.mt93c3-tail-punct[data-mt93c3-punct="1"]');
+            var orig = kEl.getAttribute('data-mt93c3-punct-orig');
+            for (var i = 0; i < pNodes.length; i++) {
+                if (pNodes[i].parentNode) pNodes[i].parentNode.removeChild(pNodes[i]);
+            }
+            if (orig) {
+                kEl.removeAttribute('data-mt93c3-punct-orig');
+                var next = kEl.nextSibling;
+                if (next && next.nodeType === 3) {
+                    next.nodeValue = orig + (next.nodeValue || '');
+                } else if (kEl.parentNode && document.createTextNode) {
+                    var tn = document.createTextNode(orig);
+                    if (next) kEl.parentNode.insertBefore(tn, next);
+                    else kEl.parentNode.appendChild(tn);
+                }
+            }
+        }
+        function attachTrailingPunct(kEl, htmlEl) {
+            if (!kEl || !htmlEl) return;
+            var next = kEl.nextSibling;
+            if (!next || next.nodeType !== 3) return;
+            var val = next.nodeValue || '';
+            var pm = val.match(/^(\s*)([.,;:?!]+)([\s\S]*)$/);
+            if (!pm) return;
+            var bases = htmlEl.querySelectorAll(':scope > .base');
+            if (!bases || !bases.length) return;
+            var lastBase = bases[bases.length - 1];
+            var pSpan = document.createElement('span');
+            pSpan.className = 'mt93c3-tail-punct';
+            pSpan.setAttribute('data-mt93c3-punct', '1');
+            pSpan.textContent = pm[2];
+            lastBase.appendChild(pSpan);
+            kEl.setAttribute('data-mt93c3-punct-orig', pm[1] + pm[2]);
+            next.nodeValue = pm[3];
+        }
         function resetKatexBreaks(kEl) {
+            restoreTrailingPunct(kEl);
             if (kEl.classList) {
                 kEl.classList.remove('mt93b6-wrapped');
                 kEl.classList.remove('mt93c3-scroll-x');
@@ -709,6 +766,7 @@ body, button, input, select, textarea { font-family: 'UTM HelvetIns', 'Roboto', 
         function collectBaseItems(htmlEl) {
             var bases = htmlEl ? htmlEl.querySelectorAll(':scope > .base') : [];
             var items = [];
+            var parenDepth = 0;
             for (var bi = 0; bi < bases.length; bi++) {
                 flattenBreakableMords(bases[bi], 0);
                 var children = Array.from(bases[bi].children || []);
@@ -716,7 +774,9 @@ body, button, input, select, textarea { font-family: 'UTM HelvetIns', 'Roboto', 
                     var ch = children[ci];
                     var cw = ch.getBoundingClientRect ? ch.getBoundingClientRect().width : 0;
                     if (!cw && ch.offsetWidth) cw = ch.offsetWidth;
-                    items.push({ base: bases[bi], node: ch, w: cw, tier: classifyNode(ch) });
+                    var tier = classifyNode(ch, parenDepth);
+                    items.push({ base: bases[bi], node: ch, w: cw, tier: tier });
+                    parenDepth = Math.max(0, parenDepth + countParenDelta(ch));
                 }
             }
             return items;
@@ -775,7 +835,7 @@ body, button, input, select, textarea { font-family: 'UTM HelvetIns', 'Roboto', 
                         }
                     }
                 }
-                // [MT-93b7] Tach tiep cac ve con dai hon avail tai dau + hoac = phu
+                // [MT-93c3] Tach tiep cac ve con dai hon avail chi tai dau + hoac - ngoai ngoac (parenDepth === 0)
                 var curBases = htmlEl ? htmlEl.querySelectorAll(':scope > .base') : [];
                 for (var cb = 0; cb < curBases.length; cb++) {
                     var bNode = curBases[cb];
@@ -783,10 +843,12 @@ body, button, input, select, textarea { font-family: 'UTM HelvetIns', 'Roboto', 
                     if (bw > avail) {
                         var subItems = [];
                         var bCh = Array.from(bNode.children || []);
+                        var subDepth = 0;
                         for (var sci = 0; sci < bCh.length; sci++) {
                             var sc = bCh[sci];
                             var sw = sc.getBoundingClientRect ? sc.getBoundingClientRect().width : (sc.offsetWidth || 0);
-                            subItems.push({ base: bNode, node: sc, w: sw, tier: classifyNode(sc) });
+                            subItems.push({ base: bNode, node: sc, w: sw, tier: classifyNode(sc, subDepth) });
+                            subDepth = Math.max(0, subDepth + countParenDelta(sc));
                         }
                         var sacc = 0;
                         for (var si = 0; si < subItems.length; si++) {
@@ -803,15 +865,12 @@ body, button, input, select, textarea { font-family: 'UTM HelvetIns', 'Roboto', 
             }
             if (didSplit && kEl.classList) {
                 kEl.classList.add('mt93b6-wrapped');
+                attachTrailingPunct(kEl, htmlEl);
             }
             var afterW = measureNaturalWidth(kEl, htmlEl);
             if (afterW > avail) {
-                // [MT-93c3] Co ty le linh hoat xuong san doc duoc 68%; neu van tran thi bat cuon ngang cuc bo
                 var ratio = Math.max(0.68, (avail - 2) / afterW);
                 kEl.style.fontSize = (ratio * 100).toFixed(1) + '%';
-                if (afterW * ratio > avail + 1 && kEl.classList) {
-                    kEl.classList.add('mt93c3-scroll-x');
-                }
             }
             kEl.setAttribute('data-kx-fitted', key);
         }
@@ -836,18 +895,26 @@ body, button, input, select, textarea { font-family: 'UTM HelvetIns', 'Roboto', 
         window.__MT93B5_FIT_KATEX = runFitAll;
         window.__MT93B4_FIT_KATEX = runFitAll;
         window.__MT93B3_FIT_KATEX = runFitAll;
-        var _t = null, _lastW = window.innerWidth;
+        var _t = null, _lastW = window.innerWidth, _lastMode = getLayoutModeKey();
         function sched(force) {
             if (_isFitting) return;
             if (_t) clearTimeout(_t);
             _t = setTimeout(function () { _t = null; runFitAll(!!force); }, 60);
+        }
+        function nodeContainsKatex(node) {
+            if (!node || node.nodeType !== 1) return false;
+            if (node.classList && node.classList.contains('katex')) return true;
+            return !!(node.querySelector && node.querySelector('.katex'));
         }
         if (typeof MutationObserver === 'function') {
             var mo = new MutationObserver(function (muts) {
                 if (_isFitting) return;
                 for (var m = 0; m < muts.length; m++) {
                     var added = muts[m].addedNodes;
-                    if (added && added.length) { sched(false); return; }
+                    if (!added || !added.length) continue;
+                    for (var ai = 0; ai < added.length; ai++) {
+                        if (nodeContainsKatex(added[ai])) { sched(false); return; }
+                    }
                 }
             });
             document.addEventListener('DOMContentLoaded', function () {
@@ -856,7 +923,15 @@ body, button, input, select, textarea { font-family: 'UTM HelvetIns', 'Roboto', 
                     if (el) mo.observe(el, { childList: true, subtree: true });
                 });
                 if (document.body) {
-                    new MutationObserver(function () { if (!_isFitting) sched(true); }).observe(document.body, { attributes: true, attributeFilter: ['class'] });
+                    _lastMode = getLayoutModeKey();
+                    new MutationObserver(function () {
+                        if (_isFitting) return;
+                        var nextMode = getLayoutModeKey();
+                        if (nextMode !== _lastMode) {
+                            _lastMode = nextMode;
+                            sched(true);
+                        }
+                    }).observe(document.body, { attributes: true, attributeFilter: ['class'] });
                 }
                 sched(false);
             });
