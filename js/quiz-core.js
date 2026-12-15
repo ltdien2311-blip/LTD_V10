@@ -13578,9 +13578,10 @@ const COLS = 24;
                 '    <button type="button" class="lfpush-pf-btn" data-pf="unpublished" style="padding:4px 9px;border-radius:999px;border:1px solid #cbd5e1;background:#f8fafc;color:#334155;font-size:11px;font-weight:700;cursor:pointer;">Chưa xuất bản</button>' +
                 '  </div>' +
                 '  <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;">' +
-                '    <div style="display:flex;gap:8px;">' +
+                '    <div style="display:flex;flex-wrap:wrap;gap:6px;">' +
                 '      <button type="button" id="lfs-sel-all" style="padding:5px 10px;border-radius:8px;border:1px solid #cbd5e1;background:#f8fafc;font-size:12px;font-weight:700;cursor:pointer;">✓ Chọn tất cả (đang lọc)</button>' +
                 '      <button type="button" id="lfs-sel-none" style="padding:5px 10px;border-radius:8px;border:1px solid #cbd5e1;background:#f8fafc;font-size:12px;font-weight:700;cursor:pointer;">Bỏ chọn</button>' +
+                '      <button type="button" id="lfs-deep-scan" title="Chỉ dùng khi nghi ngờ mục lục nhanh chưa khớp với Drive" style="padding:5px 10px;border-radius:8px;border:1px solid #93c5fd;background:#eff6ff;color:#1d4ed8;font-size:12px;font-weight:700;cursor:pointer;">🔄 Quét sâu Drive</button>' +
                 '    </div>' +
                 '    <span id="lfpush-vis-count" style="font-size:11px;font-weight:700;color:#64748b;"></span>' +
                 '  </div>' +
@@ -14157,18 +14158,34 @@ const COLS = 24;
                     renderPullRows(!!showAllChk.checked);
                 };
             }
-            gb.listDriveTopicsInFolder(folder.id, folder.name, (typeof libraryFolders !== 'undefined' ? libraryFolders : [])).then(function (res) {
-                if (!res || !res.ok) {
-                    stEl.style.color = '#b91c1c'; stEl.style.background = '#fef2f2';
-                    stEl.textContent = '❌ ' + ((res && res.error) || 'Không tải được danh sách từ Drive.');
-                    return;
-                }
-                _matchedDriveList = Array.isArray(res.topics) ? res.topics : [];
-                _allDriveList = Array.isArray(res.allTopics) ? res.allTopics : _matchedDriveList;
-                var autoAll = (_matchedDriveList.length === 0 && _allDriveList.length > 0);
-                if (showAllChk) showAllChk.checked = autoAll;
-                renderPullRows(autoAll);
-            });
+            var _loadedDriveFolders = [];
+            var deepScanBtn = dlg.querySelector('#lfs-deep-scan');
+            function loadPullDialogList(scanOpts) {
+                var isDeep = !!(scanOpts && scanOpts.scanDrive);
+                if (deepScanBtn) deepScanBtn.disabled = true;
+                stEl.style.color = '#1d4ed8'; stEl.style.background = '#eff6ff';
+                stEl.textContent = isDeep ? '⏳ Đang quét sâu trực tiếp từ Google Drive...' : '⚡ Đang tải nhanh danh mục đề...';
+                gb.listDriveTopicsInFolder(folder.id, folder.name, (typeof libraryFolders !== 'undefined' ? libraryFolders : []), scanOpts).then(function (res) {
+                    if (deepScanBtn) deepScanBtn.disabled = false;
+                    if (!res || !res.ok) {
+                        stEl.style.color = '#b91c1c'; stEl.style.background = '#fef2f2';
+                        stEl.textContent = '❌ ' + ((res && res.error) || 'Không tải được danh sách từ Drive.');
+                        return;
+                    }
+                    _matchedDriveList = Array.isArray(res.topics) ? res.topics : [];
+                    _allDriveList = Array.isArray(res.allTopics) ? res.allTopics : _matchedDriveList;
+                    _loadedDriveFolders = Array.isArray(res.folders) ? res.folders : [];
+                    _initializedChecks = false;
+                    _selectedIds = {};
+                    var autoAll = (_matchedDriveList.length === 0 && _allDriveList.length > 0);
+                    if (showAllChk) showAllChk.checked = autoAll;
+                    renderPullRows(autoAll);
+                });
+            }
+            if (deepScanBtn) {
+                deepScanBtn.onclick = function () { loadPullDialogList({ scanDrive: true }); };
+            }
+            loadPullDialogList();
 
             dlg.querySelector('#lfs-sel-all').onclick = function () {
                 Array.prototype.slice.call(listEl.querySelectorAll('.lfs-chk')).forEach(function (c) {
@@ -14201,9 +14218,14 @@ const COLS = 24;
                     (_allDriveList.length ? _allDriveList : _matchedDriveList).forEach(function (rt) {
                         if (rt && rt.id && rt.driveFolderId) driveFolderIdMap[String(rt.id)] = String(rt.driveFolderId);
                     });
+                    var preloadedIndex = {
+                        version: 'LIB_INDEX_V2',
+                        topics: (_allDriveList.length ? _allDriveList : _matchedDriveList),
+                        folders: _loadedDriveFolders
+                    };
                     gb.pullSelectedTopicsFromDrive(selectedIds, function (p) {
                         if (p) stEl.textContent = '⏳ Đang kéo: ' + (p.done || 0) + '/' + (p.total || 0) + ' đề...';
-                    }, folder.id, { preserveLocalPublished: preserveLocalPub, driveFolderIdMap: driveFolderIdMap }).then(function (r) {
+                    }, folder.id, { preserveLocalPublished: preserveLocalPub, driveFolderIdMap: driveFolderIdMap, preloadedIndex: preloadedIndex }).then(function (r) {
                         btnOk.disabled = false;
                         if (r && r.ok) {
                             rebuildLocalMap();

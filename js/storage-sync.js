@@ -4354,6 +4354,7 @@
                 return !!(d && d.version === 'LIB_INDEX_V2' && Array.isArray(d.topics));
             }).then(function (fbRes) {
                 if (fbRes && fbRes.ok && fbRes.data) {
+                    fbRes.fromFirebase = true;
                     return rememberLibIndexMeta(fbRes);
                 }
                 return getFromPrimaryGas('getLibIndex', extra).then(rememberLibIndexMeta);
@@ -4766,10 +4767,20 @@
         return matched;
     }
 
-    function listDriveTopicsInFolder(folderId, folderName, localFolders) {
+    // [MT-96a] Chốt chặn 2 (tách khóa thủ công khỏi tác vụ nền) & Chốt chặn 6 (Hộp cát Khách CODE202)
+    var _manualSyncLock = '';
+    function isGuestSandboxActive() {
+        try {
+            return !!(typeof window !== 'undefined' && window.__TGCore && typeof window.__TGCore.active === 'function' && window.__TGCore.active());
+        } catch (e) { return false; }
+    }
+
+    function listDriveTopicsInFolder(folderId, folderName, localFolders, opts) {
+        if (isGuestSandboxActive()) return Promise.resolve({ ok: false, error: 'Đang ở Chế độ Khách (hộp cát) — không đồng bộ Drive.' });
         if (!isGasEnabled()) return Promise.resolve({ ok: false, error: 'Chưa gắn link Apps Script.' });
         var targetFid = String(folderId || '');
-        return loadLibIndexFromDrive({ scanDrive: true }).then(function (res) {
+        var loadOpts = (opts && opts.scanDrive) ? { scanDrive: true } : ((opts && opts.forceDrive) ? { forceDrive: true } : undefined);
+        return loadLibIndexFromDrive(loadOpts).then(function (res) {
             if (!res || !res.ok || !res.data) {
                 return { ok: false, error: (res && res.error) || 'Chưa có Mục lục LIB_INDEX_V2 trên Drive.' };
             }
@@ -4795,7 +4806,8 @@
                 topics: matched,
                 allTopics: enrichedAll,
                 folders: allFolders,
-                updatedAt: idxData.updatedAt || 0
+                updatedAt: idxData.updatedAt || 0,
+                source: (opts && opts.scanDrive) ? 'drive_scan' : ((res && res.fromFirebase) ? 'firebase' : 'drive')
             };
         }).catch(function (err) {
             return { ok: false, error: (err && err.message) || String(err) };
@@ -4918,24 +4930,22 @@
     }
 
     function pullSelectedTopicsFromDrive(topicIds, onProgress, targetFolderId, options) {
+        if (isGuestSandboxActive()) return Promise.resolve({ ok: false, error: 'Đang ở Chế độ Khách (hộp cát) — không kéo đề từ Drive.' });
         if (!isGasEnabled()) return Promise.resolve({ ok: false, error: 'Chưa gắn link Apps Script.' });
         var ids = (Array.isArray(topicIds) ? topicIds : []).map(function (id) { return String(id || ''); }).filter(Boolean);
         if (!ids.length) return Promise.resolve({ ok: false, error: 'Chưa chọn đề nào để kéo từ Drive.' });
+        if (_manualSyncLock) {
+            return Promise.resolve({ ok: false, busy: true, error: 'Đang có thao tác ' + _manualSyncLock + ' chạy, vui lòng đợi hoàn tất rồi thử lại.' });
+        }
+        _manualSyncLock = 'kéo đề';
+        var releasePullLock = function () { if (_manualSyncLock === 'kéo đề') _manualSyncLock = ''; };
 
         var providedDriveFolderMap = (options && options.driveFolderIdMap && typeof options.driveFolderIdMap === 'object') ? options.driveFolderIdMap : {};
-        return Promise.all([
-            loadLibIndexFromDrive({ forceDrive: true }).catch(function () { return null; }),
-            loadPubIndexFromDrive(true, true).catch(function () { return null; })
-        ]).then(function (pairRes) {
-            var idxRes = pairRes[0];
-            var pubRes = pairRes[1];
-            var pubTopicMap = {};
-            var hasPubTruth = !!(pubRes && pubRes.ok && pubRes.data && Array.isArray(pubRes.data.topics));
-            if (hasPubTruth) {
-                pubRes.data.topics.forEach(function (pt) {
-                    if (pt && pt.id) pubTopicMap[String(pt.id)] = pt;
-                });
-            }
+        var preloaded = (options && options.preloadedIndex && Array.isArray(options.preloadedIndex.topics)) ? options.preloadedIndex : null;
+        var idxPromise = preloaded
+            ? Promise.resolve({ ok: true, data: preloaded })
+            : loadLibIndexFromDrive().catch(function () { return null; });
+        return idxPromise.then(function (idxRes) {
             var rFolders = (idxRes && idxRes.ok && idxRes.data && Array.isArray(idxRes.data.folders)) ? idxRes.data.folders : [];
             var idxTopicFolderMap = {};
             var idxTopicMetaMap = {};
@@ -5023,20 +5033,24 @@
                     var existing = idx >= 0 ? list[idx] : null;
                     var resolvedFolderId = (targetFolderId ? String(targetFolderId) : '') || idxTopicFolderMap[String(pt.id)] || (existing && existing.folderId) || pt.folderId || '';
                     if (resolvedFolderId) pt.folderId = resolvedFolderId;
+                    var rtMeta = idxTopicMetaMap[String(pt.id)] || {};
                     var preserveLocalPub = !(options && options.preserveLocalPublished === false);
-                    var pubTruth = hasPubTruth ? pubTopicMap[String(pt.id)] : null;
                     if (existing && preserveLocalPub) {
                         pt.isPublished = !!existing.isPublished;
                         if (existing.publishScope !== undefined) pt.publishScope = existing.publishScope;
-                    } else if (hasPubTruth) {
-                        pt.isPublished = !!pubTruth;
-                        if (pubTruth && pubTruth.publishScope !== undefined) {
-                            pt.publishScope = pubTruth.publishScope;
-                        } else if (!pubTruth) {
+                    } else {
+                        // [MT-96a] 1 nguồn sự thật duy nhất LIB_INDEX_V2 (khớp 100% với hộp thoại so sánh)
+                        if (rtMeta.isPublished !== undefined) {
+                            pt.isPublished = !!rtMeta.isPublished;
+                        } else {
+                            pt.isPublished = !!pt.isPublished;
+                        }
+                        if (rtMeta.publishScope !== undefined) {
+                            pt.publishScope = rtMeta.publishScope;
+                        } else if (!pt.isPublished) {
                             pt.publishScope = { mode: 'grades', grades: [pt.grade || 'Lớp 10'], classIds: [], classNames: [] };
                         }
                     }
-                    var rtMeta = idxTopicMetaMap[String(pt.id)] || {};
                     pt._pulledRemoteUpdatedAt = Math.max(Number(rtMeta.updatedAt || 0), Number(pt.updatedAt || 0), 1);
                     pt._pulledBaseUpdatedAt = Number(pt.updatedAt || 0);
                     pt._pulledRemoteHash = String(rtMeta.contentHash || rtMeta.syncHash || computeTopicContentHash(pt) || '');
@@ -5064,6 +5078,12 @@
                 return outRes;
             });
             });
+        }).then(function (finalRes) {
+            releasePullLock();
+            return finalRes;
+        }, function (err) {
+            releasePullLock();
+            return { ok: false, error: (err && err.message) || String(err) };
         });
     }
 
@@ -6686,6 +6706,7 @@
 
     function syncTeacherPubStatusFromDrive() {
         try {
+            if (isGuestSandboxActive()) return Promise.resolve({ skipped: true, guest: true });
             if (_teacherPubSyncedOnce || _teacherPubSyncRunning) return Promise.resolve({ skipped: true });
             if (typeof window !== 'undefined' && window.LTDLibBridge && typeof window.LTDLibBridge.getVar === 'function' && window.LTDLibBridge.getVar('isStudentMode') === true) {
                 return Promise.resolve({ skipped: true });
@@ -6694,10 +6715,10 @@
             if (!pool.length && !isGasEnabled()) return Promise.resolve({ skipped: true });
             _teacherPubSyncRunning = true;
 
-            function applyPubMapToTeacher(pubData) {
-                if (!pubData || !Array.isArray(pubData.topics)) return false;
-                var pubMap = {};
-                pubData.topics.forEach(function (pt) { if (pt && pt.id) pubMap[String(pt.id)] = pt; });
+            function applyLibIndexPubToTeacher(libData) {
+                if (!libData || !Array.isArray(libData.topics)) return false;
+                var libMap = {};
+                libData.topics.forEach(function (rt) { if (rt && rt.id) libMap[String(rt.id)] = rt; });
                 var outbox = {};
                 getTopicOutbox().forEach(function (id) { outbox[String(id)] = true; });
                 var cur = getGlobalVarSafe('savedTopics', []);
@@ -6707,14 +6728,15 @@
                     if (!t || !t.id) return t;
                     var tid = String(t.id);
                     if (outbox[tid]) return t;
-                    var pt = pubMap[tid];
-                    var targetPub = !!pt;
+                    var rt = libMap[tid];
+                    if (!rt || rt.isPublished === undefined) return t;
+                    var targetPub = !!rt.isPublished;
                     var normG = inferGradeFromFolderPath(t);
                     var defScope = normG ? { mode: 'grades', grades: [normG], classIds: [], classNames: [] } : (t.publishScope || { mode: 'grades', grades: ['Lớp 12'], classIds: [], classNames: [] });
-                    var ptSc = pt && pt.publishScope;
-                    var targetScope = (ptSc && ptSc.mode && ptSc.mode !== 'all') ? ptSc : (normG ? defScope : (ptSc || defScope));
+                    var rtSc = rt.publishScope;
+                    var targetScope = (rtSc && rtSc.mode && rtSc.mode !== 'all') ? rtSc : (t.publishScope || defScope);
                     var samePub = (!!t.isPublished === targetPub);
-                    var sameScope = !pt || (JSON.stringify(t.publishScope || { mode: 'all' }) === JSON.stringify(targetScope));
+                    var sameScope = !rtSc || (JSON.stringify(t.publishScope || { mode: 'all' }) === JSON.stringify(targetScope));
                     if (samePub && sameScope) return t;
                     changed = true;
                     return Object.assign({}, t, { isPublished: targetPub, publishScope: targetScope });
@@ -6727,19 +6749,10 @@
                 return changed;
             }
 
-            return readFromFbPoolFast('pub_index.json', pool.length || 2, function (d) {
-                return d && Array.isArray(d.topics);
-            }).then(function (fbRes) {
-                if (fbRes && fbRes.ok && fbRes.data) {
-                    applyPubMapToTeacher(fbRes.data);
-                }
-                if (isGasEnabled()) {
-                    return getFromBalancedGas('getPubIndex').then(function (gasRes) {
-                        if (gasRes && gasRes.ok && gasRes.data && Array.isArray(gasRes.data.topics)) {
-                            applyPubMapToTeacher(gasRes.data);
-                            try { syncPubIndexToFbPool(gasRes.data); } catch (e) {}
-                        }
-                    }).catch(function () {});
+            // [MT-96a] Đọc 1 nguồn sự thật duy nhất LIB_INDEX_V2 (Firebase REST trước, tự lùi Drive nếu lỗi — 0 lượt GAS getPubIndex khi F5)
+            return loadLibIndexFromDrive().then(function (idxRes) {
+                if (idxRes && idxRes.ok && idxRes.data) {
+                    applyLibIndexPubToTeacher(idxRes.data);
                 }
             }).then(function () {
                 var curCheck = getGlobalVarSafe('savedTopics', []);
