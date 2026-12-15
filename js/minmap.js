@@ -2892,6 +2892,11 @@
             var bd = $('#mm-push-backdrop');
             if (bd) bd.classList.add('hidden');
         }
+        function normalizeDeckTitle(str) {
+            var s = String(str || '');
+            if (typeof s.normalize === 'function') s = s.normalize('NFC');
+            return s.replace(/^📘\s*/, '').replace(/\s+/g, ' ').trim().toLowerCase();
+        }
         function pushDeckToLibrary() {
             var deck = getActiveDeck();
             if (!deck || (!deck.slides.length && !deck.hsSlides.length)) {
@@ -2899,13 +2904,39 @@
                 return null;
             }
             var customName = ($('#mm-push-title') && $('#mm-push-title').value.trim()) || deck.name;
-            deck.name = customName;
-            saveDecksMeta();
             var gVal = ($('#mm-dest-grade') && $('#mm-dest-grade').value) || 'Lớp 12';
             var grade = gVal === 'ALL' ? 'Lớp 12' : gVal;
+            var folderId = ($('#mm-dest-folder') && $('#mm-dest-folder').value) || null;
+            var existingList = getLibTopicsList();
+            var linkedTopic = deck.linkedTopicId
+                ? (existingList.find(function (t) { return t && String(t.id) === String(deck.linkedTopicId); }) || null)
+                : null;
+            var targetTopicId = linkedTopic ? String(linkedTopic.id) : ('mm_deck_' + deck.id);
+            var existingTopic = linkedTopic || (existingList.find(function (t) { return t && String(t.id) === targetTopicId; }) || null);
+            if (!existingTopic) {
+                var normTargetName = normalizeDeckTitle(customName);
+                var normTargetFolder = folderId || null;
+                var dupTopic = existingList.find(function (t) {
+                    if (!t || t.isMinMapDeck !== true) return false;
+                    if (String(t.id) === targetTopicId) return false;
+                    if ((t.folderId || null) !== normTargetFolder) return false;
+                    return normalizeDeckTitle(t.title || t.subtitle || '') === normTargetName;
+                }) || null;
+                if (dupTopic) {
+                    var qCount = Array.isArray(dupTopic.questions) ? dupTopic.questions.length : 0;
+                    var confirmMsg = 'Thư mục này đã có bài giảng MinMap cùng tên "' + customName + '" (' + qCount + ' slide).\n\n'
+                        + '• Bấm OK để GHI ĐÈ cập nhật vào bài cũ này (tránh tạo 2 bài trùng nhau).\n'
+                        + '• Bấm Hủy để dừng lại và đổi tên khác nếu muốn lưu thành bài riêng.';
+                    var okOverwrite = (typeof global.confirm === 'function') ? global.confirm(confirmMsg) : true;
+                    if (!okOverwrite) return null;
+                    targetTopicId = String(dupTopic.id);
+                    existingTopic = dupTopic;
+                    deck.linkedTopicId = targetTopicId;
+                }
+            }
+            deck.name = customName;
             deck.grade = grade;
             saveDecksMeta();
-            var folderId = ($('#mm-dest-folder') && $('#mm-dest-folder').value) || null;
             var now = Date.now();
             var rawMarkdown = ($('#markdown-editor') && $('#markdown-editor').value) ? String($('#markdown-editor').value) : (deck.minMapMarkdown || '');
             var pushBtn = $('#mm-push-confirm-btn');
@@ -2920,9 +2951,6 @@
                     if (origBtnText) pushBtn.textContent = origBtnText;
                 }
             };
-            var targetTopicId = 'mm_deck_' + deck.id;
-            var existingList = getLibTopicsList();
-            var existingTopic = existingList.find(function (t) { return t && String(t.id) === targetTopicId; }) || null;
             var unifiedTopic = {
                 id: targetTopicId,
                 subtitle: '📘 ' + customName,
