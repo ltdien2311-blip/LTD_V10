@@ -4151,6 +4151,7 @@
         savePubIndex: true,
         saveTopicToDrive: true,
         saveImageToDrive: true,
+        saveImageBatchToDrive: true,
         saveFileToDrive: true,
         deleteFileFromDrive: true,
         pruneDriveTopics: true,
@@ -4186,8 +4187,9 @@
             if (!r || !r.ok) {
                 return { ok: false, error: (r && r.error) || 'Không kết nối được Link GAS #1.' };
             }
-            var ver1Ok = (r.gasVersion === REQUIRED_PRIMARY_GAS_VERSION);
-            var ver2Ok = (!url2 || !r2 || !r2.ok) ? true : (r2.gasVersion === REQUIRED_PRIMARY_GAS_VERSION);
+            var isAcceptedVer = function (v) { return v === REQUIRED_PRIMARY_GAS_VERSION || v === 'v20.4'; };
+            var ver1Ok = isAcceptedVer(r.gasVersion);
+            var ver2Ok = (!url2 || !r2 || !r2.ok) ? true : isAcceptedVer(r2.gasVersion);
             var verOk = ver1Ok && ver2Ok;
             _primaryVerCache = {
                 url: url,
@@ -4452,6 +4454,80 @@
         return getFromPrimaryGas('getImageFromDrive', params);
     }
 
+    // [MT-96b] Đẩy ảnh theo gói (6 ảnh/gói), tự lùi về đẩy lẻ nếu GAS là bản v20.3 cũ
+    function saveImageBatchToDrive(items) {
+        var list = Array.isArray(items) ? items.filter(function (x) { return x && x.imageId && x.dataUrl; }) : [];
+        if (!list.length) return Promise.resolve({ ok: true, results: [], savedCount: 0, failedCount: 0 });
+        var BATCH_SIZE = 6;
+        var allResults = [];
+        var savedCount = 0;
+        var failedCount = 0;
+        var chain = Promise.resolve();
+
+        function fallbackSingle(slice) {
+            return Promise.all(slice.map(function (it) {
+                if (it.deckId) {
+                    return postToPrimaryGas({
+                        action: 'saveMinMapImageToDrive',
+                        deckId: String(it.deckId),
+                        deckName: String(it.deckName || 'BaiGiang'),
+                        grade: String(it.grade || ''),
+                        imageId: String(it.imageId),
+                        dataUrl: String(it.dataUrl)
+                    }, 1).then(function (r) {
+                        return Object.assign({ imageId: it.imageId }, r || { ok: false });
+                    }).catch(function () { return { imageId: it.imageId, ok: false }; });
+                }
+                return saveImageToDrive(it.imageId, it.dataUrl, it).then(function (r) {
+                    return Object.assign({ imageId: it.imageId }, r || { ok: false });
+                }).catch(function () { return { imageId: it.imageId, ok: false }; });
+            }));
+        }
+
+        for (var i = 0; i < list.length; i += BATCH_SIZE) {
+            (function (slice) {
+                chain = chain.then(function () {
+                    return postToPrimaryGas({
+                        action: 'saveImageBatchToDrive',
+                        items: slice
+                    }, 1).then(function (res) {
+                        if (res && res.ok && Array.isArray(res.results)) {
+                            res.results.forEach(function (r) {
+                                allResults.push(r);
+                                if (r && r.ok) savedCount++; else failedCount++;
+                            });
+                            return;
+                        }
+                        var errMsg = String((res && res.error) || '');
+                        if (!res || /không hỗ trợ|Action POST|hành động/i.test(errMsg) || !Array.isArray(res.results)) {
+                            return fallbackSingle(slice).then(function (fbList) {
+                                fbList.forEach(function (r) {
+                                    allResults.push(r);
+                                    if (r && r.ok) savedCount++; else failedCount++;
+                                });
+                            });
+                        }
+                        slice.forEach(function (it) {
+                            failedCount++;
+                            allResults.push({ imageId: it.imageId, ok: false, error: errMsg || 'Lỗi đẩy gói ảnh.' });
+                        });
+                    }).catch(function () {
+                        return fallbackSingle(slice).then(function (fbList) {
+                            fbList.forEach(function (r) {
+                                allResults.push(r);
+                                if (r && r.ok) savedCount++; else failedCount++;
+                            });
+                        });
+                    });
+                });
+            })(list.slice(i, i + BATCH_SIZE));
+        }
+
+        return chain.then(function () {
+            return { ok: savedCount > 0 || failedCount === 0, results: allResults, savedCount: savedCount, failedCount: failedCount };
+        });
+    }
+
     // [MT-18B] Outbox hang doi + Day/Keo theo lo 10 de/luot + Lazy-load may moi
     var LS_GAS_TOPIC_OUTBOX = 'matrix_gas_topic_outbox_v1';
     var TOPIC_BATCH_SIZE = 10;
@@ -4620,14 +4696,18 @@
 
     function pushSingleTopicWithImages(t) {
         if (!t || !t.id) return Promise.resolve({ ok: false, images: 0 });
-        var imgTasks = [];
+        var batchItems = [];
         if (Array.isArray(t.questions)) {
             t.questions.forEach(function (q, idx) {
                 if (q && q.obsSlideData && /^data:image\//i.test(q.obsSlideData)) {
                     var imgId = q.obsSlideKey || (t.id + '_q_' + idx);
-                    imgTasks.push({
-                        id: imgId,
-                        promise: saveImageToDrive(imgId, q.obsSlideData, { topicId: t.id, topicTitle: t.subtitle || t.title || 'DeThi', grade: t.grade || '' })
+                    batchItems.push({
+                        imageId: imgId,
+                        dataUrl: q.obsSlideData,
+                        topicId: t.id,
+                        driveFolderId: t.driveFolderId || '',
+                        topicTitle: t.subtitle || t.title || 'DeThi',
+                        grade: t.grade || ''
                     });
                 }
             });
@@ -4636,15 +4716,19 @@
             t.hsSlideKeys.forEach(function (k, idx) {
                 if (k && k.dataUrl && /^data:image\//i.test(k.dataUrl)) {
                     var hId = k.id || (t.id + '_hs_' + idx);
-                    imgTasks.push({
-                        id: hId,
-                        promise: saveImageToDrive(hId, k.dataUrl, { topicId: t.id, topicTitle: t.subtitle || t.title || 'DeThi', grade: t.grade || '' })
+                    batchItems.push({
+                        imageId: hId,
+                        dataUrl: k.dataUrl,
+                        topicId: t.id,
+                        driveFolderId: t.driveFolderId || '',
+                        topicTitle: t.subtitle || t.title || 'DeThi',
+                        grade: t.grade || ''
                     });
                 }
             });
         }
-        var preUpload = imgTasks.length
-            ? Promise.all(imgTasks.map(function (it) { return it.promise.catch(function () { return { ok: false }; }); }))
+        var preUpload = batchItems.length
+            ? saveImageBatchToDrive(batchItems).then(function (br) { return (br && Array.isArray(br.results)) ? br.results : []; })
             : Promise.resolve([]);
         return preUpload.then(function (resList) {
             var okMap = {};
@@ -4652,7 +4736,8 @@
             resList.forEach(function (r, idx) {
                 if (r && r.ok) {
                     okImgs++;
-                    if (imgTasks[idx] && imgTasks[idx].id) okMap[imgTasks[idx].id] = true;
+                    var idKey = (r.imageId) || (batchItems[idx] && batchItems[idx].imageId);
+                    if (idKey) okMap[idKey] = true;
                 }
             });
             var topicForDrive = t;
@@ -7124,6 +7209,7 @@
         saveTopicToDrive: saveTopicToDrive,
         loadTopicFromDrive: loadTopicFromDrive,
         saveImageToDrive: saveImageToDrive,
+        saveImageBatchToDrive: saveImageBatchToDrive,
         loadImageFromDrive: loadImageFromDrive,
         fetchMinMapImageWithRetry: fetchMinMapImageWithRetry,
         saveFileToDrive: function (fileId, dataUrl, opts) {

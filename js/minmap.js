@@ -2898,7 +2898,23 @@
                 return false;
             }
             var firstMd = t.minMapMarkdown || '';
-            var d = getActiveDeck();
+            var rawTid = String(t.id || topicId || '');
+            var targetDeckId = rawTid.indexOf('mm_deck_') === 0 ? rawTid.slice(8) : rawTid;
+            loadDecksMeta();
+            var d = _deckState.decks.find(function (x) { return x && String(x.id) === targetDeckId; });
+            if (!d) {
+                d = {
+                    id: targetDeckId,
+                    name: String(t.title || 'Bài giảng').replace(/\s*[—-]\s*(Slide GV|Phiếu học tập)\s*$/i, '').trim() || 'Bài giảng',
+                    grade: t.grade || 'Lớp 12',
+                    slides: [],
+                    hsSlides: [],
+                    minMapMarkdown: String(firstMd),
+                    updatedAt: Date.now()
+                };
+                _deckState.decks.push(d);
+            }
+            _deckState.activeId = d.id;
             if (d) {
                 d.minMapMarkdown = String(firstMd);
                 if (t.title) d.name = String(t.title).replace(/\s*[—-]\s*(Slide GV|Phiếu học tập)\s*$/i, '').trim() || d.name;
