@@ -527,7 +527,7 @@
         var cols = (student && cards.length === 1) ? [cards, []] : (state.swapCols ? [rightCards, leftCards] : [leftCards, rightCards]);
 
         var bFs = student ? Math.round(state.studentBodyFs * 1.54) : Math.round(state.teacherBodyFs * 1.1);
-        var html = '<div class="vp-banner vp-shape">' + renderMathText(model.title.replace(/==/g, '') || 'Sơ đồ tư duy') + '</div>';
+        var html = '<div class="vp-banner vp-shape"><span class="vp-banner-text">' + renderMathText(model.title.replace(/==/g, '') || 'Sơ đồ tư duy') + '</span></div>';
         html += '<div class="vp-cols-grid' + (student && cards.length === 1 ? ' single-col' : '') + '">';
         html += '<div class="vp-col-stack">' + cols[0].map(function (c) { return renderCardHtml(c, cards.indexOf(c), student, colorState, opts); }).join('') + '</div>';
         if (!student) {
@@ -794,6 +794,7 @@
             parts.push("@font-face{font-family:'" + f + "';font-style:normal;font-weight:700;src:local('" + f + " Bold'),local('" + compact + "-Bold'),local('" + f + "');}");
         });
         parts.push(".katex-mathml{display:none!important;}.hidden{display:none!important;}");
+        parts.push(".vp-banner .vp-banner-text{display:inline-block;max-width:100%;text-align:center;}.vp-banner .katex,.vp-box-title .katex{font-size:1.02em!important;font-weight:700!important;color:inherit!important;line-height:1.15!important;vertical-align:baseline!important;white-space:nowrap;}.vp-banner .katex *,.vp-box-title .katex *{color:inherit!important;font-weight:inherit;}");
         if (typeof global.OBS_FONT_CSS === "string" && global.OBS_FONT_CSS.trim()) {
             parts.push(global.OBS_FONT_CSS);
         }

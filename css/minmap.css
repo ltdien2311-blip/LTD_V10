@@ -1129,3 +1129,24 @@
     background: rgba(37, 99, 235, 0.06);
     border-radius: 4px;
 }
+
+/* [MT-97b] Dong bo hien thi LaTeX tren Tieu de (Ban GV, Ban HS & Xuat anh) */
+#minmap-modal .vp-banner .vp-banner-text {
+    display: inline-block;
+    max-width: 100%;
+    text-align: center;
+}
+#minmap-modal .vp-banner .katex,
+#minmap-modal .vp-box-title .katex {
+    font-size: 1.02em !important;
+    font-weight: 700 !important;
+    color: inherit !important;
+    line-height: 1.15 !important;
+    vertical-align: baseline !important;
+    white-space: nowrap;
+}
+#minmap-modal .vp-banner .katex *,
+#minmap-modal .vp-box-title .katex * {
+    color: inherit !important;
+    font-weight: inherit;
+}
