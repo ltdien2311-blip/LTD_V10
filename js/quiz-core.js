@@ -13581,7 +13581,6 @@ const COLS = 24;
                 '    <div style="display:flex;flex-wrap:wrap;gap:6px;">' +
                 '      <button type="button" id="lfs-sel-all" style="padding:5px 10px;border-radius:8px;border:1px solid #cbd5e1;background:#f8fafc;font-size:12px;font-weight:700;cursor:pointer;">✓ Chọn tất cả (đang lọc)</button>' +
                 '      <button type="button" id="lfs-sel-none" style="padding:5px 10px;border-radius:8px;border:1px solid #cbd5e1;background:#f8fafc;font-size:12px;font-weight:700;cursor:pointer;">Bỏ chọn</button>' +
-                '      <button type="button" id="lfs-deep-scan" title="Chỉ dùng khi nghi ngờ mục lục nhanh chưa khớp với Drive" style="padding:5px 10px;border-radius:8px;border:1px solid #93c5fd;background:#eff6ff;color:#1d4ed8;font-size:12px;font-weight:700;cursor:pointer;">🔄 Quét sâu Drive</button>' +
                 '    </div>' +
                 '    <span id="lfpush-vis-count" style="font-size:11px;font-weight:700;color:#64748b;"></span>' +
                 '  </div>' +
@@ -13968,16 +13967,14 @@ const COLS = 24;
                 '    <button type="button" class="lfs-lf-btn" data-lf="no_content" style="padding:4px 9px;border-radius:999px;border:1px solid #cbd5e1;background:#f8fafc;color:#334155;font-size:11px;font-weight:700;cursor:pointer;">Chưa có nội dung</button>' +
                 '  </div>' +
                 '  <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;">' +
-                '    <div style="display:flex;gap:8px;">' +
+                '    <div style="display:flex;flex-wrap:wrap;gap:8px;">' +
                 '      <button type="button" id="lfs-sel-all" style="padding:5px 10px;border-radius:8px;border:1px solid #cbd5e1;background:#f8fafc;font-size:12px;font-weight:700;cursor:pointer;">✓ Chọn tất cả (đang lọc)</button>' +
                 '      <button type="button" id="lfs-sel-none" style="padding:5px 10px;border-radius:8px;border:1px solid #cbd5e1;background:#f8fafc;font-size:12px;font-weight:700;cursor:pointer;">Bỏ chọn</button>' +
+                '      <button type="button" id="lfs-deep-scan" title="Chỉ dùng khi nghi ngờ mục lục nhanh chưa khớp với Drive" style="padding:5px 10px;border-radius:8px;border:1px solid #93c5fd;background:#eff6ff;color:#1d4ed8;font-size:12px;font-weight:700;cursor:pointer;">🔄 Quét sâu Drive</button>' +
                 '    </div>' +
                 '    <span id="lfs-visible-count" style="font-size:11px;font-weight:700;color:#64748b;"></span>' +
                 '  </div>' +
                 '  <div id="lfs-list" style="display:flex;flex-direction:column;gap:8px;overflow:auto;max-height:42vh;padding-right:4px;"></div>' +
-                '  <label style="display:flex;align-items:center;gap:7px;padding:7px 10px;border-radius:8px;background:#f0fdf4;border:1px solid #bbf7d0;font-size:12px;font-weight:700;color:#166534;cursor:pointer;">' +
-                '    <input type="checkbox" id="lfs-preserve-pub" style="width:16px;height:16px;"> Giữ nguyên trạng thái Xuất bản/Chưa xuất bản riêng của máy này (bỏ tick = đồng bộ theo Drive)' +
-                '  </label>' +
                 '  <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:2px;">' +
                 '    <button type="button" id="lfs-cancel" style="padding:8px 14px;border-radius:10px;border:1px solid #cbd5e1;background:#f1f5f9;font-weight:800;cursor:pointer;">Đóng</button>' +
                 '    <button type="button" id="lfs-confirm" style="padding:8px 16px;border-radius:10px;border:none;background:linear-gradient(90deg,#0d9488,#059669);color:#fff;font-weight:800;cursor:pointer;">⬇️ Kéo các đề đã chọn (0)</button>' +
@@ -14208,8 +14205,7 @@ const COLS = 24;
                     stEl.textContent = '⚠️ Hãy tick chọn ít nhất 1 đề để kéo về máy.';
                     return;
                 }
-                var preservePubChk = dlg.querySelector('#lfs-preserve-pub');
-                var preserveLocalPub = preservePubChk ? !!preservePubChk.checked : true;
+                var preserveLocalPub = false;
                 btnOk.disabled = true;
                 stEl.style.color = '#1d4ed8'; stEl.style.background = '#eff6ff';
                 stEl.textContent = '⏳ Đang kéo ' + selectedIds.length + ' đề từ Drive...';
@@ -14237,7 +14233,7 @@ const COLS = 24;
                             stEl.textContent = '⚠️ ' + r.warning;
                         } else if (r && r.ok) {
                             stEl.style.color = '#047857'; stEl.style.background = '#ecfdf5';
-                            stEl.textContent = '✅ Đã kéo xong ' + (r.pulledCount || 0) + ' đề về thư mục! (Trạng thái Xuất bản máy: ' + (preserveLocalPub ? 'đã giữ nguyên' : 'đã lấy theo Drive') + ')';
+                            stEl.textContent = '✅ Đã kéo xong ' + (r.pulledCount || 0) + ' đề và đồng bộ trạng thái Xuất bản theo Drive!';
                         } else {
                             stEl.style.color = '#b91c1c'; stEl.style.background = '#fef2f2';
                             stEl.textContent = '❌ ' + ((r && r.error) || 'Lỗi kéo đề từ Drive');
