@@ -142,6 +142,91 @@
         } catch (e) { state.shortcuts = Object.assign({}, DEFAULT_PRESENT_SC); }
     }
 
+    // [MT-96c] Nạp ảnh Slide OBS 3 tầng (RAM -> IndexedDB -> Drive theo gói 5 ảnh) + đón đầu 1 + 4 slide kế tiếp
+    const _obsSlideMem = {};
+    function getObsSlideMeta() {
+        const t = state.topic || {};
+        const tid = t.id ? String(t.id) : '';
+        const did = tid.indexOf('mm_deck_') === 0 ? tid.slice(8) : '';
+        return {
+            topicId: tid,
+            driveFolderId: t.driveFolderId ? String(t.driveFolderId) : '',
+            deckId: did
+        };
+    }
+    async function prefetchObsSlides(startIdx, count) {
+        const qs = Array.isArray(state.questions) ? state.questions : [];
+        if (!qs.length) return _obsSlideMem;
+        const from = Math.max(0, Number(startIdx) || 0);
+        const lim = Math.max(1, Number(count) || 5);
+        const end = Math.min(qs.length, from + lim);
+        const meta = getObsSlideMeta();
+        const store = window.LTDMinMapObsStore || null;
+        const missing = [];
+        const seenMissing = {};
+
+        for (let i = from; i < end; i++) {
+            const q = qs[i];
+            if (!q || !q.obsSlideKey) continue;
+            const key = String(q.obsSlideKey);
+            if (_obsSlideMem[key]) continue;
+            if (q.obsSlideData) {
+                _obsSlideMem[key] = q.obsSlideData;
+                continue;
+            }
+            let idbUrl = '';
+            if (store && typeof store.getSlideDataUrl === 'function') {
+                try { idbUrl = await store.getSlideDataUrl(key); } catch (e) { idbUrl = ''; }
+            }
+            if (idbUrl) {
+                _obsSlideMem[key] = idbUrl;
+                continue;
+            }
+            if (!seenMissing[key]) {
+                seenMissing[key] = true;
+                missing.push({
+                    imageId: key,
+                    topicId: meta.topicId,
+                    driveFolderId: meta.driveFolderId,
+                    deckId: meta.deckId
+                });
+            }
+        }
+
+        if (!missing.length) return _obsSlideMem;
+        const gb = window.GasBridge || null;
+        if (gb && typeof gb.getImageBatchFromDrive === 'function') {
+            try {
+                const res = await gb.getImageBatchFromDrive(missing, meta);
+                const list = (res && Array.isArray(res.results)) ? res.results : [];
+                for (let j = 0; j < list.length; j++) {
+                    const r = list[j];
+                    const url = (r && r.ok && (r.dataUrl || (r.data && r.data.dataUrl))) || '';
+                    if (url && r.imageId) {
+                        _obsSlideMem[r.imageId] = url;
+                        if (store && typeof store.putSlideDataUrl === 'function') {
+                            try { await store.putSlideDataUrl(r.imageId, url); } catch (ePut) {}
+                        }
+                    }
+                }
+            } catch (eBatch) {}
+        } else if (gb && typeof gb.loadImageFromDrive === 'function') {
+            await Promise.all(missing.map(async function (it) {
+                try {
+                    const r = await gb.loadImageFromDrive(it.imageId, meta);
+                    const url = (r && r.ok && ((r.data && r.data.dataUrl) || r.dataUrl)) || '';
+                    if (url) {
+                        _obsSlideMem[it.imageId] = url;
+                        if (store && typeof store.putSlideDataUrl === 'function') {
+                            try { await store.putSlideDataUrl(it.imageId, url); } catch (ePut2) {}
+                        }
+                    }
+                } catch (eOne) {}
+            }));
+        }
+        return _obsSlideMem;
+    }
+
     function saveCfg() {
         try { localStorage.setItem(LS_KEY, JSON.stringify(state.cfg)); } catch (e) {}
     }
@@ -548,16 +633,22 @@
             if (gridEl && gridEl.classList) gridEl.classList.add('hidden');
             if (slideImg && slideImg.classList) {
                 slideImg.classList.remove('hidden');
-                if (q.obsSlideKey && window.LTDMinMapObsStore && typeof window.LTDMinMapObsStore.getSlideDataUrl === 'function') {
-                    if (q.obsSlideData) slideImg.src = q.obsSlideData;
-                    else slideImg.removeAttribute('src');
-                    window.LTDMinMapObsStore.getSlideDataUrl(q.obsSlideKey).then(function (url) {
-                        if (state.questions[state.idx] !== q) return;
-                        if (url) slideImg.src = url;
-                        else if (q.obsSlideData) slideImg.src = q.obsSlideData;
-                    }).catch(function () {
-                        if (q.obsSlideData && state.questions[state.idx] === q) slideImg.src = q.obsSlideData;
-                    });
+                if (q.obsSlideKey) {
+                    const cachedUrl = _obsSlideMem[q.obsSlideKey] || q.obsSlideData || '';
+                    if (cachedUrl) {
+                        _obsSlideMem[q.obsSlideKey] = cachedUrl;
+                        slideImg.src = cachedUrl;
+                        prefetchObsSlides(state.idx + 1, 4);
+                    } else {
+                        slideImg.removeAttribute('src');
+                        prefetchObsSlides(state.idx, 5).then(function () {
+                            if (state.questions[state.idx] !== q) return;
+                            const loadedUrl = _obsSlideMem[q.obsSlideKey] || q.obsSlideData || '';
+                            if (loadedUrl) slideImg.src = loadedUrl;
+                        }).catch(function () {
+                            if (q.obsSlideData && state.questions[state.idx] === q) slideImg.src = q.obsSlideData;
+                        });
+                    }
                 } else if (q.obsSlideData) {
                     slideImg.src = q.obsSlideData;
                 }
@@ -907,6 +998,11 @@
         const origIdx = state.idx;
         const entries = [];
         try {
+            // [MT-96c] Đón đầu tải trọn bộ ảnh Slide vào RAM/IndexedDB trước khi chụp 1920x1080 đóng gói .zip
+            if (state.questions.some(function (qq) { return qq && qq.obsSlideKey; })) {
+                setExpStatus('Đang tải trước ảnh Slide từ kho...', true);
+                await prefetchObsSlides(0, state.questions.length);
+            }
             for (let i = 0; i < state.questions.length; i++) {
                 setExpStatus(`Đang xuất câu ${i + 1}/${state.questions.length}...`, true);
                 state.idx = i;
@@ -1466,6 +1562,8 @@
     };
 
     window.OBS_V7 = {
+        prefetchObsSlides: prefetchObsSlides,
+        _getSlideMemCache: function () { return _obsSlideMem; },
         go: function (i) {
             if (!state.questions.length) return;
             closeVidBox();

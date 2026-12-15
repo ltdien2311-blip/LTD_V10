@@ -4528,6 +4528,116 @@
         });
     }
 
+    // [MT-96c] Tải ảnh theo gói (tối đa 5 ảnh/gói), chống gọi trùng in-flight, tự lùi về tải lẻ nếu GAS v20.3
+    var _imgBatchInflight = {};
+    function getImageBatchFromDrive(items, meta) {
+        meta = meta || {};
+        var rawList = Array.isArray(items) ? items : [];
+        var normalized = [];
+        var seenKey = {};
+        rawList.forEach(function (it) {
+            var obj = (typeof it === 'string') ? { imageId: it } : (it && typeof it === 'object' ? Object.assign({}, it) : null);
+            if (!obj || !obj.imageId) return;
+            obj.imageId = String(obj.imageId);
+            if (!obj.topicId && meta.topicId) obj.topicId = String(meta.topicId);
+            if (!obj.driveFolderId && meta.driveFolderId) obj.driveFolderId = String(meta.driveFolderId);
+            if (!obj.deckId && meta.deckId) obj.deckId = String(meta.deckId);
+            var k = obj.imageId + '|' + (obj.topicId || '') + '|' + (obj.deckId || '');
+            if (seenKey[k]) return;
+            seenKey[k] = true;
+            obj._inflightKey = k;
+            normalized.push(obj);
+        });
+        if (!normalized.length) return Promise.resolve({ ok: true, results: [], foundCount: 0, map: {} });
+
+        var BATCH_SIZE = 5;
+        var waitingPromises = [];
+        var toFetch = [];
+        normalized.forEach(function (item) {
+            if (_imgBatchInflight[item._inflightKey]) {
+                waitingPromises.push(_imgBatchInflight[item._inflightKey]);
+            } else {
+                toFetch.push(item);
+            }
+        });
+
+        function fallbackSingleGet(slice) {
+            return Promise.all(slice.map(function (it) {
+                return loadImageFromDrive(it.imageId, it).then(function (r) {
+                    var url = (r && r.ok && ((r.data && r.data.dataUrl) || r.dataUrl)) || '';
+                    return { imageId: it.imageId, ok: !!url, dataUrl: url, data: url ? { dataUrl: url } : null };
+                }).catch(function () {
+                    return { imageId: it.imageId, ok: false, dataUrl: '' };
+                });
+            }));
+        }
+
+        var fetchResolvers = {};
+        toFetch.forEach(function (item) {
+            var p = new Promise(function (resolve) {
+                fetchResolvers[item._inflightKey] = resolve;
+            });
+            _imgBatchInflight[item._inflightKey] = p;
+            waitingPromises.push(p);
+        });
+
+        var chain = Promise.resolve();
+        for (var i = 0; i < toFetch.length; i += BATCH_SIZE) {
+            (function (slice) {
+                var payloadItems = slice.map(function (it) {
+                    var p = { imageId: it.imageId };
+                    if (it.topicId) p.topicId = it.topicId;
+                    if (it.driveFolderId) p.driveFolderId = it.driveFolderId;
+                    if (it.deckId) p.deckId = it.deckId;
+                    return p;
+                });
+                chain = chain.then(function () {
+                    var reqBody = { action: 'getImageBatchFromDrive', items: payloadItems };
+                    if (meta.topicId) reqBody.topicId = String(meta.topicId);
+                    if (meta.driveFolderId) reqBody.driveFolderId = String(meta.driveFolderId);
+                    if (meta.deckId) reqBody.deckId = String(meta.deckId);
+                    return postToPrimaryGas(reqBody, 1).then(function (res) {
+                        if (res && res.ok && Array.isArray(res.results)) {
+                            return res.results.map(function (r) {
+                                var url = (r && r.ok && ((r.data && r.data.dataUrl) || r.dataUrl)) || '';
+                                return { imageId: String((r && r.imageId) || ''), ok: !!(r && r.ok && url), dataUrl: url, data: (r && r.data) || (url ? { dataUrl: url } : null) };
+                            });
+                        }
+                        var errMsg = String((res && res.error) || '');
+                        if (!res || /không hỗ trợ|Action POST|hành động/i.test(errMsg) || !Array.isArray(res.results)) {
+                            return fallbackSingleGet(slice);
+                        }
+                        return slice.map(function (it) { return { imageId: it.imageId, ok: false, dataUrl: '' }; });
+                    }).catch(function () {
+                        return fallbackSingleGet(slice);
+                    }).then(function (sliceResults) {
+                        var byId = {};
+                        (Array.isArray(sliceResults) ? sliceResults : []).forEach(function (r) {
+                            if (r && r.imageId) byId[String(r.imageId)] = r;
+                        });
+                        slice.forEach(function (it) {
+                            var out = byId[it.imageId] || { imageId: it.imageId, ok: false, dataUrl: '' };
+                            if (fetchResolvers[it._inflightKey]) fetchResolvers[it._inflightKey](out);
+                            delete _imgBatchInflight[it._inflightKey];
+                        });
+                    });
+                });
+            })(toFetch.slice(i, i + BATCH_SIZE));
+        }
+
+        return Promise.all(waitingPromises).then(function (allRes) {
+            var foundCount = 0;
+            var map = {};
+            allRes.forEach(function (r) {
+                if (r && r.ok && r.dataUrl) {
+                    foundCount++;
+                    map[r.imageId] = r.dataUrl;
+                }
+            });
+            return { ok: true, results: allRes, foundCount: foundCount, map: map };
+        });
+    }
+
     // [MT-18B] Outbox hang doi + Day/Keo theo lo 10 de/luot + Lazy-load may moi
     var LS_GAS_TOPIC_OUTBOX = 'matrix_gas_topic_outbox_v1';
     var TOPIC_BATCH_SIZE = 10;
@@ -4592,6 +4702,22 @@
         return h.toString(36);
     }
 
+    // [MT-96c] Chuẩn hóa hsSlideKeys & questions khi tính hash để bản cục bộ đã xả base64 khớp 100% bản Drive
+    function normalizeHsKeysForHash(arr) {
+        if (!Array.isArray(arr)) return [];
+        return arr.map(function (k) {
+            if (!k || typeof k !== 'object' || !k.id) return k;
+            return Object.assign({}, k, { dataUrl: '' });
+        });
+    }
+    function normalizeQuestionsForHash(arr) {
+        if (!Array.isArray(arr)) return [];
+        return arr.map(function (q) {
+            if (!q || typeof q !== 'object' || !q.obsSlideKey) return q;
+            return Object.assign({}, q, { obsSlideData: '' });
+        });
+    }
+
     function computeTopicSyncHash(t) {
         if (!t || typeof t !== 'object') return '';
         var img = String(t.minMapImgDataUrl || '');
@@ -4612,8 +4738,8 @@
             isMinMapDeck: !!t.isMinMapDeck,
             minMapRole: t.minMapRole || '',
             minMapMarkdown: String(t.minMapMarkdown || ''),
-            hsSlideKeys: Array.isArray(t.hsSlideKeys) ? t.hsSlideKeys : [],
-            questions: Array.isArray(t.questions) ? t.questions : [],
+            hsSlideKeys: normalizeHsKeysForHash(t.hsSlideKeys),
+            questions: normalizeQuestionsForHash(t.questions),
             imgSig: imgSig
         });
         return core.length + '_' + fnv1a32(core);
@@ -4636,8 +4762,8 @@
             isMinMapDeck: !!t.isMinMapDeck,
             minMapRole: t.minMapRole || '',
             minMapMarkdown: String(t.minMapMarkdown || ''),
-            hsSlideKeys: Array.isArray(t.hsSlideKeys) ? t.hsSlideKeys : [],
-            questions: Array.isArray(t.questions) ? t.questions : [],
+            hsSlideKeys: normalizeHsKeysForHash(t.hsSlideKeys),
+            questions: normalizeQuestionsForHash(t.questions),
             imgSig: imgSig
         });
         return core.length + '_' + fnv1a32(core);
@@ -4900,12 +5026,18 @@
     }
 
     function pushSelectedTopicsToDrive(topicIds, onProgress) {
+        if (isGuestSandboxActive()) return Promise.resolve({ ok: false, error: 'Đang ở Chế độ Khách (hộp cát) — không đẩy đề lên Drive.' });
         if (!isGasEnabled()) return Promise.resolve({ ok: false, error: 'Chưa gắn link Apps Script.' });
         var idSet = {};
         (Array.isArray(topicIds) ? topicIds : []).forEach(function (id) { if (id) idSet[String(id)] = true; });
         var allLocal = getGlobalVarSafe('savedTopics', []);
         var selectedTopics = (Array.isArray(allLocal) ? allLocal : []).filter(function (t) { return t && t.id && idSet[String(t.id)]; });
         if (!selectedTopics.length) return Promise.resolve({ ok: false, error: 'Chưa chọn đề nào để đẩy lên Drive.' });
+        if (_manualSyncLock) {
+            return Promise.resolve({ ok: false, busy: true, error: 'Đang có thao tác ' + _manualSyncLock + ' chạy, vui lòng đợi hoàn tất rồi thử lại.' });
+        }
+        _manualSyncLock = 'đẩy đề';
+        var releasePushLock = function () { if (_manualSyncLock === 'đẩy đề') _manualSyncLock = ''; };
 
         var localFolders = getGlobalVarSafe('libraryFolders', []);
         if ((!localFolders || !localFolders.length) && typeof window !== 'undefined' && window.LTDLibBridge && typeof window.LTDLibBridge.getFolders === 'function') localFolders = window.LTDLibBridge.getFolders();
@@ -5011,6 +5143,12 @@
                     });
                 });
             });
+        }).then(function (finalRes) {
+            releasePushLock();
+            return finalRes;
+        }, function (err) {
+            releasePushLock();
+            throw err;
         });
     }
 
@@ -6090,14 +6228,14 @@
         try { localStorage.setItem(LS_MM_UPLOADED_IMGS, JSON.stringify(map || {})); } catch (e) {}
     }
 
+    // [MT-96c] Hợp nhất tải ảnh MinMap qua lõi loadImageFromDrive dùng chung (vẫn hỗ trợ dự phòng Vùng 2 GAS cũ)
     function fetchMinMapImageWithRetry(imageId, deckId, retriesLeft) {
-        var action = deckId ? 'getMinMapDeckImageFromDrive' : 'getImageFromDrive';
-        var params = deckId ? { deckId: String(deckId), imageId: String(imageId) } : { imageId: String(imageId) };
-        return getFromPrimaryGas(action, params).then(function (ir) {
+        var meta = deckId ? { deckId: String(deckId) } : undefined;
+        return loadImageFromDrive(imageId, meta).then(function (ir) {
             var imgUrl = (ir && ir.data && ir.data.dataUrl) || (ir && ir.dataUrl) || '';
             if (ir && ir.ok && imgUrl) return { ok: true, dataUrl: imgUrl };
             if (deckId) {
-                return getFromPrimaryGas('getImageFromDrive', { imageId: String(imageId) }).then(function (ir2) {
+                return getFromPrimaryGas('getMinMapDeckImageFromDrive', { deckId: String(deckId), imageId: String(imageId) }).then(function (ir2) {
                     var imgUrl2 = (ir2 && ir2.data && ir2.data.dataUrl) || (ir2 && ir2.dataUrl) || '';
                     if (ir2 && ir2.ok && imgUrl2) return { ok: true, dataUrl: imgUrl2 };
                     return { ok: false };
@@ -6208,46 +6346,66 @@
 
         var doneImgs = 0;
         var imgChain = verifyChain.then(function () {
+            // [MT-96c] Đẩy ảnh dự phòng Vùng 2 theo gói 6 ảnh/lần qua saveImageBatchToDrive (tự lùi về saveMinMapImageToDrive nếu GAS cũ)
             var totalImgs = allSlides.length;
+            var BATCH_UPLOAD = 6;
             var batchChain = Promise.resolve();
-            for (var i = 0; i < totalImgs; i += IMG_BATCH) {
+            for (var i = 0; i < totalImgs; i += BATCH_UPLOAD) {
                 (function (slice) {
                     batchChain = batchChain.then(function () {
                         return Promise.all(slice.map(function (sl) {
                             return Promise.resolve(typeof getSlideDataUrlFn === 'function' ? getSlideDataUrlFn(sl.id) : '').then(function (url) {
-                                if (!url || String(url).indexOf('data:image/') !== 0) return { ok: false };
+                                if (!url || String(url).indexOf('data:image/') !== 0) return null;
                                 var cacheKey = sl.deckId + ':' + sl.id;
                                 var sig = quickImgSig(url);
                                 var rDeck = remoteDeckImgs[sl.deckId];
                                 var existsOnDrive = !!(rDeck && rDeck.exists && (!rDeck.hasImgList || rDeck.imgs[String(sl.id)]));
                                 if (sig && uploadedCache[cacheKey] === sig && existsOnDrive) {
                                     skippedImgs++;
-                                    return { ok: true, skipped: true };
+                                    return null;
                                 }
-                                return postToPrimaryGas({
-                                    action: 'saveMinMapImageToDrive',
+                                return {
                                     deckId: sl.deckId,
                                     deckName: sl.deckName,
                                     grade: sl.grade || '',
                                     imageId: sl.id,
-                                    dataUrl: url
-                                }, 1).then(function (r) {
-                                    if (r && r.ok && (r.folderId || r.fileId)) {
-                                        okImgs++;
-                                        uploadedCache[cacheKey] = sig;
-                                        return r;
-                                    }
-                                    return { ok: false, error: (r && r.error) || 'Lỗi lưu ảnh MinMap lên Drive.' };
-                                }).catch(function () { return { ok: false }; });
+                                    dataUrl: url,
+                                    _cacheKey: cacheKey,
+                                    _sig: sig
+                                };
                             });
-                        })).then(function () {
+                        })).then(function (prepared) {
+                            var toUpload = prepared.filter(Boolean);
+                            if (!toUpload.length) return;
+                            var sigById = {};
+                            var payloadItems = toUpload.map(function (it) {
+                                sigById[it.imageId] = { cacheKey: it._cacheKey, sig: it._sig };
+                                return {
+                                    deckId: it.deckId,
+                                    deckName: it.deckName,
+                                    grade: it.grade,
+                                    imageId: it.imageId,
+                                    dataUrl: it.dataUrl
+                                };
+                            });
+                            return saveImageBatchToDrive(payloadItems).then(function (bRes) {
+                                var rList = (bRes && Array.isArray(bRes.results)) ? bRes.results : [];
+                                rList.forEach(function (r) {
+                                    if (r && r.ok && (r.folderId || r.fileId || r.ok === true)) {
+                                        okImgs++;
+                                        var metaSig = sigById[r.imageId];
+                                        if (metaSig) uploadedCache[metaSig.cacheKey] = metaSig.sig;
+                                    }
+                                });
+                            });
+                        }).then(function () {
                             doneImgs += slice.length;
                             if (typeof onProgress === 'function') {
                                 try { onProgress({ phase: 'images', done: doneImgs, total: totalImgs, skipped: skippedImgs }); } catch (e) {}
                             }
                         });
                     });
-                })(allSlides.slice(i, i + IMG_BATCH));
+                })(allSlides.slice(i, i + BATCH_UPLOAD));
             }
             return batchChain;
         });
@@ -7210,6 +7368,7 @@
         loadTopicFromDrive: loadTopicFromDrive,
         saveImageToDrive: saveImageToDrive,
         saveImageBatchToDrive: saveImageBatchToDrive,
+        getImageBatchFromDrive: getImageBatchFromDrive,
         loadImageFromDrive: loadImageFromDrive,
         fetchMinMapImageWithRetry: fetchMinMapImageWithRetry,
         saveFileToDrive: function (fileId, dataUrl, opts) {

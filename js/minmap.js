@@ -5,6 +5,122 @@
 (function (global) {
     'use strict';
 
+    // [MT-96c] Hợp nhất lõi Kho ảnh IndexedDB + Xin quyền lưu bền vững (navigator.storage.persist)
+    var SHARED_OBS_DB_NAME = 'LTD_MINMAP_OBS_DB';
+    var _sharedMemSlideMap = {};
+    var _persistRequested = false;
+
+    function ensurePersistentStorage() {
+        if (_persistRequested) return Promise.resolve(true);
+        _persistRequested = true;
+        try {
+            if (typeof navigator !== 'undefined' && navigator.storage && typeof navigator.storage.persist === 'function') {
+                return navigator.storage.persist().catch(function () { return false; });
+            }
+        } catch (e) {}
+        return Promise.resolve(false);
+    }
+
+    function sharedOpenObsDb() {
+        return new Promise(function (resolve, reject) {
+            if (typeof indexedDB === 'undefined') return reject(new Error('no-idb'));
+            var req = indexedDB.open(SHARED_OBS_DB_NAME, 1);
+            req.onupgradeneeded = function (ev) {
+                var db = ev.target.result;
+                if (!db.objectStoreNames.contains('slides')) db.createObjectStore('slides', { keyPath: 'id' });
+            };
+            req.onsuccess = function () { resolve(req.result); };
+            req.onerror = function () { reject(req.error || new Error('idb-err')); };
+        });
+    }
+
+    function sharedPutSlideDataUrl(id, dataUrl) {
+        if (!id) return Promise.resolve(false);
+        _sharedMemSlideMap[id] = dataUrl;
+        ensurePersistentStorage();
+        return sharedOpenObsDb().then(function (db) {
+            return new Promise(function (resolve, reject) {
+                var tx = db.transaction('slides', 'readwrite');
+                tx.objectStore('slides').put({ id: id, dataUrl: dataUrl });
+                tx.oncomplete = function () { resolve(true); };
+                tx.onerror = function () { reject(tx.error); };
+            });
+        }).catch(function () { return false; });
+    }
+
+    function sharedDeleteSlideDataUrl(id) {
+        if (!id) return Promise.resolve(false);
+        try { delete _sharedMemSlideMap[id]; } catch (e) {}
+        return sharedOpenObsDb().then(function (db) {
+            return new Promise(function (resolve) {
+                var tx = db.transaction('slides', 'readwrite');
+                tx.objectStore('slides').delete(id);
+                tx.oncomplete = function () { resolve(true); };
+                tx.onerror = function () { resolve(false); };
+            });
+        }).catch(function () { return false; });
+    }
+
+    function sharedGetSlideDataUrl(id) {
+        if (!id) return Promise.resolve('');
+        if (_sharedMemSlideMap[id]) return Promise.resolve(_sharedMemSlideMap[id]);
+        return sharedOpenObsDb().then(function (db) {
+            return new Promise(function (resolve) {
+                var tx = db.transaction('slides', 'readonly');
+                var req = tx.objectStore('slides').get(id);
+                req.onsuccess = function () {
+                    var val = req.result && req.result.dataUrl ? req.result.dataUrl : '';
+                    if (val) _sharedMemSlideMap[id] = val;
+                    resolve(val);
+                };
+                req.onerror = function () { resolve(''); };
+            });
+        }).catch(function () { return _sharedMemSlideMap[id] || ''; });
+    }
+
+    // [MT-96c] Tải đón đầu theo gói cho Phiếu học tập HS bị thiếu trong IndexedDB rồi lưu lại kho cục bộ
+    function prefetchHsSlidesBatch(slidesList, meta) {
+        meta = meta || {};
+        var list = Array.isArray(slidesList) ? slidesList : [];
+        if (!list.length || !global.GasBridge || typeof global.GasBridge.getImageBatchFromDrive !== 'function') {
+            return Promise.resolve();
+        }
+        return Promise.all(list.map(function (sl) {
+            if (!sl || !sl.id || sl.dataUrl) return Promise.resolve(null);
+            return sharedGetSlideDataUrl(sl.id).then(function (u) {
+                if (u) {
+                    sl.dataUrl = u;
+                    return null;
+                }
+                return {
+                    imageId: String(sl.id),
+                    topicId: meta.topicId ? String(meta.topicId) : '',
+                    driveFolderId: meta.driveFolderId ? String(meta.driveFolderId) : '',
+                    deckId: meta.deckId ? String(meta.deckId) : ''
+                };
+            });
+        })).then(function (checked) {
+            var missing = checked.filter(Boolean);
+            if (!missing.length) return;
+            return global.GasBridge.getImageBatchFromDrive(missing, meta).then(function (bRes) {
+                var map = (bRes && bRes.map && typeof bRes.map === 'object') ? bRes.map : {};
+                var results = (bRes && Array.isArray(bRes.results)) ? bRes.results : [];
+                results.forEach(function (r) {
+                    var u = (r && r.ok && (r.dataUrl || (r.data && r.data.dataUrl))) || '';
+                    if (u && r.imageId) map[String(r.imageId)] = u;
+                });
+                var putJobs = [];
+                list.forEach(function (sl) {
+                    if (sl && sl.id && !sl.dataUrl && map[String(sl.id)]) {
+                        sl.dataUrl = map[String(sl.id)];
+                        putJobs.push(sharedPutSlideDataUrl(sl.id, sl.dataUrl));
+                    }
+                });
+                return Promise.all(putJobs);
+            }).catch(function () {});
+        });
+    }
+
     var LS_DRAFT = 'ltd_minmap_draft_v1';
     var LS_ED_FS = 'ltd_minmap_ed_fs_v1';
     var COLORS = ['#FFF000', '#00FF01', '#FF9F43'];
@@ -1736,64 +1852,18 @@
         $('#vp-download-png').addEventListener('click', exportPng);
 
         /* === [MT-10B/C/D] Kho IndexedDB Bai giang GV+HS, Loc khoi thong minh, PDF A4 2-up & Thu vien === */
-        var OBS_DB_NAME = 'LTD_MINMAP_OBS_DB';
+        var OBS_DB_NAME = SHARED_OBS_DB_NAME;
         var OBS_LS_DECKS = 'ltd_minmap_obs_decks_v1';
-        var _memSlideMap = {};
+        var _memSlideMap = _sharedMemSlideMap;
         var _deckState = { decks: [], activeId: '', loaded: false, viewTab: 'gv' };
 
         function noAccent(str) {
             return String(str || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd').replace(/Đ/g, 'D').toLowerCase().trim();
         }
-        function openObsDb() {
-            return new Promise(function (resolve, reject) {
-                if (typeof indexedDB === 'undefined') return reject(new Error('no-idb'));
-                var req = indexedDB.open(OBS_DB_NAME, 1);
-                req.onupgradeneeded = function (ev) {
-                    var db = ev.target.result;
-                    if (!db.objectStoreNames.contains('slides')) db.createObjectStore('slides', { keyPath: 'id' });
-                };
-                req.onsuccess = function () { resolve(req.result); };
-                req.onerror = function () { reject(req.error || new Error('idb-err')); };
-            });
-        }
-        function putSlideDataUrl(id, dataUrl) {
-            _memSlideMap[id] = dataUrl;
-            return openObsDb().then(function (db) {
-                return new Promise(function (resolve, reject) {
-                    var tx = db.transaction('slides', 'readwrite');
-                    tx.objectStore('slides').put({ id: id, dataUrl: dataUrl });
-                    tx.oncomplete = function () { resolve(true); };
-                    tx.onerror = function () { reject(tx.error); };
-                });
-            }).catch(function () { return false; });
-        }
-        function deleteSlideDataUrl(id) {
-            if (!id) return Promise.resolve(false);
-            try { delete _memSlideMap[id]; } catch (e) {}
-            return openObsDb().then(function (db) {
-                return new Promise(function (resolve) {
-                    var tx = db.transaction('slides', 'readwrite');
-                    tx.objectStore('slides').delete(id);
-                    tx.oncomplete = function () { resolve(true); };
-                    tx.onerror = function () { resolve(false); };
-                });
-            }).catch(function () { return false; });
-        }
-        function getSlideDataUrl(id) {
-            if (_memSlideMap[id]) return Promise.resolve(_memSlideMap[id]);
-            return openObsDb().then(function (db) {
-                return new Promise(function (resolve) {
-                    var tx = db.transaction('slides', 'readonly');
-                    var req = tx.objectStore('slides').get(id);
-                    req.onsuccess = function () {
-                        var val = req.result && req.result.dataUrl ? req.result.dataUrl : '';
-                        if (val) _memSlideMap[id] = val;
-                        resolve(val);
-                    };
-                    req.onerror = function () { resolve(''); };
-                });
-            }).catch(function () { return _memSlideMap[id] || ''; });
-        }
+        var openObsDb = sharedOpenObsDb;
+        var putSlideDataUrl = sharedPutSlideDataUrl;
+        var deleteSlideDataUrl = sharedDeleteSlideDataUrl;
+        var getSlideDataUrl = sharedGetSlideDataUrl;
         function loadDecksMeta() {
             if (_deckState.loaded) return _deckState.decks;
             _deckState.loaded = true;
@@ -2580,7 +2650,9 @@
                     return { id: sl.id, title: sl.title, w: sl.w || 794, h: sl.h || 500, dataUrl: finalUrl || '' };
                 });
             }
-            return Promise.all(slidesList.map(resolveOneHsSlide)).then(function (resolved) {
+            return prefetchHsSlidesBatch(slidesList, meta).then(function () {
+                return Promise.all(slidesList.map(resolveOneHsSlide));
+            }).then(function (resolved) {
                 var missingCount = resolved.filter(function (x) { return !x.dataUrl; }).length;
                 if (missingCount >= resolved.length) {
                     showToast('Không tải được ảnh phiếu học tập từ Drive. Vui lòng kiểm tra mạng và thử lại!', 'error');
@@ -2785,8 +2857,23 @@
             var folderId = ($('#mm-dest-folder') && $('#mm-dest-folder').value) || null;
             var now = Date.now();
             var rawMarkdown = ($('#markdown-editor') && $('#markdown-editor').value) ? String($('#markdown-editor').value) : (deck.minMapMarkdown || '');
+            var pushBtn = $('#mm-push-confirm-btn');
+            var origBtnText = pushBtn ? pushBtn.textContent : '';
+            if (pushBtn) {
+                pushBtn.disabled = true;
+                pushBtn.textContent = '⏳ Đang đẩy lên Thư viện & Drive...';
+            }
+            var restorePushBtn = function () {
+                if (pushBtn) {
+                    pushBtn.disabled = false;
+                    if (origBtnText) pushBtn.textContent = origBtnText;
+                }
+            };
+            var targetTopicId = 'mm_deck_' + deck.id;
+            var existingList = getLibTopicsList();
+            var existingTopic = existingList.find(function (t) { return t && String(t.id) === targetTopicId; }) || null;
             var unifiedTopic = {
-                id: 'mm_deck_' + deck.id,
+                id: targetTopicId,
                 subtitle: '📘 ' + customName,
                 title: customName,
                 subject: 'Hóa học',
@@ -2799,7 +2886,9 @@
                     slides: deck.slides.map(function (s) { return { id: s.id, title: s.title, w: s.w || 1920, h: s.h || 1080, markdown: s.markdown || '' }; }),
                     hsSlides: deck.hsSlides.map(function (s) { return { id: s.id, title: s.title, w: s.w || 794, h: s.h || 500, markdown: s.markdown || '' }; })
                 },
+                createdAt: (existingTopic && existingTopic.createdAt) ? existingTopic.createdAt : now,
                 updatedAt: now,
+                isPublished: !!(existingTopic && existingTopic.isPublished),
                 hsSlideKeys: deck.hsSlides.map(function (s) {
                     return { id: s.id, title: s.title, w: s.w || 794, h: s.h || 500, dataUrl: s.dataUrl || '', markdown: s.markdown || '' };
                 }),
@@ -2807,6 +2896,8 @@
                     return { type: 'mc', obsSlideKey: sl.id, obsSlideData: sl.obsSlideData || '', markdown: sl.markdown || '', q: 'Slide ' + (i + 1) + ': ' + (sl.title || ''), opts: [], ans: '' };
                 })
             };
+            if (existingTopic && existingTopic.publishScope !== undefined) unifiedTopic.publishScope = existingTopic.publishScope;
+            if (existingTopic && existingTopic.driveFolderId) unifiedTopic.driveFolderId = existingTopic.driveFolderId;
             var createdTopics = [unifiedTopic];
             function compressSlideWebp(dataUrl) {
                 if (!dataUrl || typeof Image === 'undefined' || typeof document === 'undefined') return Promise.resolve(dataUrl || '');
@@ -2851,8 +2942,27 @@
                     });
                 }));
             }
-            Promise.all(packJobs).then(function () {
-                if (unifiedTopic.hsSlideKeys.length && global.GasBridge && typeof global.GasBridge.saveFileToDrive === 'function') {
+            function persistLocalTopics(topicsArr) {
+                if (global.LTDLibBridge && typeof global.LTDLibBridge.upsertTopic === 'function') {
+                    topicsArr.forEach(function (tObj) { global.LTDLibBridge.upsertTopic(tObj); });
+                } else {
+                    var list = getLibTopicsList();
+                    topicsArr.forEach(function (tObj) {
+                        var idx = list.findIndex(function (t) { return t && t.id === tObj.id; });
+                        if (idx >= 0) list[idx] = tObj;
+                        else list.push(tObj);
+                    });
+                    if (!Array.isArray(global.savedTopics)) global.savedTopics = list;
+                    try { localStorage.setItem('matrix_quiz_topics_v2', JSON.stringify(list)); } catch (e) {}
+                    if (typeof global.renderLibraryList === 'function') try { global.renderLibraryList(); } catch (e) {}
+                }
+            }
+            var isGuest = !!(global.__TGCore && typeof global.__TGCore.active === 'function' && global.__TGCore.active());
+            var isOnline = (typeof navigator === 'undefined') ? true : (navigator.onLine !== false);
+            var canPushCloud = !isGuest && isOnline && global.GasBridge && typeof global.GasBridge.pushSelectedTopicsToDrive === 'function' && (typeof global.GasBridge.isEnabled !== 'function' || global.GasBridge.isEnabled());
+
+            var pushFlow = Promise.all(packJobs).then(function () {
+                if (!isGuest && isOnline && unifiedTopic.hsSlideKeys.length && global.GasBridge && typeof global.GasBridge.saveFileToDrive === 'function') {
                     return exportHsSlidesToPdf(unifiedTopic.hsSlideKeys, customName, { returnDataUrlOnly: true, topicId: unifiedTopic.id }).then(function (pdfRes) {
                         if (!pdfRes || !pdfRes.dataUrl) return;
                         var pdfKey = 'pdf_stu_hs_' + unifiedTopic.id;
@@ -2865,28 +2975,60 @@
                     }).catch(function () {});
                 }
             }).then(function () {
-                if (global.LTDLibBridge && typeof global.LTDLibBridge.upsertTopic === 'function') {
-                    createdTopics.forEach(function (tObj) { global.LTDLibBridge.upsertTopic(tObj); });
-                } else {
-                    var list = getLibTopicsList();
-                    createdTopics.forEach(function (tObj) {
-                        var idx = list.findIndex(function (t) { return t && t.id === tObj.id; });
-                        if (idx >= 0) list[idx] = tObj;
-                        else list.push(tObj);
-                    });
-                    if (!Array.isArray(global.savedTopics)) global.savedTopics = list;
-                    try { localStorage.setItem('matrix_quiz_topics_v2', JSON.stringify(list)); } catch (e) {}
-                    if (typeof global.renderLibraryList === 'function') try { global.renderLibraryList(); } catch (e) {}
+                persistLocalTopics(createdTopics);
+                if (!canPushCloud) {
+                    if (!isGuest && global.GasBridge && typeof global.GasBridge.enqueueTopicSync === 'function') {
+                        global.GasBridge.enqueueTopicSync(unifiedTopic.id);
+                    }
+                    closePushDialog();
+                    renderDeckDrawer();
+                    var localMsg = isGuest
+                        ? 'Đã lưu Bài giảng "' + customName + '" vào Thư viện máy (Chế độ Khách không đẩy Drive).'
+                        : 'Đã lưu Bài giảng "' + customName + '" vào Thư viện máy (sẽ đồng bộ Drive khi có mạng).';
+                    showToast(localMsg, 'success');
+                    setStatus('✓ Đã lưu Bài giảng vào Thư viện cục bộ: Hóa học • ' + grade);
+                    return { ok: true, cloudPushed: false, topic: unifiedTopic };
                 }
-                if (global.GasBridge && typeof global.GasBridge.enqueueTopicSync === 'function') {
-                    createdTopics.forEach(function (tObj) { if (tObj && tObj.id) global.GasBridge.enqueueTopicSync(tObj.id); });
-                }
-                closePushDialog();
-                renderDeckDrawer();
-                showToast('Đã đẩy 1 thẻ Bài giảng "' + customName + '" (' + deck.slides.length + ' Slide GV · ' + deck.hsSlides.length + ' Phiếu học tập) vào Thư viện!', 'success');
-                setStatus('✓ Đã đẩy 1 thẻ Bài giảng vào Thư viện: Hóa học • ' + grade);
+                setStatus('⏳ Đang đẩy 1-chạm Bài giảng lên Google Drive...');
+                return global.GasBridge.pushSelectedTopicsToDrive([unifiedTopic.id]).then(function (pRes) {
+                    if (pRes && pRes.ok) {
+                        // [MT-96c] Đẩy Drive thành công: xả ảnh base64 nặng khỏi localStorage (ảnh đã nằm trong IndexedDB & Drive), giữ đồng nhất hash MT-96a và bỏ qua enqueueTopicSync
+                        unifiedTopic.questions.forEach(function (q) { if (q && q.obsSlideKey) q.obsSlideData = ''; });
+                        unifiedTopic.hsSlideKeys.forEach(function (k) { if (k && k.id) k.dataUrl = ''; });
+                        persistLocalTopics(createdTopics);
+                        closePushDialog();
+                        renderDeckDrawer();
+                        showToast('Đã đẩy 1-chạm Bài giảng "' + customName + '" (' + deck.slides.length + ' Slide GV · ' + deck.hsSlides.length + ' Phiếu HS) lên Thư viện & Google Drive!', 'success');
+                        setStatus('✓ Đã đẩy 1-chạm lên Thư viện & Drive: Hóa học • ' + grade);
+                        return { ok: true, cloudPushed: true, topic: unifiedTopic, pushRes: pRes };
+                    }
+                    if (global.GasBridge && typeof global.GasBridge.enqueueTopicSync === 'function') {
+                        global.GasBridge.enqueueTopicSync(unifiedTopic.id);
+                    }
+                    closePushDialog();
+                    renderDeckDrawer();
+                    showToast('Đã lưu Bài giảng "' + customName + '" vào Thư viện máy (đẩy Drive tạm lỗi: ' + ((pRes && pRes.error) || 'vui lòng thử lại') + ').', 'warning');
+                    setStatus('⚠ Đã lưu cục bộ, chờ đồng bộ lại Drive.');
+                    return { ok: false, cloudPushed: false, topic: unifiedTopic, pushRes: pRes };
+                }).catch(function () {
+                    if (global.GasBridge && typeof global.GasBridge.enqueueTopicSync === 'function') {
+                        global.GasBridge.enqueueTopicSync(unifiedTopic.id);
+                    }
+                    closePushDialog();
+                    renderDeckDrawer();
+                    showToast('Đã lưu Bài giảng "' + customName + '" vào Thư viện máy (mạng gián đoạn khi đẩy Drive).', 'warning');
+                    setStatus('⚠ Đã lưu cục bộ, chờ đồng bộ lại Drive.');
+                    return { ok: false, cloudPushed: false, topic: unifiedTopic };
+                });
+            }).then(function (res) {
+                restorePushBtn();
+                return res;
+            }, function (err) {
+                restorePushBtn();
+                throw err;
             });
-            return createdTopics;
+            pushFlow.createdTopics = createdTopics;
+            return pushFlow;
         }
         function openFromTopic(topicId) {
             var list = getLibTopicsList();
@@ -2953,6 +3095,9 @@
         }
         global.LTDMinMapObsStore = {
             getSlideDataUrl: getSlideDataUrl,
+            putSlideDataUrl: putSlideDataUrl,
+            deleteSlideDataUrl: deleteSlideDataUrl,
+            ensurePersistentStorage: ensurePersistentStorage,
             saveCurrentSlideToObsDeck: saveCurrentSlideToObsDeck,
             pushDeckToLibrary: pushDeckToLibrary,
             openFromTopic: openFromTopic,
@@ -4020,9 +4165,9 @@
 
     /* [MT-16B-fix] Khoi tao san LTDMinMapObsStore ngay khi nap trang (khong doi mo modal MinMap) */
     (function initStandaloneObsStore() {
-        var DB_NAME = 'LTD_MINMAP_OBS_DB';
+        var DB_NAME = SHARED_OBS_DB_NAME;
         var LS_DECKS = 'ltd_minmap_obs_decks_v1';
-        var memSlides = {};
+        var memSlides = _sharedMemSlideMap;
         function stripHsSuffix(name) {
             return String(name || '')
                 .replace(/\s*[—–-]\s*Phiếu học tập\s*$/i, '')
@@ -4041,33 +4186,10 @@
             }
             return Array.isArray(list) ? list : [];
         }
-        function openDb() {
-            return new Promise(function (resolve, reject) {
-                if (typeof indexedDB === 'undefined') return reject(new Error('no-idb'));
-                var req = indexedDB.open(DB_NAME, 1);
-                req.onupgradeneeded = function (ev) {
-                    var db = ev.target.result;
-                    if (!db.objectStoreNames.contains('slides')) db.createObjectStore('slides', { keyPath: 'id' });
-                };
-                req.onsuccess = function () { resolve(req.result); };
-                req.onerror = function () { reject(req.error || new Error('idb-err')); };
-            });
-        }
-        function getSlideDataUrl(id) {
-            if (memSlides[id]) return Promise.resolve(memSlides[id]);
-            return openDb().then(function (db) {
-                return new Promise(function (resolve) {
-                    var tx = db.transaction('slides', 'readonly');
-                    var req = tx.objectStore('slides').get(id);
-                    req.onsuccess = function () {
-                        var val = req.result && req.result.dataUrl ? req.result.dataUrl : '';
-                        if (val) memSlides[id] = val;
-                        resolve(val);
-                    };
-                    req.onerror = function () { resolve(''); };
-                });
-            }).catch(function () { return memSlides[id] || ''; });
-        }
+        var openDb = sharedOpenObsDb;
+        var getSlideDataUrl = sharedGetSlideDataUrl;
+        var putSlideDataUrl = sharedPutSlideDataUrl;
+        var deleteSlideDataUrl = sharedDeleteSlideDataUrl;
         function packSlidesIntoA4Pages(items, opts) {
             opts = opts || {};
             var pageW = opts.pageW || 1654;
@@ -4209,7 +4331,9 @@
                     return { id: sl.id, title: sl.title, w: sl.w || 794, h: sl.h || 500, dataUrl: finalUrl || '' };
                 });
             }
-            return Promise.all(slidesList.map(resolveOneHsSlideFallback)).then(function (resolved) {
+            return prefetchHsSlidesBatch(slidesList, meta).then(function () {
+                return Promise.all(slidesList.map(resolveOneHsSlideFallback));
+            }).then(function (resolved) {
                 if (resolved.every(function (x) { return !x.dataUrl; })) {
                     if (global.LTDLibBridge && typeof global.LTDLibBridge.notify === 'function') global.LTDLibBridge.notify('Lỗi tải ảnh', 'Không tải được ảnh phiếu học tập từ Drive. Vui lòng thử lại.', 'error');
                     return null;
@@ -4318,6 +4442,9 @@
         if (!global.LTDMinMapObsStore) {
             global.LTDMinMapObsStore = {
                 getSlideDataUrl: getSlideDataUrl,
+                putSlideDataUrl: putSlideDataUrl,
+                deleteSlideDataUrl: deleteSlideDataUrl,
+                ensurePersistentStorage: ensurePersistentStorage,
                 exportHsSlidesToPdf: exportHsSlidesToPdf,
                 exportTopicHsPdf: exportTopicHsPdf,
                 stripHsSuffix: stripHsSuffix,
