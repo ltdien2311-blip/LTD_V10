@@ -1117,3 +1117,15 @@
     border-left: 3px solid #FF9F43;
     transition: top 0.12s ease;
 }
+
+/* [MT-97a] Chon tu do vi tri chen hang cham tren Phieu Hoc sinh A4 */
+#minmap-modal .student [data-row-key] {
+    cursor: pointer;
+}
+#minmap-modal .student .vp-row-selected,
+#minmap-modal .student .vp-writing-lines.vp-writing-selected {
+    outline: 1.5px dashed #2563eb;
+    outline-offset: 2px;
+    background: rgba(37, 99, 235, 0.06);
+    border-radius: 4px;
+}

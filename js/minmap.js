@@ -378,7 +378,7 @@
         var defAttr = defaultOne ? ' data-default-one="1"' : '';
         var rules = '';
         for (var i = 0; i < total; i++) rules += '<span class="vp-writing-rule"></span>';
-        return '<div class="vp-writing-lines' + selCls + '" data-row-key="' + rowKey + '"' + defAttr + '>' + rules + '</div>';
+        return '<div class="vp-writing-lines' + selCls + '" data-row-key="' + rowKey + '" data-branch-idx="' + cardIdx + '"' + defAttr + '>' + rules + '</div>';
     }
 
     function getTeacherLineAlignVal(rowIdx, branchIdx, student) {
@@ -405,11 +405,18 @@
         var parentFs = student ? Math.round(fs * 1.077) : Math.round(fs * 1.075);
         var stemFs = student ? fs : Math.round(fs * 0.88);
         var OBS_LINE_COLORS = ['#FFFFFF'];
-        var h = '<section class="vp-box vp-shape' + selCls + '" data-branch="' + (idx + 1) + '" style="--frame:' + FRAMES[idx] + '">';
+        var endRowKey = idx + ':end:0';
+        var topRowKey = idx + ':top:0';
+        var boxEndSelCls = (student && state.selectedBlankId === endRowKey && !state.branchImages[idx]) ? ' vp-row-selected' : '';
+        var boxRowAttr = student ? (' data-row-key="' + endRowKey + '"') : '';
+        var h = '<section class="vp-box vp-shape' + selCls + boxEndSelCls + '" data-branch="' + (idx + 1) + '"' + boxRowAttr + ' style="--frame:' + FRAMES[idx] + '">';
         var btAlignVal = (!student && c.type === 'mm' && state.lineAligns[c.rowIdx]) ? state.lineAligns[c.rowIdx] : '';
         var btAlignCss = btAlignVal ? (' style="text-align:' + btAlignVal + ';text-align-last:' + (btAlignVal === 'right' ? 'right' : 'left') + '"') : '';
         var btAlignCls = btAlignVal ? (' mm-align-' + btAlignVal) : '';
-        h += '<div class="vp-box-title' + btAlignCls + '"' + btAlignCss + (c.type === 'mm' ? ' data-row="' + c.rowIdx + '"' : '') + (!student && c.type === 'mm' ? ' contenteditable="true" spellcheck="false" data-prefix="## "' : '') + '>' + renderMathText(c.title) + '</div>';
+        var titleSelCls = (student && state.selectedBlankId === topRowKey) ? ' vp-row-selected' : '';
+        var titleRowAttr = student ? (' data-row-key="' + topRowKey + '"') : '';
+        h += '<div class="vp-box-title' + btAlignCls + titleSelCls + '"' + btAlignCss + titleRowAttr + (c.type === 'mm' ? ' data-row="' + c.rowIdx + '"' : '') + (!student && c.type === 'mm' ? ' contenteditable="true" spellcheck="false" data-prefix="## "' : '') + '>' + renderMathText(c.title) + '</div>';
+        h += renderWritingRows(idx, 'top', student, false);
         h += '<div class="vp-lines" style="font-size:' + fs + 'px">';
         if (c.type === 'exam') {
             if (c.stem) {
@@ -418,10 +425,15 @@
                 var stemVal = getTeacherLineAlignVal(c.rowIdx, idx, student);
                 var stemCss = stemVal ? (';text-align:' + stemVal + ';text-align-last:' + (stemVal === 'right' ? 'right' : 'left')) : '';
                 var stemColorCss = !student ? ';color:#FEF08A' : '';
-                h += '<div class="vp-line' + stemCls + '" data-depth="0" data-row="' + c.rowIdx + '" style="font-size:' + stemFs + 'px;font-weight:' + (student ? 400 : 700) + ';margin-bottom:0.45em' + stemColorCss + stemCss + '"' + (!student ? ' contenteditable="true" spellcheck="false" data-prefix="' + escapeHtml(c.title) + '. "' : '') + '>' + renderMathText(stemTxt) + '</div>';
+                var stemRowKey = idx + ':stem:0';
+                var stemSelCls = (student && state.selectedBlankId === stemRowKey) ? ' vp-row-selected' : '';
+                var stemRowAttr = student ? (' data-row-key="' + stemRowKey + '"') : '';
+                h += '<div class="vp-line' + stemCls + stemSelCls + '" data-depth="0" data-row="' + c.rowIdx + '"' + stemRowAttr + ' style="font-size:' + stemFs + 'px;font-weight:' + (student ? 400 : 700) + ';margin-bottom:0.45em' + stemColorCss + stemCss + '"' + (!student ? ' contenteditable="true" spellcheck="false" data-prefix="' + escapeHtml(c.title) + '. "' : '') + '>' + renderMathText(stemTxt) + '</div>' + renderWritingRows(idx, 'stem', student, false);
             }
             c.lines.forEach(function (l, li) {
                 var r = renderInline(l.text, student, colorState, idx, li, opts);
+                var liRowKey = idx + ':' + li + ':0';
+                var liSelCls = (student && state.selectedBlankId === liRowKey) ? ' vp-row-selected' : '';
                 if (l.isOpt) {
                     var lblCls = (!student && !(opts && opts.hideKey)) ? (l.ok ? 'mm-tf-lbl is-true' : 'mm-tf-lbl is-false') : 'mm-tf-lbl';
                     var pfx = (l.ok ? '*' : '') + l.letter + ') ';
@@ -430,14 +442,15 @@
                     var tfCss = tfVal ? (' style="text-align:' + tfVal + ';text-align-last:' + (tfVal === 'right' ? 'right' : 'left') + '"') : '';
                     var optIdx = 'abcd'.indexOf(String(l.letter || '').toLowerCase());
                     var lineColorCss = !student ? (';color:' + OBS_LINE_COLORS[(optIdx >= 0 ? optIdx : li) % OBS_LINE_COLORS.length]) : '';
-                    var tfRowKey = student ? (' data-row-key="' + idx + ':' + li + ':0" data-default-one="' + (!r.hasEnd ? '1' : '0') + '"') : '';
-                    h += '<div class="mm-tf-row" style="font-size:' + fs + 'px;font-weight:400' + lineColorCss + '"' + tfRowKey + '><span class="' + lblCls + '">' + l.letter + ')</span><span class="mm-tf-txt' + (r.hasEnd ? ' has-end-blank' : '') + tfCls + '"' + tfCss + (!student ? ' contenteditable="true" spellcheck="false" data-row="' + l.rowIdx + '" data-prefix="' + pfx + '"' : '') + '>' + r.html + '</span></div>' + renderWritingRows(idx, li, student, !r.hasEnd);
+                    var tfRowKey = student ? (' data-row-key="' + liRowKey + '" data-default-one="' + (!r.hasEnd ? '1' : '0') + '"') : '';
+                    h += '<div class="mm-tf-row' + liSelCls + '" style="font-size:' + fs + 'px;font-weight:400' + lineColorCss + '"' + tfRowKey + '><span class="' + lblCls + '">' + l.letter + ')</span><span class="mm-tf-txt' + (r.hasEnd ? ' has-end-blank' : '') + tfCls + '"' + tfCss + (!student ? ' contenteditable="true" spellcheck="false" data-row="' + l.rowIdx + '" data-prefix="' + pfx + '"' : '') + '>' + r.html + '</span></div>' + renderWritingRows(idx, li, student, !r.hasEnd);
                 } else {
                     var jCls0 = getTeacherLineAlignClass(l.rowIdx, idx, student);
                     var alVal0 = getTeacherLineAlignVal(l.rowIdx, idx, student);
                     var alCss0 = alVal0 ? (';text-align:' + alVal0 + ';text-align-last:' + (alVal0 === 'right' ? 'right' : 'left')) : '';
                     var lineColorCss0 = !student ? (';color:' + OBS_LINE_COLORS[li % OBS_LINE_COLORS.length]) : '';
-                    h += '<div class="vp-line' + (r.hasEnd ? ' has-end-blank' : '') + jCls0 + '" data-depth="0" data-row="' + l.rowIdx + '" style="font-size:' + parentFs + 'px;font-weight:' + (student ? 400 : 700) + lineColorCss0 + alCss0 + '"' + (!student ? ' contenteditable="true" spellcheck="false" data-prefix=""' : '') + '>' + r.html + '</div>' + renderWritingRows(idx, li, student);
+                    var lineRowAttr0 = student ? (' data-row-key="' + liRowKey + '"') : '';
+                    h += '<div class="vp-line' + (r.hasEnd ? ' has-end-blank' : '') + jCls0 + liSelCls + '" data-depth="0" data-row="' + l.rowIdx + '"' + lineRowAttr0 + ' style="font-size:' + parentFs + 'px;font-weight:' + (student ? 400 : 700) + lineColorCss0 + alCss0 + '"' + (!student ? ' contenteditable="true" spellcheck="false" data-prefix=""' : '') + '>' + r.html + '</div>' + renderWritingRows(idx, li, student);
                 }
             });
         } else {
@@ -450,14 +463,20 @@
                 var plN = (alValN === 'right') ? 0 : (l.depth * 1.1);
                 var alCssN = alValN ? (';text-align:' + alValN + ';text-align-last:' + (alValN === 'right' ? 'right' : 'left')) : '';
                 var lineColorCssN = !student ? (';color:' + OBS_LINE_COLORS[li % OBS_LINE_COLORS.length]) : '';
-                h += '<div class="vp-line' + (r.hasEnd ? ' has-end-blank' : '') + jClsN + '" data-depth="' + l.depth + '" data-row="' + l.rowIdx + '" style="padding-left:' + plN + 'em;font-size:' + lineFs + 'px;font-weight:' + lineFw + lineColorCssN + alCssN + '"' + (!student ? ' contenteditable="true" spellcheck="false" data-prefix=""' : '') + '>' + r.html + '</div>' + renderWritingRows(idx, li, student);
+                var liRowKeyN = idx + ':' + li + ':0';
+                var liSelClsN = (student && state.selectedBlankId === liRowKeyN) ? ' vp-row-selected' : '';
+                var lineRowAttrN = student ? (' data-row-key="' + liRowKeyN + '"') : '';
+                h += '<div class="vp-line' + (r.hasEnd ? ' has-end-blank' : '') + jClsN + liSelClsN + '" data-depth="' + l.depth + '" data-row="' + l.rowIdx + '"' + lineRowAttrN + ' style="padding-left:' + plN + 'em;font-size:' + lineFs + 'px;font-weight:' + lineFw + lineColorCssN + alCssN + '"' + (!student ? ' contenteditable="true" spellcheck="false" data-prefix=""' : '') + '>' + r.html + '</div>' + renderWritingRows(idx, li, student);
             });
         }
         h += '</div>';
         if (state.branchImages[idx]) {
             var wp = state.branchImages[idx].widthPct || 100;
-            h += '<div class="mm-branch-img-wrap"><img src="' + state.branchImages[idx].src + '" style="width:' + wp + '%" alt="Ảnh khung ' + (idx + 1) + '"></div>';
+            var imgSelCls = (student && state.selectedBlankId === endRowKey) ? ' vp-row-selected' : '';
+            var imgRowAttr = student ? (' data-row-key="' + endRowKey + '"') : '';
+            h += '<div class="mm-branch-img-wrap' + imgSelCls + '"' + imgRowAttr + '><img src="' + state.branchImages[idx].src + '" style="width:' + wp + '%" alt="Ảnh khung ' + (idx + 1) + '"></div>';
         }
+        h += renderWritingRows(idx, 'end', student, false);
         h += '</section>';
         return h;
     }
@@ -522,7 +541,18 @@
 
         $all((student ? '#mm-student-stage-inner' : '#mm-teacher-stage-inner') + ' .vp-box').forEach(function (box) {
             box.addEventListener('click', function () {
-                selectBranch(Number(box.dataset.branch) - 1, student);
+                var bIdx = Number(box.dataset.branch) - 1;
+                if (student) {
+                    state.studentSelectedBranch = Math.max(0, Math.min(3, bIdx));
+                    state.selectedBlankId = state.studentSelectedBranch + ':end:0';
+                    var info = $('#mm-selected-blank-info');
+                    if (info) info.textContent = '✓ Đang chọn cuối khung ' + (state.studentSelectedBranch + 1);
+                    renderStage(true);
+                    fitStage();
+                    if (typeof _syncBlankFloatbarFn === 'function') _syncBlankFloatbarFn();
+                    return;
+                }
+                selectBranch(bIdx, student);
             });
         });
 
@@ -531,30 +561,24 @@
                 bl.addEventListener('click', function (ev) {
                     ev.stopPropagation();
                     state.selectedBlankId = bl.dataset.blankId;
+                    var bPart = parseInt(String(state.selectedBlankId || '').split(':')[0], 10);
+                    if (!isNaN(bPart)) state.studentSelectedBranch = Math.max(0, Math.min(3, bPart));
                     var info = $('#mm-selected-blank-info');
                     if (info) info.textContent = '✓ Đang chọn ô #' + state.selectedBlankId;
-                    renderStage(true);
-                    fitStage();
-                });
-            });
-            $all('#mm-student-stage-inner .vp-writing-lines[data-row-key]').forEach(function (wl) {
-                wl.addEventListener('click', function (ev) {
-                    ev.stopPropagation();
-                    state.selectedBlankId = wl.dataset.rowKey;
-                    var info = $('#mm-selected-blank-info');
-                    if (info) info.textContent = '✓ Đang chọn dòng viết #' + state.selectedBlankId;
                     renderStage(true);
                     fitStage();
                     if (typeof _syncBlankFloatbarFn === 'function') _syncBlankFloatbarFn();
                 });
             });
-            $all('#mm-student-stage-inner .mm-tf-row[data-row-key]').forEach(function (rowEl) {
+            $all('#mm-student-stage-inner [data-row-key]:not(.vp-box)').forEach(function (rowEl) {
                 rowEl.addEventListener('click', function (ev) {
                     if (ev.target && ev.target.closest && ev.target.closest('.vp-blank')) return;
                     ev.stopPropagation();
                     state.selectedBlankId = rowEl.dataset.rowKey;
+                    var bPart = parseInt(String(state.selectedBlankId || '').split(':')[0], 10);
+                    if (!isNaN(bPart)) state.studentSelectedBranch = Math.max(0, Math.min(3, bPart));
                     var info = $('#mm-selected-blank-info');
-                    if (info) info.textContent = '✓ Đang chọn dòng viết #' + state.selectedBlankId;
+                    if (info) info.textContent = '✓ Đang chọn vị trí #' + state.selectedBlankId;
                     renderStage(true);
                     fitStage();
                     if (typeof _syncBlankFloatbarFn === 'function') _syncBlankFloatbarFn();
@@ -821,8 +845,8 @@
         Array.prototype.slice.call(clone.querySelectorAll(".mm-blank-grip, #mm-blank-floatbar")).forEach(function (el) {
             try { el.remove(); } catch (e) {}
         });
-        Array.prototype.slice.call(clone.querySelectorAll(".vp-selected, .vp-blank-selected, .vp-writing-selected, .mm-sync-active")).forEach(function (el) {
-            el.classList.remove("vp-selected", "vp-blank-selected", "vp-writing-selected", "mm-sync-active");
+        Array.prototype.slice.call(clone.querySelectorAll(".vp-selected, .vp-blank-selected, .vp-writing-selected, .vp-row-selected, .mm-sync-active")).forEach(function (el) {
+            el.classList.remove("vp-selected", "vp-blank-selected", "vp-writing-selected", "vp-row-selected", "mm-sync-active");
         });
         return clone;
     }
@@ -1690,6 +1714,18 @@
             return fb;
         }
         _syncBlankFloatbarFn = syncBlankFloatbar;
+        function findStudentTargetEl(key) {
+            if (!key) return null;
+            return $('#mm-student-stage-inner .vp-blank[data-blank-id="' + key + '"]') ||
+                $('#mm-student-stage-inner .vp-writing-lines[data-row-key="' + key + '"]') ||
+                $('#mm-student-stage-inner .mm-branch-img-wrap[data-row-key="' + key + '"]') ||
+                $('#mm-student-stage-inner [data-row-key="' + key + '"]:not(.vp-box)') ||
+                $('#mm-student-stage-inner .vp-box[data-row-key="' + key + '"]');
+        }
+        function isInlineBlankSelected(key) {
+            if (!key) return false;
+            return !!$('#mm-student-stage-inner .vp-blank[data-blank-id="' + key + '"]');
+        }
         function syncBlankFloatbar() {
             var fb = ensureBlankFloatbar();
             if (!fb) return;
@@ -1697,11 +1733,16 @@
                 fb.classList.add('hidden');
                 return;
             }
-            var bl = $('#mm-student-stage-inner [data-blank-id="' + state.selectedBlankId + '"]') || $('#mm-student-stage-inner .vp-writing-lines[data-row-key="' + state.selectedBlankId + '"]') || $('#mm-student-stage-inner .mm-tf-row[data-row-key="' + state.selectedBlankId + '"]');
+            var bl = findStudentTargetEl(state.selectedBlankId);
             if (!bl || !bl.getBoundingClientRect) {
                 fb.classList.add('hidden');
                 return;
             }
+            var isInline = isInlineBlankSelected(state.selectedBlankId);
+            ['shorter', 'longer', 'end'].forEach(function (actName) {
+                var btn = fb.querySelector('button[data-bf="' + actName + '"]');
+                if (btn) btn.style.display = isInline ? '' : 'none';
+            });
             var r = bl.getBoundingClientRect();
             if (!r.width && !r.height) { fb.classList.add('hidden'); return; }
             fb.classList.remove('hidden');
@@ -1719,7 +1760,16 @@
             if (delta === 'reset') {
                 delete state.blankWidths[state.selectedBlankId];
                 delete state.blankRows[state.selectedBlankId];
-            } else if (delta === 'end') {
+                renderStage(true);
+                fitStage();
+                syncBlankFloatbar();
+                return;
+            }
+            if (!isInlineBlankSelected(state.selectedBlankId)) {
+                showToast('Vị trí đang chọn chỉ hỗ trợ thêm/bớt hàng chấm (+ Hàng / − Hàng).', 'warning');
+                return;
+            }
+            if (delta === 'end') {
                 state.blankWidths[state.selectedBlankId] = 'end';
             } else if (delta === 'toggle_end') {
                 if (state.blankWidths[state.selectedBlankId] === 'end') {
@@ -1745,12 +1795,12 @@
         $('#mm-blank-auto').addEventListener('click', function () { resizeSelectedBlank('toggle_end'); });
         function stepBlankRows(delta) {
             if (!state.selectedBlankId) {
-                showToast('Hãy bấm chọn 1 ô chấm hoặc dòng viết trên bản Học sinh trước.', 'warning');
-                return;
+                var fbBranch = Math.max(0, Math.min(3, Number(state.studentSelectedBranch) || 0));
+                state.selectedBlankId = fbBranch + ':end:0';
             }
             var cur = state.blankRows[state.selectedBlankId];
             if (cur === undefined) {
-                var defEl = $('#mm-student-stage-inner .vp-writing-lines[data-row-key="' + state.selectedBlankId + '"][data-default-one="1"]') || $('#mm-student-stage-inner .mm-tf-row[data-row-key="' + state.selectedBlankId + '"][data-default-one="1"]');
+                var defEl = $('#mm-student-stage-inner .vp-writing-lines[data-row-key="' + state.selectedBlankId + '"][data-default-one="1"]') || $('#mm-student-stage-inner [data-row-key="' + state.selectedBlankId + '"][data-default-one="1"]');
                 cur = defEl ? 1 : 0;
             }
             state.blankRows[state.selectedBlankId] = Math.max(0, Math.min(10, cur + delta));
