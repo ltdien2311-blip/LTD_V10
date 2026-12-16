@@ -6012,7 +6012,8 @@ const COLS = 24;
                 '#mt99c-studio-topbar{background:#0f172a;color:#fff;padding:10px 16px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;border-bottom:1px solid #334155;}',
                 '#mt99c-studio-body{flex:1;min-height:0;display:flex;overflow:hidden;background:#cbd5e1;}',
                 '#mt99c-studio-sidebar{width:340px;max-width:38vw;min-width:270px;background:#fff;border-right:1px solid #cbd5e1;display:flex;flex-direction:column;overflow:hidden;}',
-                '#mt99c-studio-preview-wrap{flex:1;overflow:auto;padding:20px;display:flex;flex-direction:column;align-items:center;gap:18px;}',
+                '#mt99c-studio-preview-wrap{flex:1;overflow:auto;overflow-anchor:none;padding:20px;display:flex;flex-direction:column;align-items:center;gap:18px;}',
+                '#mt99c-dot-controls{overflow-anchor:none;}',
                 '.mt99c-a4-page{width:210mm;min-height:297mm;background:#fff;box-shadow:0 8px 28px rgba(15,23,42,.22);padding:15mm 15mm 18mm 18mm;box-sizing:border-box;position:relative;font-family:"Times New Roman",Times,serif;font-size:13pt;line-height:1.25;color:#000;}',
                 '.mt99c-a4-content{width:100%;display:block;}',
                 '.mt99c-a4-page .katex{font-size:1.0em !important;}',
@@ -6133,6 +6134,7 @@ const COLS = 24;
             }
 
             function renderDotControls() {
+                var prevCtrlScroll = typeof dotControls.scrollTop === 'number' ? dotControls.scrollTop : 0;
                 var html = '';
                 parts.forEach(function (p) {
                     html += '<div style="margin-bottom:10px;border:1px solid #e2e8f0;border-radius:10px;overflow:hidden;">';
@@ -6150,23 +6152,27 @@ const COLS = 24;
                         html += '<div style="display:flex;align-items:center;justify-content:space-between;padding:4px 0;border-bottom:1px dashed #f1f5f9;">' +
                             '<button type="button" data-jump-q="' + q._qKey + '" style="font-size:12px;font-weight:700;color:#0369a1;text-align:left;">Câu ' + q._num + '</button>' +
                             '<div style="display:inline-flex;align-items:center;gap:4px;">' +
-                                '<button type="button" data-dot-key="' + _escHtml(k) + '" data-dot-delta="-1" style="width:22px;height:22px;border-radius:6px;border:1px solid #cbd5e1;background:#f8fafc;font-weight:900;">−</button>' +
-                                '<span style="min-width:20px;text-align:center;font-size:12px;font-weight:800;">' + nDots + '</span>' +
-                                '<button type="button" data-dot-key="' + _escHtml(k) + '" data-dot-delta="1" style="width:22px;height:22px;border-radius:6px;border:1px solid #cbd5e1;background:#f8fafc;font-weight:900;">+</button>' +
+                                '<button type="button" data-dot-key="' + _escHtml(k) + '" data-dot-qkey="' + _escHtml(q._qKey) + '" data-dot-delta="-1" style="width:22px;height:22px;border-radius:6px;border:1px solid #cbd5e1;background:#f8fafc;font-weight:900;">−</button>' +
+                                '<span data-dot-val="' + _escHtml(k) + '" style="min-width:20px;text-align:center;font-size:12px;font-weight:800;">' + nDots + '</span>' +
+                                '<button type="button" data-dot-key="' + _escHtml(k) + '" data-dot-qkey="' + _escHtml(q._qKey) + '" data-dot-delta="1" style="width:22px;height:22px;border-radius:6px;border:1px solid #cbd5e1;background:#f8fafc;font-weight:900;">+</button>' +
                             '</div></div>';
                     });
                     html += '</div></div>';
                 });
                 dotControls.innerHTML = html;
+                if (typeof dotControls.scrollTop === 'number') dotControls.scrollTop = prevCtrlScroll;
 
                 dotControls.querySelectorAll('[data-dot-key]').forEach(function (btn) {
                     btn.onclick = function () {
                         var k = btn.getAttribute('data-dot-key');
+                        var qKey = btn.getAttribute('data-dot-qkey') || '';
                         var d = parseInt(btn.getAttribute('data-dot-delta'), 10) || 0;
                         var cur = Math.max(0, Math.min(20, (parseInt(state.dotLinesMap[k], 10) || 0) + d));
                         state.dotLinesMap[k] = cur;
-                        renderDotControls();
-                        renderPreviewPages();
+                        var valEl = dotControls.querySelector('[data-dot-val="' + k + '"]');
+                        if (valEl) valEl.textContent = String(cur);
+                        else renderDotControls();
+                        renderPreviewPages(null, qKey);
                     };
                 });
                 dotControls.querySelectorAll('[data-batch-part]').forEach(function (btn) {
@@ -6284,8 +6290,19 @@ const COLS = 24;
                 return blocks;
             }
 
-            function renderPreviewPages(overrideRole) {
+            function renderPreviewPages(overrideRole, anchorQKey) {
                 var withAns = (overrideRole || state.viewRole) === 'gv';
+                var prevScroll = typeof previewWrap.scrollTop === 'number' ? previewWrap.scrollTop : 0;
+                var anchorInView = false;
+                var oldRelTop = 0;
+                if (anchorQKey && previewWrap.querySelector && previewWrap.getBoundingClientRect) {
+                    var oldAnchor = previewWrap.querySelector('[data-q-anchor="' + anchorQKey + '"]');
+                    if (oldAnchor && oldAnchor.getBoundingClientRect) {
+                        oldRelTop = oldAnchor.getBoundingClientRect().top - previewWrap.getBoundingClientRect().top;
+                        var viewH = previewWrap.clientHeight || 800;
+                        if (oldRelTop >= -60 && oldRelTop <= viewH + 60) anchorInView = true;
+                    }
+                }
                 previewWrap.innerHTML = '';
                 var blocks = buildBlocksArray(withAns);
                 var page = null, contentWrap = null, pages = [];
@@ -6346,6 +6363,27 @@ const COLS = 24;
                     ft.textContent = 'Trang ' + (pi + 1) + '/' + totalP;
                     pg.appendChild(ft);
                 });
+                if (typeof previewWrap.scrollTop === 'number') {
+                    var targetScroll = prevScroll;
+                    if (anchorInView && anchorQKey && previewWrap.querySelector && previewWrap.getBoundingClientRect) {
+                        var newAnchor = previewWrap.querySelector('[data-q-anchor="' + anchorQKey + '"]');
+                        if (newAnchor && newAnchor.getBoundingClientRect) {
+                            var newRelTop = newAnchor.getBoundingClientRect().top - previewWrap.getBoundingClientRect().top;
+                            targetScroll = prevScroll + (newRelTop - oldRelTop);
+                        }
+                    }
+                    var maxScroll = Math.max(0, (previewWrap.scrollHeight || 0) - (previewWrap.clientHeight || 0));
+                    if (maxScroll > 0) targetScroll = Math.max(0, Math.min(maxScroll, targetScroll));
+                    else targetScroll = Math.max(0, targetScroll);
+                    previewWrap.scrollTop = targetScroll;
+                    if (typeof requestAnimationFrame === 'function') {
+                        requestAnimationFrame(function () {
+                            if (previewWrap && typeof previewWrap.scrollTop === 'number') {
+                                previewWrap.scrollTop = targetScroll;
+                            }
+                        });
+                    }
+                }
                 return pages;
             }
 
