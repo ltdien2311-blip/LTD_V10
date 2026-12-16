@@ -5947,6 +5947,34 @@ const COLS = 24;
             var tail = parts.slice(parts.length - n).join('\u00A0');
             return (head.length ? head.join(' ') + ' ' : '') + tail;
         }
+        function _mt99cApplyNbspTailToEl(el, nbspTail) {
+            if (!el || !nbspTail || nbspTail < 2) return;
+            var textNodes = [];
+            function walkText(n) {
+                if (!n) return;
+                if (n.nodeType === 3) {
+                    if (n.nodeValue && n.nodeValue.trim()) textNodes.push(n);
+                    return;
+                }
+                if (n.classList && n.classList.contains('katex')) return;
+                var kids = n.childNodes || n.children || [];
+                for (var i = 0; i < kids.length; i++) walkText(kids[i]);
+            }
+            walkText(el);
+            if (!textNodes.length) return;
+            var lastNode = textNodes[textNodes.length - 1];
+            var val = String(lastNode.nodeValue || '');
+            var words = val.trimEnd().split(/\s+/).filter(Boolean);
+            if (words.length >= 2) {
+                lastNode.nodeValue = _mt99cApplyNbspTailText(val, nbspTail);
+            } else if (textNodes.length >= 2) {
+                // e.g. last text node is just 1 lone word like "là" after a KaTeX span
+                var prevNode = textNodes[textNodes.length - 2];
+                if (/\s+$/.test(prevNode.nodeValue || '') && /^\S+$/.test(val.trim())) {
+                    prevNode.nodeValue = prevNode.nodeValue.replace(/\s+$/, ' ');
+                }
+            }
+        }
         function _mt99cMeasureClientRects(el) {
             if (!el) return [];
             if (typeof el.__mockGetClientRects === 'function') return el.__mockGetClientRects();
@@ -6014,10 +6042,10 @@ const COLS = 24;
                 '#mt99c-studio-sidebar{width:340px;max-width:38vw;min-width:270px;background:#fff;border-right:1px solid #cbd5e1;display:flex;flex-direction:column;overflow:hidden;}',
                 '#mt99c-studio-preview-wrap{flex:1;overflow:auto;overflow-anchor:none;scroll-behavior:auto;padding:20px;display:flex;flex-direction:column;align-items:center;gap:18px;}',
                 '#mt99c-dot-controls{overflow-anchor:none;}',
-                '.mt99c-a4-page{width:210mm;min-height:297mm;background:#fff;box-shadow:0 8px 28px rgba(15,23,42,.22);padding:15mm 15mm 18mm 18mm;box-sizing:border-box;position:relative;font-family:"Times New Roman",Times,serif;font-size:13pt;line-height:1.25;color:#000;}',
+                '.mt99c-a4-page{width:210mm;min-height:297mm;background:#fff;box-shadow:0 8px 28px rgba(15,23,42,.22);padding:15mm 15mm 14mm 18mm;box-sizing:border-box;position:relative;font-family:"Times New Roman",Times,serif;font-size:13pt;line-height:1.25;color:#000;}',
                 '.mt99c-a4-content{width:100%;display:block;}',
-                '.mt99c-a4-page .katex{font-size:1.0em !important;}',
-                '.mt99c-a4-footer{position:absolute;bottom:9mm;right:15mm;font-family:"Times New Roman",Times,serif;font-size:10pt;color:#000;}',
+                '.mt99c-a4-page .katex{font-size:1.0em;}',
+                '.mt99c-a4-footer{position:absolute;bottom:7mm;right:15mm;font-family:"Times New Roman",Times,serif;font-size:10pt;color:#000;}',
                 '.mt99c-p{margin:0 0 6pt 0;text-align:justify;}',
                 '.mt99c-part-title{margin:0 0 6pt 0;font-weight:bold;color:#0000FF;text-align:justify;}',
                 '.mt99c-q-label{font-weight:bold;color:#0000FF;}',
@@ -6119,6 +6147,20 @@ const COLS = 24;
                             '<div id="mt99c-linefit-info" style="font-size:11px;color:#475569;margin-top:3px;">Tự đo bằng Range.getClientRects() để triệt tiêu dòng mồ côi.</div>' +
                         '</div>' +
                         '<div id="mt99c-sync-status" style="display:none;padding:8px 12px;background:#eff6ff;border-bottom:1px solid #bfdbfe;font-size:12px;color:#1e3a8a;"></div>' +
+                        '<div id="mt99c-solo-bar" style="padding:8px 12px;border-bottom:1px solid #e2e8f0;background:#f0f9ff;font-size:12px;color:#0c4a6e;">' +
+                            '<div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:4px;">' +
+                                '<span id="mt99c-solo-label" style="font-weight:900;">Từ cô đơn: chưa chọn câu</span>' +
+                                '<button type="button" id="mt99c-solo-nbsp" disabled style="padding:2px 7px;border-radius:6px;border:1px solid #cbd5e1;background:#fff;font-size:11px;font-weight:800;">Ghép đuôi</button>' +
+                            '</div>' +
+                            '<div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">' +
+                                '<span style="font-size:11px;color:#475569;">Nén chữ câu đang chọn:</span>' +
+                                '<div style="display:inline-flex;align-items:center;gap:4px;">' +
+                                    '<button type="button" id="mt99c-solo-minus" disabled title="Nén thêm -0.05pt" style="width:24px;height:22px;border-radius:6px;border:1px solid #cbd5e1;background:#fff;font-weight:900;">−</button>' +
+                                    '<span id="mt99c-solo-val" style="min-width:44px;text-align:center;font-size:11px;font-weight:800;">0 pt</span>' +
+                                    '<button type="button" id="mt99c-solo-plus" disabled title="Giãn lại +0.05pt" style="width:24px;height:22px;border-radius:6px;border:1px solid #cbd5e1;background:#fff;font-weight:900;">+</button>' +
+                                '</div>' +
+                            '</div>' +
+                        '</div>' +
                         '<div style="padding:8px 12px;border-bottom:1px solid #e2e8f0;background:#fff;font-size:12px;font-weight:800;color:#334155;">Dòng chấm làm bài (Bản HS)</div>' +
                         '<div id="mt99c-dot-controls" style="flex:1;overflow:auto;padding:8px 12px;"></div>' +
                     '</div>' +
@@ -6130,6 +6172,11 @@ const COLS = 24;
             var dotControls = modal.querySelector('#mt99c-dot-controls');
             var syncStatusEl = modal.querySelector('#mt99c-sync-status');
             var lineFitInfoEl = modal.querySelector('#mt99c-linefit-info');
+            var soloLabelEl = modal.querySelector('#mt99c-solo-label');
+            var soloValEl = modal.querySelector('#mt99c-solo-val');
+            var soloMinusBtn = modal.querySelector('#mt99c-solo-minus');
+            var soloPlusBtn = modal.querySelector('#mt99c-solo-plus');
+            var soloNbspBtn = modal.querySelector('#mt99c-solo-nbsp');
 
             function fmtHtml(raw, opts) {
                 var s = String(raw == null ? '' : raw);
@@ -6137,8 +6184,56 @@ const COLS = 24;
                 return _escHtml(s).replace(/\n/g, '<br>');
             }
 
+            function findQByKey(qKey) {
+                for (var pi = 0; pi < parts.length; pi++) {
+                    var hit = parts[pi].list.find(function (x) { return x._qKey === qKey; });
+                    if (hit) return { part: parts[pi], q: hit };
+                }
+                return null;
+            }
+            function refreshSoloBar() {
+                if (!soloLabelEl) return;
+                var info = state.activeQKey ? findQByKey(state.activeQKey) : null;
+                if (!info) {
+                    soloLabelEl.textContent = 'Từ cô đơn: chưa chọn câu';
+                    if (soloValEl) soloValEl.textContent = '0 pt';
+                    [soloMinusBtn, soloPlusBtn, soloNbspBtn].forEach(function (b) { if (b) b.disabled = true; });
+                    return;
+                }
+                var lfKey = info.q._qKey + '_stem_0';
+                var lf = state.lineFitMap[lfKey] || { spacing: 0, nbspTail: 0 };
+                var sp = parseInt(lf.spacing, 10) || 0;
+                var nb = parseInt(lf.nbspTail, 10) || 0;
+                soloLabelEl.textContent = 'Từ cô đơn: Phần ' + info.part.roman + ' - Câu ' + info.q._num;
+                if (soloValEl) soloValEl.textContent = (sp / 20).toFixed(2) + ' pt';
+                [soloMinusBtn, soloPlusBtn, soloNbspBtn].forEach(function (b) { if (b) b.disabled = false; });
+                if (soloNbspBtn) {
+                    soloNbspBtn.style.background = nb >= 2 ? '#0284c7' : '#fff';
+                    soloNbspBtn.style.color = nb >= 2 ? '#fff' : '#0c4a6e';
+                }
+            }
+            function updateActiveQSolo(deltaTwip, toggleNbsp) {
+                if (!state.activeQKey) return;
+                var qKey = state.activeQKey;
+                var lfKey = qKey + '_stem_0';
+                var cur = state.lineFitMap[lfKey] || { spacing: 0, nbspTail: 0 };
+                var nextSp = Math.max(-12, Math.min(0, (parseInt(cur.spacing, 10) || 0) + (deltaTwip || 0)));
+                var nextNb = toggleNbsp ? ((parseInt(cur.nbspTail, 10) || 0) >= 2 ? 0 : 2) : (parseInt(cur.nbspTail, 10) || 0);
+                if (nextSp === 0 && nextNb === 0) {
+                    delete state.lineFitMap[lfKey];
+                } else {
+                    state.lineFitMap[lfKey] = { spacing: nextSp, nbspTail: nextNb, manual: true };
+                }
+                refreshSoloBar();
+                renderPreviewPages(null, qKey);
+            }
+            if (soloMinusBtn) soloMinusBtn.onclick = function () { updateActiveQSolo(-1, false); };
+            if (soloPlusBtn) soloPlusBtn.onclick = function () { updateActiveQSolo(1, false); };
+            if (soloNbspBtn) soloNbspBtn.onclick = function () { updateActiveQSolo(0, true); };
+
             function setActiveQ(qKey, scrollSidebar) {
                 state.activeQKey = qKey || '';
+                refreshSoloBar();
                 if (!dotControls || !dotControls.querySelectorAll) return;
                 dotControls.querySelectorAll('[data-row-qkey]').forEach(function (row) {
                     var match = row.getAttribute('data-row-qkey') === state.activeQKey;
@@ -6351,36 +6446,46 @@ const COLS = 24;
                 }
 
                 page = newPage();
-                var maxPageContentPx = (page.clientHeight > 400) ? Math.round(page.clientHeight * (261 / 297)) : 986;
+                var maxPageContentPx = (page.clientHeight > 400) ? Math.round(page.clientHeight * (267 / 297)) : 1009;
+                var nextLfMap = {};
+                var fittedCount = 0;
+                function applyBlockFits(blk) {
+                    var lfTargets = [];
+                    if (blk.getAttribute && blk.getAttribute('data-lf-key')) lfTargets.push(blk);
+                    if (blk.querySelectorAll) {
+                        blk.querySelectorAll('[data-lf-key]').forEach(function (ch) { lfTargets.push(ch); });
+                    }
+                    lfTargets.forEach(function (el) {
+                        var k = el.getAttribute('data-lf-key');
+                        if (!k) return;
+                        var savedLf = state.lineFitMap[k];
+                        var lf = (savedLf && savedLf.manual) ? savedLf : (state.smartLineFit ? (savedLf || _mt99cComputeLineFitForEl(el)) : null);
+                        if (lf && (lf.spacing || lf.nbspTail)) {
+                            nextLfMap[k] = lf;
+                            if (lf.spacing) el.style.letterSpacing = (lf.spacing / 20).toFixed(2) + 'pt';
+                            if (lf.nbspTail) _mt99cApplyNbspTailToEl(el, lf.nbspTail);
+                            fittedCount++;
+                        }
+                    });
+                    if (typeof window !== 'undefined' && typeof window.__MT93C4_FIT_KATEX === 'function') {
+                        try { window.__MT93C4_FIT_KATEX(true, blk); } catch (eKx) {}
+                    }
+                }
                 blocks.forEach(function (blk) {
                     contentWrap.appendChild(blk);
+                    applyBlockFits(blk);
                     if (contentWrap.scrollHeight > maxPageContentPx && contentWrap.children.length > 1) {
                         contentWrap.removeChild(blk);
                         page = newPage();
                         contentWrap.appendChild(blk);
+                        applyBlockFits(blk);
                     }
                 });
-
-                // Áp dụng hoặc đo Co giãn dòng thông minh (lineFitMap)
-                var fittedCount = 0;
+                state.lineFitMap = nextLfMap;
                 if (state.smartLineFit) {
-                    var nextLfMap = {};
-                    pages.forEach(function (pg) {
-                        pg.querySelectorAll('[data-lf-key]').forEach(function (el) {
-                            var k = el.getAttribute('data-lf-key');
-                            if (!k) return;
-                            var lf = state.lineFitMap[k] || _mt99cComputeLineFitForEl(el);
-                            if (lf && (lf.spacing || lf.nbspTail)) {
-                                nextLfMap[k] = lf;
-                                if (lf.spacing) el.style.letterSpacing = (lf.spacing / 20).toFixed(2) + 'pt';
-                                fittedCount++;
-                            }
-                        });
-                    });
-                    state.lineFitMap = nextLfMap;
                     if (lineFitInfoEl) lineFitInfoEl.textContent = 'Đang bật: đã tối ưu ' + fittedCount + ' đoạn tránh rớt chữ mồ côi.';
                 } else {
-                    if (lineFitInfoEl) lineFitInfoEl.textContent = 'Đã tắt: xuất Word & PDF theo giãn chữ mặc định.';
+                    if (lineFitInfoEl) lineFitInfoEl.textContent = 'Đã tắt tự động (giữ ' + fittedCount + ' đoạn chỉnh tay).';
                 }
 
                 var totalP = pages.length;
@@ -6419,7 +6524,7 @@ const COLS = 24;
                 var opt = {
                     base: baseName,
                     dotLinesMap: Object.assign({}, state.dotLinesMap),
-                    lineFitMap: state.smartLineFit ? Object.assign({}, state.lineFitMap) : {}
+                    lineFitMap: Object.assign({}, state.lineFitMap)
                 };
                 return await window.CODE93Mix.bankVbaWord(topic.questions || [], {
                     subject: topic.subject || 'Hóa học',
@@ -6500,7 +6605,7 @@ const COLS = 24;
             };
             modal.querySelector('#mt99c-linefit-toggle').onchange = function (e) {
                 state.smartLineFit = !!e.target.checked;
-                if (state.smartLineFit) state.lineFitMap = {};
+                if (state.smartLineFit) { Object.keys(state.lineFitMap).forEach(function (k) { if (!state.lineFitMap[k] || !state.lineFitMap[k].manual) delete state.lineFitMap[k]; }); }
                 renderPreviewPages();
             };
             modal.querySelector('#mt99c-dl-hs').onclick = async function () {
@@ -6551,7 +6656,7 @@ const COLS = 24;
 
                     topic.wordLayoutConfig = {
                         dotLinesMap: Object.assign({}, state.dotLinesMap),
-                        lineFitMap: state.smartLineFit ? Object.assign({}, state.lineFitMap) : {},
+                        lineFitMap: Object.assign({}, state.lineFitMap),
                         updatedAt: Date.now()
                     };
 

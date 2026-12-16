@@ -500,6 +500,9 @@ body, button, input, select, textarea { font-family: 'UTM HelvetIns', 'Roboto', 
             white-space: normal !important;
             vertical-align: baseline !important;
         }
+        .mt99c-a4-page .katex.mt93b6-wrapped {
+            vertical-align: text-top !important;
+        }
         .katex.mt93b6-wrapped > .katex-html {
             display: flex !important;
             flex-direction: column !important;
@@ -607,6 +610,11 @@ body, button, input, select, textarea { font-family: 'UTM HelvetIns', 'Roboto', 
                 kEl.closest('.lv-qt') ||
                 kEl.closest('.lv-sol') ||
                 kEl.closest('.sol-panel') ||
+                kEl.closest('.mt99c-mc-grid-1') ||
+                kEl.closest('.mt99c-mc-grid-2 > div') ||
+                kEl.closest('.mt99c-mc-grid-4 > div') ||
+                kEl.closest('.mt99c-tf-line') ||
+                kEl.closest('.mt99c-p') ||
                 kEl.closest('.q-title-text') ||
                 kEl.closest('.q-group-box') ||
                 kEl.closest('#questions-container') ||
@@ -614,6 +622,13 @@ body, button, input, select, textarea { font-family: 'UTM HelvetIns', 'Roboto', 
             ) : kEl.parentElement;
             if (!host) return 0;
             var hw = host.clientWidth || (host.getBoundingClientRect ? host.getBoundingClientRect().width : 0);
+            if (kEl.closest && kEl.closest('.mt99c-a4-page')) {
+                var prevSib = kEl.previousElementSibling;
+                if (prevSib && prevSib.tagName === 'B') {
+                    var sibW = prevSib.offsetWidth || (prevSib.getBoundingClientRect ? prevSib.getBoundingClientRect().width : 24);
+                    if (sibW > 0 && sibW < hw * 0.35) hw = hw - sibW - 6;
+                }
+            }
             var cap = hw;
             var optBtn = kEl.closest ? (kEl.closest('.q-option-btn') || kEl.closest('.lv-o')) : null;
             if (optBtn) {
@@ -821,8 +836,9 @@ body, button, input, select, textarea { font-family: 'UTM HelvetIns', 'Roboto', 
         }
         function fitOneKatex(kEl, force) {
             if (!kEl || !kEl.querySelector) return;
+            var inStudioA4 = !!(kEl.closest && kEl.closest('.mt99c-a4-page'));
             var mobile = isMobileView();
-            if (!mobile) {
+            if (!mobile && !inStudioA4) {
                 if (kEl.getAttribute('data-kx-fitted')) {
                     kEl.style.fontSize = '';
                     resetKatexBreaks(kEl);
@@ -1956,7 +1972,7 @@ body, button, input, select, textarea { font-family: 'UTM HelvetIns', 'Roboto', 
     
     
     <script src="js/essay.js?v=mt83"></script>
-    <script src="js/quiz-core.js?v=mt99i"></script>
+    <script src="js/quiz-core.js?v=mt99j"></script>
     <script>
         // [CODE28] Điện thoại: thu gọn mục chia điểm mặc định để thấy câu hỏi ngay (bấm tiêu đề để mở rộng)
         (function(){
