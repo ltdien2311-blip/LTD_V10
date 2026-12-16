@@ -1928,17 +1928,35 @@ body, button, input, select, textarea { font-family: 'UTM HelvetIns', 'Roboto', 
         window.__GAS_CONFIG__ = {
             mode: 'hybrid',
             urls: [
-                'https://script.google.com/macros/s/AKfycbxIVvHcx194_uxhpWEsEn_8RNhtmvutQCtLxB08PJtc9M41NRI8zeX9_5Jvrv546_AoeQ/exec',
-                'https://script.google.com/macros/s/AKfycbyXFJk2plcFlEk5Uej7iQundF74KH-tIH39FVK0bwIc3TqjXpYM5oe4ZAZmaqosoYBb/exec'
+                'https://script.google.com/macros/s/AKfycbxUzmMAqVUphZn-3jUwIaDFCRGnM26QZR_dugr3qf9uApeBVp8llyPgmjYZXLzWMZYPCg/exec',
+                'https://script.google.com/macros/s/AKfycbx5FmHyJYvg8RliUVtC9SKybVyuvl_0ZWh63ZBrmV8MHaKERuAlLfxtpIuOyhqHjNcuKA/exec'
             ]
         };
     </script>
-    <script src="js/storage-sync.js?v=mt96c"></script>
+    <!-- MT-99c: Lazy-load html2canvas + jsPDF for Word/PDF Studio 1-1 -->
+    <script>
+    window.__mt99cLoadPdfLibs = function () {
+        if (!window.__code98LoadLib) return Promise.reject(new Error('Thiếu bộ nạp thư viện'));
+        return Promise.all([
+            window.__code98LoadLib('html2canvas', [
+                'https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js',
+                'https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js',
+                'https://unpkg.com/html2canvas@1.4.1/dist/html2canvas.min.js'
+            ]),
+            window.__code98LoadLib('jspdf', [
+                'https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js',
+                'https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js',
+                'https://unpkg.com/jspdf@2.5.1/dist/jspdf.umd.min.js'
+            ])
+        ]);
+    };
+    </script>
+    <script src="js/storage-sync.js?v=mt99b"></script>
     
     
     
     <script src="js/essay.js?v=mt83"></script>
-    <script src="js/quiz-core.js?v=mt96a2"></script>
+    <script src="js/quiz-core.js?v=mt99c"></script>
     <script>
         // [CODE28] Điện thoại: thu gọn mục chia điểm mặc định để thấy câu hỏi ngay (bấm tiêu đề để mở rộng)
         (function(){
@@ -1950,7 +1968,7 @@ body, button, input, select, textarea { font-family: 'UTM HelvetIns', 'Roboto', 
     <script src="js/classnet.js?v=mt84"></script>
 
 
-<script src="js/mix.js?v=mt90"></script>
+<script src="js/mix.js?v=mt99a"></script>
 
 
 

@@ -4187,7 +4187,7 @@
             if (!r || !r.ok) {
                 return { ok: false, error: (r && r.error) || 'Không kết nối được Link GAS #1.' };
             }
-            var isAcceptedVer = function (v) { return v === REQUIRED_PRIMARY_GAS_VERSION || v === 'v20.4'; };
+            var isAcceptedVer = function (v) { return v === REQUIRED_PRIMARY_GAS_VERSION || v === 'v20.4' || (typeof v === 'string' && v.indexOf('v20.5') === 0); };
             var ver1Ok = isAcceptedVer(r.gasVersion);
             var ver2Ok = (!url2 || !r2 || !r2.ok) ? true : isAcceptedVer(r2.gasVersion);
             var verOk = ver1Ok && ver2Ok;
@@ -4411,6 +4411,18 @@
                         folderId: topicObj.folderId !== undefined ? topicObj.folderId : fullRes.data.folderId,
                         isPublished: topicObj.isPublished !== undefined ? !!topicObj.isPublished : !!fullRes.data.isPublished,
                         publishScope: topicObj.publishScope !== undefined ? topicObj.publishScope : fullRes.data.publishScope,
+                        wordLayoutConfig: topicObj.wordLayoutConfig !== undefined ? topicObj.wordLayoutConfig : fullRes.data.wordLayoutConfig,
+                        studentPdfKey: topicObj.studentPdfKey !== undefined ? topicObj.studentPdfKey : (fullRes.data.studentPdfKey || ''),
+                        studentPdfName: topicObj.studentPdfName !== undefined ? topicObj.studentPdfName : (fullRes.data.studentPdfName || ''),
+                        studentPdfUrl: topicObj.studentPdfUrl !== undefined ? topicObj.studentPdfUrl : (fullRes.data.studentPdfUrl || ''),
+                        teacherDocxKey: topicObj.teacherDocxKey !== undefined ? topicObj.teacherDocxKey : (fullRes.data.teacherDocxKey || ''),
+                        teacherDocxName: topicObj.teacherDocxName !== undefined ? topicObj.teacherDocxName : (fullRes.data.teacherDocxName || ''),
+                        teacherDocxHsKey: topicObj.teacherDocxHsKey !== undefined ? topicObj.teacherDocxHsKey : (fullRes.data.teacherDocxHsKey || ''),
+                        teacherDocxHsName: topicObj.teacherDocxHsName !== undefined ? topicObj.teacherDocxHsName : (fullRes.data.teacherDocxHsName || ''),
+                        teacherDocxHsUrl: topicObj.teacherDocxHsUrl !== undefined ? topicObj.teacherDocxHsUrl : (fullRes.data.teacherDocxHsUrl || ''),
+                        teacherDocxGvKey: topicObj.teacherDocxGvKey !== undefined ? topicObj.teacherDocxGvKey : (fullRes.data.teacherDocxGvKey || ''),
+                        teacherDocxGvName: topicObj.teacherDocxGvName !== undefined ? topicObj.teacherDocxGvName : (fullRes.data.teacherDocxGvName || ''),
+                        teacherDocxGvUrl: topicObj.teacherDocxGvUrl !== undefined ? topicObj.teacherDocxGvUrl : (fullRes.data.teacherDocxGvUrl || ''),
                         updatedAt: Number(topicObj.updatedAt || fullRes.data.updatedAt || Date.now()),
                         _cachedUpdatedAt: Number(fullRes.data.updatedAt || Date.now())
                     });
@@ -4734,6 +4746,9 @@
             studentPdfKey: t.studentPdfKey || '',
             studentPdfUrl: t.studentPdfUrl || '',
             teacherDocxKey: t.teacherDocxKey || '',
+            teacherDocxHsKey: t.teacherDocxHsKey || '',
+            teacherDocxGvKey: t.teacherDocxGvKey || '',
+            wordLayoutConfig: t.wordLayoutConfig || null,
             videoUrl: t.videoUrl || '',
             isMinMapDeck: !!t.isMinMapDeck,
             minMapRole: t.minMapRole || '',
@@ -4758,6 +4773,9 @@
             studentPdfKey: t.studentPdfKey || '',
             studentPdfUrl: t.studentPdfUrl || '',
             teacherDocxKey: t.teacherDocxKey || '',
+            teacherDocxHsKey: t.teacherDocxHsKey || '',
+            teacherDocxGvKey: t.teacherDocxGvKey || '',
+            wordLayoutConfig: t.wordLayoutConfig || null,
             videoUrl: t.videoUrl || '',
             isMinMapDeck: !!t.isMinMapDeck,
             minMapRole: t.minMapRole || '',
@@ -4798,7 +4816,18 @@
                 qCount: qCountVal,
                 hsCount: hsCountVal,
                 hsPdfKey: t.hsPdfKey ? String(t.hsPdfKey) : '',
-                hsPdfUrl: t.hsPdfUrl ? String(t.hsPdfUrl) : ''
+                hsPdfUrl: t.hsPdfUrl ? String(t.hsPdfUrl) : '',
+                studentPdfKey: t.studentPdfKey ? String(t.studentPdfKey) : '',
+                studentPdfName: t.studentPdfName ? String(t.studentPdfName) : '',
+                studentPdfUrl: t.studentPdfUrl ? String(t.studentPdfUrl) : '',
+                teacherDocxKey: t.teacherDocxKey ? String(t.teacherDocxKey) : '',
+                teacherDocxName: t.teacherDocxName ? String(t.teacherDocxName) : '',
+                teacherDocxHsKey: t.teacherDocxHsKey ? String(t.teacherDocxHsKey) : '',
+                teacherDocxHsName: t.teacherDocxHsName ? String(t.teacherDocxHsName) : '',
+                teacherDocxHsUrl: t.teacherDocxHsUrl ? String(t.teacherDocxHsUrl) : '',
+                teacherDocxGvKey: t.teacherDocxGvKey ? String(t.teacherDocxGvKey) : '',
+                teacherDocxGvName: t.teacherDocxGvName ? String(t.teacherDocxGvName) : '',
+                teacherDocxGvUrl: t.teacherDocxGvUrl ? String(t.teacherDocxGvUrl) : ''
             };
         });
         return {
@@ -7374,7 +7403,8 @@
         saveFileToDrive: function (fileId, dataUrl, opts) {
             if (!fileId || !dataUrl) return Promise.resolve({ ok: false, error: 'Thiếu fileId hoặc dataUrl.' });
             var keyStr = String(fileId);
-            var isPub = (opts && typeof opts.isPublic === 'boolean') ? opts.isPublic : (keyStr.indexOf('pdf_stu_') === 0);
+            var forcePriv = (keyStr.indexOf('docx_hs_') === 0 || keyStr.indexOf('docx_gv_') === 0);
+            var isPub = forcePriv ? false : ((opts && typeof opts.isPublic === 'boolean') ? opts.isPublic : (keyStr.indexOf('pdf_stu_') === 0));
             var fName = (opts && opts.fileName) ? String(opts.fileName) : '';
             return postToPrimaryGas({
                 action: 'saveAttachmentToDrive',
@@ -7429,6 +7459,38 @@
         pullMinMapDraftsFromDrive: pullMinMapDraftsFromDrive,
         syncAfterDelete: syncAfterDelete,
         publishTopicToDrive: publishTopicToDrive,
+        syncStudioArtifactsToCloud: function (topicObj) {
+            if (!topicObj || !topicObj.id) return Promise.resolve({ ok: false, error: 'Thiếu topic.id.' });
+            if (isGuestSandboxActive()) return Promise.resolve({ ok: true, guestLocalOnly: true, publishedSynced: false });
+            if (!isGasEnabled()) return Promise.resolve({ ok: false, error: 'Chưa gắn link Apps Script.' });
+            return saveTopicToDrive(topicObj).then(function (tRes) {
+                if (!tRes || !tRes.ok) return tRes || { ok: false, error: 'Không lưu được topic_<id>.json lên Drive.' };
+                return loadLibIndexFromDrive({ forceDrive: true }).catch(function () { return null; }).then(function (libRes) {
+                    var rData = (libRes && libRes.ok && libRes.data) ? libRes.data : {};
+                    var rTopics = Array.isArray(rData.topics) ? rData.topics.slice() : [];
+                    var rFolders = Array.isArray(rData.folders) ? rData.folders : getGlobalVarSafe('libraryFolders', []);
+                    var lightOne = buildLightLibIndex([topicObj], rFolders, []).topics[0];
+                    var idx = rTopics.findIndex(function (x) { return x && String(x.id) === String(topicObj.id); });
+                    if (idx >= 0) rTopics[idx] = Object.assign({}, rTopics[idx], lightOne);
+                    else rTopics.push(lightOne);
+                    var nextLib = {
+                        version: 'LIB_INDEX_V2',
+                        updatedAt: Date.now(),
+                        topics: rTopics,
+                        folders: rFolders,
+                        deletedTopicIds: Array.isArray(rData.deletedTopicIds) ? rData.deletedTopicIds : []
+                    };
+                    return saveLibIndexToDrive(nextLib).then(function (idxRes) {
+                        if (!topicObj.isPublished) {
+                            return { ok: !!(idxRes && idxRes.ok), libRes: idxRes, publishedSynced: false };
+                        }
+                        return publishTopicToDrive(topicObj).then(function (pubRes) {
+                            return { ok: !!(pubRes && pubRes.ok), libRes: idxRes, pubRes: pubRes, publishedSynced: true };
+                        });
+                    });
+                });
+            });
+        },
         syncTeacherPubStatusFromDrive: syncTeacherPubStatusFromDrive,
         pushAllPublishedToFbPool: pushAllPublishedToFbPool,
         pullPublishedForStudent: pullPublishedForStudent,

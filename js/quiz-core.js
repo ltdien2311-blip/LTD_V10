@@ -5794,8 +5794,187 @@ const COLS = 24;
             document.body.appendChild(a); a.click();
             setTimeout(function () { try { document.body.removeChild(a); } catch (e) {} try { URL.revokeObjectURL(url); } catch (e2) {} }, 1500);
         }
-        async function exportTopicToWordPair(topicId) {
-            var topic = savedTopics.find(function (t) { return t.id === topicId; });
+        function _mt99cUint8ToDataUrl(u8, mime) {
+            return new Promise(function (resolve, reject) {
+                try {
+                    var blob = u8 instanceof Blob ? u8 : new Blob([u8], { type: mime || 'application/octet-stream' });
+                    var reader = new FileReader();
+                    reader.onload = function () { resolve(String(reader.result || '')); };
+                    reader.onerror = function () { reject(new Error('Không chuyển được tệp sang Data URL')); };
+                    reader.readAsDataURL(blob);
+                } catch (e) { reject(e); }
+            });
+        }
+        function _mt99cClassifyQuestions(list) {
+            var groups = { mc: [], tf: [], sa: [], es: [] };
+            (Array.isArray(list) ? list : []).forEach(function (q, idx) {
+                if (!q) return;
+                var t = q.type;
+                var hasOpts = Array.isArray(q.opts) && q.opts.length >= 2;
+                if (t === 'tf' || Array.isArray(q.tf)) t = 'tf';
+                else if (t === 'mc' || (hasOpts && t !== 'sa' && t !== 'es')) t = 'mc';
+                else if (t === 'sa' || (q.sa != null && String(q.sa).trim() !== '' && !hasOpts)) t = 'sa';
+                else t = 'es';
+                groups[t].push(Object.assign({}, q, { _origIdx: idx, _vbaType: t }));
+            });
+            var hasSa = groups.sa.length > 0;
+            var romanFor = function (t) {
+                if (t === 'mc') return 'I';
+                if (t === 'tf') return 'II';
+                if (t === 'sa') return 'III';
+                return hasSa ? 'IV' : 'III';
+            };
+            var headerFor = function (t, count, roman) {
+                if (t === 'mc') return 'PHẦN ' + roman + '. Câu trắc nghiệm nhiều phương án lựa chọn. Thí sinh trả lời từ câu 1 đến câu ' + count + '. Mỗi câu hỏi thí sinh chỉ chọn một phương án.';
+                if (t === 'tf') return 'PHẦN ' + roman + '. Câu trắc nghiệm đúng sai. Thí sinh trả lời từ câu 1 đến câu ' + count + '. Trong mỗi ý a), b), c), d) ở mỗi câu, thí sinh chọn đúng hoặc sai.';
+                if (t === 'sa') return 'PHẦN ' + roman + '. Câu trắc nghiệm trả lời ngắn. Thí sinh trả lời từ câu 1 đến câu ' + count + '.';
+                return 'PHẦN ' + roman + '. Tự luận. Thí sinh trình bày lời giải từ câu 1 đến câu ' + count + '.';
+            };
+            var parts = [];
+            ['mc', 'tf', 'sa', 'es'].forEach(function (t) {
+                if (!groups[t].length) return;
+                var roman = romanFor(t);
+                var items = groups[t].map(function (q, i) {
+                    var num = i + 1;
+                    return Object.assign({}, q, { _num: num, _qKey: t + '_' + num });
+                });
+                parts.push({ type: t, roman: roman, header: headerFor(t, items.length, roman), list: items });
+            });
+            return parts;
+        }
+        function _mt99cResolveDotLines(dotLinesMap, q) {
+            if (!dotLinesMap || typeof dotLinesMap !== 'object' || !q) return 0;
+            var raw = (q.id != null && dotLinesMap[q.id] != null) ? dotLinesMap[q.id]
+                : (q._qKey && dotLinesMap[q._qKey] != null ? dotLinesMap[q._qKey]
+                : (q.idx != null && dotLinesMap[String(q.idx)] != null ? dotLinesMap[String(q.idx)] : 0));
+            return Math.max(0, Math.min(20, parseInt(raw, 10) || 0));
+        }
+        function _mt99cPickMcCols(opts) {
+            if (!Array.isArray(opts) || !opts.length) return 1;
+            var maxLen = 0, hasNewlineOrImg = false;
+            opts.forEach(function (o) {
+                var s = String(o || '');
+                if (/(\n|\[\[IMG|<img)/i.test(s)) hasNewlineOrImg = true;
+                var plain = s.replace(/\$+/g, '').trim();
+                if (plain.length > maxLen) maxLen = plain.length;
+            });
+            if (hasNewlineOrImg || maxLen > 34) return 1;
+            if (maxLen <= 14) return 4;
+            return 2;
+        }
+        function _mt99cApplyNbspTailText(text, nbspTail) {
+            var s = String(text || '');
+            if (!nbspTail || nbspTail < 2) return s;
+            var parts = s.trimEnd().split(/\s+/);
+            if (parts.length < 2) return s;
+            var n = Math.min(nbspTail, parts.length);
+            var head = parts.slice(0, parts.length - n);
+            var tail = parts.slice(parts.length - n).join('\u00A0');
+            return (head.length ? head.join(' ') + ' ' : '') + tail;
+        }
+        function _mt99cMeasureClientRects(el) {
+            if (!el) return [];
+            if (typeof el.__mockGetClientRects === 'function') return el.__mockGetClientRects();
+            if (typeof document !== 'undefined' && typeof document.createRange === 'function') {
+                var range = document.createRange();
+                range.selectNodeContents(el);
+                var rects = Array.prototype.slice.call(range.getClientRects() || []);
+                var lines = [];
+                rects.forEach(function (r) {
+                    if (!r || r.width < 1 || r.height < 1) return;
+                    var found = lines.find(function (ln) { return Math.abs(ln.top - r.top) <= 3; });
+                    if (found) {
+                        found.left = Math.min(found.left, r.left);
+                        found.right = Math.max(found.right, r.right);
+                        found.width = found.right - found.left;
+                    } else {
+                        lines.push({ top: r.top, left: r.left, right: r.right, width: r.width });
+                    }
+                });
+                return lines;
+            }
+            return [];
+        }
+        function _mt99cComputeLineFitForEl(el) {
+            if (!el) return null;
+            if (el.getAttribute && el.getAttribute('data-lf-skip') === '1') return null;
+            if (el.querySelector && (el.querySelector('table') || el.querySelector('.mx-figline'))) return null;
+            var origSpacing = el.style ? el.style.letterSpacing : '';
+            var origText = (el.textContent || '').trim();
+            var origLines = _mt99cMeasureClientRects(el);
+            if (!origLines || origLines.length < 2) return null;
+            var firstW = origLines[0].width || 1;
+            var lastW = origLines[origLines.length - 1].width || 0;
+            var ratio = lastW / firstW;
+            if (ratio >= 0.28) return null;
+
+            // Thử nén letter-spacing từ -0.05pt (-1 twip) đến -0.20pt (-4 twip)
+            var best = null;
+            for (var twip = -1; twip >= -4; twip--) {
+                if (el.style) el.style.letterSpacing = (twip / 20).toFixed(2) + 'pt';
+                var nextLines = _mt99cMeasureClientRects(el);
+                if (nextLines && nextLines.length < origLines.length) {
+                    best = { spacing: twip };
+                    break;
+                }
+            }
+            if (el.style) el.style.letterSpacing = origSpacing;
+            if (best) return best;
+
+            // Không thu gọn được số dòng -> chống mồ côi 1 từ bằng \u00A0 + nén nhẹ -1 twip
+            var words = origText.split(/\s+/).filter(Boolean);
+            if (words.length >= 4 && ratio < 0.24) {
+                return { spacing: -1, nbspTail: 2 };
+            }
+            return null;
+        }
+        function _mt99cInjectStudioStyles() {
+            if (typeof document === 'undefined' || document.getElementById('mt99c-studio-css')) return;
+            var st = document.createElement('style');
+            st.id = 'mt99c-studio-css';
+            st.textContent = [
+                '#mt99c-studio-modal{position:fixed;inset:0;z-index:10050;background:rgba(15,23,42,.72);display:flex;flex-direction:column;font-family:system-ui,-apple-system,sans-serif;}',
+                '#mt99c-studio-topbar{background:#0f172a;color:#fff;padding:10px 16px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;border-bottom:1px solid #334155;}',
+                '#mt99c-studio-body{flex:1;min-height:0;display:flex;overflow:hidden;background:#cbd5e1;}',
+                '#mt99c-studio-sidebar{width:340px;max-width:38vw;min-width:270px;background:#fff;border-right:1px solid #cbd5e1;display:flex;flex-direction:column;overflow:hidden;}',
+                '#mt99c-studio-preview-wrap{flex:1;overflow:auto;padding:20px;display:flex;flex-direction:column;align-items:center;gap:18px;}',
+                '.mt99c-a4-page{width:210mm;min-height:297mm;background:#fff;box-shadow:0 8px 28px rgba(15,23,42,.22);padding:15mm 15mm 18mm 18mm;box-sizing:border-box;position:relative;font-family:"Times New Roman",Times,serif;font-size:13pt;line-height:1.25;color:#000;}',
+                '.mt99c-a4-page .katex{font-size:1.0em !important;}',
+                '.mt99c-a4-footer{position:absolute;bottom:9mm;right:15mm;font-family:"Times New Roman",Times,serif;font-size:10pt;color:#000;}',
+                '.mt99c-p{margin:0 0 6pt 0;text-align:justify;}',
+                '.mt99c-part-title{margin:0 0 6pt 0;font-weight:bold;color:#0000FF;text-align:justify;}',
+                '.mt99c-q-label{font-weight:bold;color:#0000FF;}',
+                '.mt99c-mc-grid-4{display:grid;grid-template-columns:repeat(4,1fr);gap:4pt 8pt;margin:0 0 6pt 14pt;text-align:left;}',
+                '.mt99c-mc-grid-2{display:grid;grid-template-columns:repeat(2,1fr);gap:4pt 10pt;margin:0 0 6pt 14pt;text-align:left;}',
+                '.mt99c-mc-grid-1{margin:0 0 6pt 14pt;text-align:justify;}',
+                '.mt99c-dotline{height:16pt;border-bottom:1.2pt dotted #334155;margin:0 0 3pt 0;width:100%;}',
+                '.mt99c-tf-line{margin:0 0 6pt 0;text-indent:14pt;text-align:justify;}',
+                '.mt99c-u{text-decoration:underline;}',
+                '@media print {',
+                '  @page { size: A4 portrait; margin: 0; }',
+                '  body.mt99c-printing-studio > *:not(#mt99c-studio-modal) { display:none !important; }',
+                '  body.mt99c-printing-studio #mt99c-studio-modal { position:static !important;background:#fff !important;display:block !important; }',
+                '  body.mt99c-printing-studio #mt99c-studio-topbar, body.mt99c-printing-studio #mt99c-studio-sidebar { display:none !important; }',
+                '  body.mt99c-printing-studio #mt99c-studio-body { display:block !important;overflow:visible !important;background:#fff !important; }',
+                '  body.mt99c-printing-studio #mt99c-studio-preview-wrap { padding:0 !important;overflow:visible !important;display:block !important; }',
+                '  body.mt99c-printing-studio .mt99c-a4-page { box-shadow:none !important;margin:0 !important;page-break-after:always;break-after:page; }',
+                '  body.mt99c-printing-studio .mt99c-a4-page:last-child { page-break-after:auto;break-after:auto; }',
+                '}'
+            ].join('\n');
+            document.head.appendChild(st);
+        }
+        window.__MT99C_STUDIO_ENGINE = {
+            classifyQuestions: _mt99cClassifyQuestions,
+            resolveDotLines: _mt99cResolveDotLines,
+            pickMcCols: _mt99cPickMcCols,
+            applyNbspTailText: _mt99cApplyNbspTailText,
+            computeLineFitForEl: _mt99cComputeLineFitForEl,
+            twipToPt: function (twip) { return Number((Number(twip || 0) / 20).toFixed(3)); },
+            ptToTwip: function (pt) { return Math.max(-4, Math.min(3, Math.round(Number(pt || 0) * 20))); }
+        };
+
+        async function openWordPdfStudioModal(topicId) {
+            var topic = savedTopics.find(function (t) { return t && t.id === topicId; });
             if (!topic) { showModal('Lỗi', 'Không tìm thấy đề thi trong Thư viện.', 'error'); return; }
             if (!window.CODE93Mix || typeof window.CODE93Mix.bankVbaWord !== 'function') {
                 showModal('Chưa sẵn sàng', 'Mô-đun xuất Word chuẩn VBA chưa được nạp.', 'error'); return;
@@ -5807,25 +5986,469 @@ const COLS = 24;
                 } catch (eLoad) {}
             }
             if (!Array.isArray(topic.questions) || !topic.questions.length) {
-                showModal('Chưa có câu hỏi', 'Đề thi này chưa có câu hỏi để xuất Word.', 'warning'); return;
+                showModal('Chưa có câu hỏi', 'Đề thi này chưa có câu hỏi để xuất Word/PDF.', 'warning'); return;
             }
-            var base = _safeDocBaseName(topic.subtitle || topic.title || 'De_thi');
-            try {
-                var files = await window.CODE93Mix.bankVbaWord(topic.questions || [], {
+
+            _mt99cInjectStudioStyles();
+            var prevModal = document.getElementById('mt99c-studio-modal');
+            if (prevModal) try { prevModal.remove(); } catch (eRm) {}
+
+            var parts = _mt99cClassifyQuestions(topic.questions);
+            var savedCfg = (topic.wordLayoutConfig && typeof topic.wordLayoutConfig === 'object') ? topic.wordLayoutConfig : {};
+            var state = {
+                viewRole: 'hs',
+                smartLineFit: savedCfg.lineFitMap ? Object.keys(savedCfg.lineFitMap).length > 0 : true,
+                dotLinesMap: Object.assign({}, savedCfg.dotLinesMap || {}),
+                lineFitMap: Object.assign({}, savedCfg.lineFitMap || {}),
+                busy: false
+            };
+            var baseName = _safeDocBaseName(topic.subtitle || topic.title || 'De_thi');
+
+            var modal = document.createElement('div');
+            modal.id = 'mt99c-studio-modal';
+            modal.innerHTML =
+                '<div id="mt99c-studio-topbar">' +
+                    '<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">' +
+                        '<span style="font-weight:900;font-size:16px;color:#38bdf8;">📄 Word / PDF Studio 1-1</span>' +
+                        '<span style="font-size:13px;color:#cbd5e1;max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + _escHtml(topic.subtitle || topic.title || '') + '</span>' +
+                        '<div style="display:inline-flex;background:#1e293b;border-radius:8px;padding:2px;border:1px solid #334155;">' +
+                            '<button type="button" id="mt99c-role-hs" style="padding:4px 10px;border-radius:6px;font-size:12px;font-weight:800;background:#0284c7;color:#fff;">Bản Học sinh</button>' +
+                            '<button type="button" id="mt99c-role-gv" style="padding:4px 10px;border-radius:6px;font-size:12px;font-weight:800;background:transparent;color:#cbd5e1;">Bản Giáo viên</button>' +
+                        '</div>' +
+                    '</div>' +
+                    '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">' +
+                        '<button type="button" id="mt99c-dl-hs" style="padding:6px 10px;border-radius:8px;font-size:12px;font-weight:800;background:#0369a1;color:#fff;">⬇️ Word HS</button>' +
+                        '<button type="button" id="mt99c-dl-gv" style="padding:6px 10px;border-radius:8px;font-size:12px;font-weight:800;background:#1d4ed8;color:#fff;">⬇️ Word GV</button>' +
+                        '<button type="button" id="mt99c-dl-pdf" style="padding:6px 10px;border-radius:8px;font-size:12px;font-weight:800;background:#0f766e;color:#fff;">⬇️ PDF HS (&lt;3MB)</button>' +
+                        '<button type="button" id="mt99c-print-vec" style="padding:6px 10px;border-radius:8px;font-size:12px;font-weight:800;background:#475569;color:#fff;">🖨️ In PDF Vector</button>' +
+                        '<button type="button" id="mt99c-save-sync" style="padding:6px 12px;border-radius:8px;font-size:12px;font-weight:900;background:#16a34a;color:#fff;">💾 Lưu &amp; Đồng bộ</button>' +
+                        '<button type="button" id="mt99c-close" style="padding:6px 10px;border-radius:8px;font-size:13px;font-weight:900;background:#ef4444;color:#fff;">✕</button>' +
+                    '</div>' +
+                '</div>' +
+                '<div id="mt99c-studio-body">' +
+                    '<div id="mt99c-studio-sidebar">' +
+                        '<div style="padding:10px 12px;border-bottom:1px solid #e2e8f0;background:#f8fafc;">' +
+                            '<label style="display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:13px;font-weight:800;color:#0f172a;cursor:pointer;">' +
+                                '<span>✨ Co giãn dòng thông minh (1-1)</span>' +
+                                '<input type="checkbox" id="mt99c-linefit-toggle" ' + (state.smartLineFit ? 'checked' : '') + ' style="width:18px;height:18px;accent-color:#0284c7;">' +
+                            '</label>' +
+                            '<div id="mt99c-linefit-info" style="font-size:11px;color:#475569;margin-top:3px;">Tự đo bằng Range.getClientRects() để triệt tiêu dòng mồ côi.</div>' +
+                        '</div>' +
+                        '<div id="mt99c-sync-status" style="display:none;padding:8px 12px;background:#eff6ff;border-bottom:1px solid #bfdbfe;font-size:12px;color:#1e3a8a;"></div>' +
+                        '<div style="padding:8px 12px;border-bottom:1px solid #e2e8f0;background:#fff;font-size:12px;font-weight:800;color:#334155;">Dòng chấm làm bài (Bản HS)</div>' +
+                        '<div id="mt99c-dot-controls" style="flex:1;overflow:auto;padding:8px 12px;"></div>' +
+                    '</div>' +
+                    '<div id="mt99c-studio-preview-wrap"></div>' +
+                '</div>';
+            document.body.appendChild(modal);
+
+            var previewWrap = modal.querySelector('#mt99c-studio-preview-wrap');
+            var dotControls = modal.querySelector('#mt99c-dot-controls');
+            var syncStatusEl = modal.querySelector('#mt99c-sync-status');
+            var lineFitInfoEl = modal.querySelector('#mt99c-linefit-info');
+
+            function fmtHtml(raw, opts) {
+                var s = String(raw == null ? '' : raw);
+                if (typeof formatMathAndChemHTML === 'function') return formatMathAndChemHTML(s, opts || {});
+                return _escHtml(s).replace(/\n/g, '<br>');
+            }
+
+            function renderDotControls() {
+                var html = '';
+                parts.forEach(function (p) {
+                    html += '<div style="margin-bottom:10px;border:1px solid #e2e8f0;border-radius:10px;overflow:hidden;">';
+                    html += '<div style="background:#f1f5f9;padding:6px 8px;display:flex;align-items:center;justify-content:space-between;gap:4px;">' +
+                        '<span style="font-size:12px;font-weight:900;color:#0f172a;">Phần ' + p.roman + ' (' + p.list.length + ' câu)</span>' +
+                        '<div style="display:flex;gap:3px;">' +
+                            '<button type="button" data-batch-part="' + p.type + '" data-batch-val="0" style="padding:2px 5px;font-size:11px;font-weight:700;border:1px solid #cbd5e1;border-radius:5px;background:#fff;">0</button>' +
+                            '<button type="button" data-batch-part="' + p.type + '" data-batch-val="3" style="padding:2px 5px;font-size:11px;font-weight:700;border:1px solid #cbd5e1;border-radius:5px;background:#fff;">3</button>' +
+                            '<button type="button" data-batch-part="' + p.type + '" data-batch-val="5" style="padding:2px 5px;font-size:11px;font-weight:700;border:1px solid #cbd5e1;border-radius:5px;background:#fff;">5</button>' +
+                        '</div></div>';
+                    html += '<div style="padding:4px 8px;">';
+                    p.list.forEach(function (q) {
+                        var k = q.id != null ? String(q.id) : q._qKey;
+                        var nDots = _mt99cResolveDotLines(state.dotLinesMap, q);
+                        html += '<div style="display:flex;align-items:center;justify-content:space-between;padding:4px 0;border-bottom:1px dashed #f1f5f9;">' +
+                            '<button type="button" data-jump-q="' + q._qKey + '" style="font-size:12px;font-weight:700;color:#0369a1;text-align:left;">Câu ' + q._num + '</button>' +
+                            '<div style="display:inline-flex;align-items:center;gap:4px;">' +
+                                '<button type="button" data-dot-key="' + _escHtml(k) + '" data-dot-delta="-1" style="width:22px;height:22px;border-radius:6px;border:1px solid #cbd5e1;background:#f8fafc;font-weight:900;">−</button>' +
+                                '<span style="min-width:20px;text-align:center;font-size:12px;font-weight:800;">' + nDots + '</span>' +
+                                '<button type="button" data-dot-key="' + _escHtml(k) + '" data-dot-delta="1" style="width:22px;height:22px;border-radius:6px;border:1px solid #cbd5e1;background:#f8fafc;font-weight:900;">+</button>' +
+                            '</div></div>';
+                    });
+                    html += '</div></div>';
+                });
+                dotControls.innerHTML = html;
+
+                dotControls.querySelectorAll('[data-dot-key]').forEach(function (btn) {
+                    btn.onclick = function () {
+                        var k = btn.getAttribute('data-dot-key');
+                        var d = parseInt(btn.getAttribute('data-dot-delta'), 10) || 0;
+                        var cur = Math.max(0, Math.min(20, (parseInt(state.dotLinesMap[k], 10) || 0) + d));
+                        state.dotLinesMap[k] = cur;
+                        renderDotControls();
+                        renderPreviewPages();
+                    };
+                });
+                dotControls.querySelectorAll('[data-batch-part]').forEach(function (btn) {
+                    btn.onclick = function () {
+                        var pt = btn.getAttribute('data-batch-part');
+                        var val = Math.max(0, Math.min(20, parseInt(btn.getAttribute('data-batch-val'), 10) || 0));
+                        var partObj = parts.find(function (x) { return x.type === pt; });
+                        if (partObj) {
+                            partObj.list.forEach(function (q) {
+                                var k = q.id != null ? String(q.id) : q._qKey;
+                                state.dotLinesMap[k] = val;
+                            });
+                        }
+                        renderDotControls();
+                        renderPreviewPages();
+                    };
+                });
+                dotControls.querySelectorAll('[data-jump-q]').forEach(function (btn) {
+                    btn.onclick = function () {
+                        var target = previewWrap.querySelector('[data-q-anchor="' + btn.getAttribute('data-jump-q') + '"]');
+                        if (target && target.scrollIntoView) target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                    };
+                });
+            }
+
+            function buildBlocksArray(withAns) {
+                var blocks = [];
+                var makeP = function (html, cls, lfKey, extraAttrs) {
+                    var el = document.createElement('div');
+                    el.className = cls || 'mt99c-p';
+                    if (lfKey) el.setAttribute('data-lf-key', lfKey);
+                    if (extraAttrs) {
+                        Object.keys(extraAttrs).forEach(function (ak) { el.setAttribute(ak, extraAttrs[ak]); });
+                    }
+                    el.innerHTML = html;
+                    return el;
+                };
+                var titleText = String(topic.subtitle || topic.title || 'ĐỀ THI').trim();
+                blocks.push(makeP('<b>' + _escHtml(titleText) + '</b>', 'mt99c-p', '', { style: 'text-align:center;' }));
+
+                parts.forEach(function (p) {
+                    blocks.push(makeP(_escHtml(p.header), 'mt99c-part-title', 'part_' + p.type));
+                    p.list.forEach(function (q) {
+                        var qKey = q._qKey;
+                        var stemLines = String(q.text || '').split(/\r?\n/);
+                        stemLines.forEach(function (ln, li) {
+                            var prefix = li === 0 ? '<span class="mt99c-q-label">Câu ' + q._num + ': </span>' : '';
+                            blocks.push(makeP(prefix + fmtHtml(ln), 'mt99c-p', qKey + '_stem_' + li, li === 0 ? { 'data-q-anchor': qKey } : null));
+                        });
+                        if (q._vbaType === 'mc') {
+                            var opts = q.opts || [];
+                            var cols = _mt99cPickMcCols(opts);
+                            var L = 'ABCD';
+                            if (cols === 1) {
+                                opts.forEach(function (o, j) {
+                                    var ok = withAns && q.correct === j;
+                                    var lab = '<b>' + (ok ? '<span class="mt99c-u">' + L[j] + '.</span>' : L[j] + '.') + '</b> ';
+                                    var body = ok ? '<span class="mt99c-u">' + fmtHtml(o) + '</span>' : fmtHtml(o);
+                                    blocks.push(makeP(lab + body, 'mt99c-mc-grid-1', qKey + '_opt_' + j));
+                                });
+                            } else {
+                                var gEl = document.createElement('div');
+                                gEl.className = cols === 4 ? 'mt99c-mc-grid-4' : 'mt99c-mc-grid-2';
+                                gEl.setAttribute('data-lf-skip', '1');
+                                gEl.innerHTML = opts.map(function (o, j) {
+                                    var ok = withAns && q.correct === j;
+                                    var lab = '<b>' + (ok ? '<span class="mt99c-u">' + L[j] + '.</span>' : L[j] + '.') + '</b> ';
+                                    var body = ok ? '<span class="mt99c-u">' + fmtHtml(o) + '</span>' : fmtHtml(o);
+                                    return '<div>' + lab + body + '</div>';
+                                }).join('');
+                                blocks.push(gEl);
+                            }
+                        } else if (q._vbaType === 'tf') {
+                            (q.opts || []).forEach(function (o, oi) {
+                                var on = withAns && q.tfKnown && q.tf && q.tf[oi];
+                                var oLines = String(o || '').split(/\r?\n/);
+                                oLines.forEach(function (oln, li) {
+                                    var lab = li === 0 ? ('abcd'[oi] + ') ') : '';
+                                    var txtHtml = (on ? '<span class="mt99c-u">' + lab + fmtHtml(oln) + '</span>' : (lab + fmtHtml(oln)));
+                                    blocks.push(makeP(txtHtml, 'mt99c-tf-line', qKey + '_tf_' + oi + '_' + li));
+                                });
+                            });
+                        } else if (q._vbaType === 'sa' && withAns) {
+                            blocks.push(makeP('<b>A. ' + _escHtml(q.sa != null ? String(q.sa).trim() : '?') + '</b>', 'mt99c-p', ''));
+                        }
+                        if (!withAns) {
+                            var nDots = _mt99cResolveDotLines(state.dotLinesMap, q);
+                            for (var d = 0; d < nDots; d++) {
+                                var dotEl = document.createElement('div');
+                                dotEl.className = 'mt99c-dotline';
+                                dotEl.setAttribute('data-lf-skip', '1');
+                                blocks.push(dotEl);
+                            }
+                        }
+                        if (withAns && (q.sol || q.solution)) {
+                            blocks.push(makeP('<b>Lời giải</b>', 'mt99c-p', '', { style: 'text-indent:14pt;' }));
+                            String(q.sol || q.solution || '').split(/\r?\n/).forEach(function (sl, li) {
+                                blocks.push(makeP(fmtHtml(sl), 'mt99c-p', qKey + '_sol_' + li, { style: 'text-indent:14pt;' }));
+                            });
+                        }
+                    });
+                });
+                return blocks;
+            }
+
+            function renderPreviewPages(overrideRole) {
+                var withAns = (overrideRole || state.viewRole) === 'gv';
+                previewWrap.innerHTML = '';
+                var blocks = buildBlocksArray(withAns);
+                var page = null, pages = [];
+                var maxPageContentPx = 945; // ~250mm thực tế trong khung 297mm đã trừ lề trên/dưới + footer
+
+                function newPage() {
+                    var pg = document.createElement('div');
+                    pg.className = 'mt99c-a4-page';
+                    previewWrap.appendChild(pg);
+                    pages.push(pg);
+                    return pg;
+                }
+
+                page = newPage();
+                blocks.forEach(function (blk) {
+                    page.appendChild(blk);
+                    if (page.scrollHeight > maxPageContentPx && page.children.length > 1) {
+                        page.removeChild(blk);
+                        page = newPage();
+                        page.appendChild(blk);
+                    }
+                });
+
+                // Áp dụng hoặc đo Co giãn dòng thông minh (lineFitMap)
+                var fittedCount = 0;
+                if (state.smartLineFit) {
+                    var nextLfMap = {};
+                    pages.forEach(function (pg) {
+                        pg.querySelectorAll('[data-lf-key]').forEach(function (el) {
+                            var k = el.getAttribute('data-lf-key');
+                            if (!k) return;
+                            var lf = state.lineFitMap[k] || _mt99cComputeLineFitForEl(el);
+                            if (lf && (lf.spacing || lf.nbspTail)) {
+                                nextLfMap[k] = lf;
+                                if (lf.spacing) el.style.letterSpacing = (lf.spacing / 20).toFixed(2) + 'pt';
+                                fittedCount++;
+                            }
+                        });
+                    });
+                    state.lineFitMap = nextLfMap;
+                    if (lineFitInfoEl) lineFitInfoEl.textContent = 'Đang bật: đã tối ưu ' + fittedCount + ' đoạn tránh rớt chữ mồ côi.';
+                } else {
+                    if (lineFitInfoEl) lineFitInfoEl.textContent = 'Đã tắt: xuất Word & PDF theo giãn chữ mặc định.';
+                }
+
+                var totalP = pages.length;
+                pages.forEach(function (pg, pi) {
+                    var ft = document.createElement('div');
+                    ft.className = 'mt99c-a4-footer';
+                    ft.textContent = 'Trang ' + (pi + 1) + '/' + totalP;
+                    pg.appendChild(ft);
+                });
+                return pages;
+            }
+
+            async function generateDocxPair() {
+                var opt = {
+                    base: baseName,
+                    dotLinesMap: Object.assign({}, state.dotLinesMap),
+                    lineFitMap: state.smartLineFit ? Object.assign({}, state.lineFitMap) : {}
+                };
+                return await window.CODE93Mix.bankVbaWord(topic.questions || [], {
                     subject: topic.subject || 'Hóa học',
                     grade: topic.grade || 'Lớp 12',
                     exam: topic.subtitle || topic.title || 'Đề thi',
                     fmt: 'mathtype'
-                }, { base: base });
-                var hsFile = files.find(function (x) { return x.role === 'hs'; });
-                var gvFile = files.find(function (x) { return x.role === 'gv'; });
-                var mime = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
-                if (hsFile && hsFile.data) _triggerBlobDownload(new Blob([hsFile.data], { type: mime }), hsFile.name);
-                if (gvFile && gvFile.data) setTimeout(function () { _triggerBlobDownload(new Blob([gvFile.data], { type: mime }), gvFile.name); }, 400);
-                showModal('Thành công', 'Đã xuất 2 tệp Word chuẩn VBA: ' + base + '_HS.docx và ' + base + '_GV.docx.', 'success');
-            } catch (err) {
-                showModal('Lỗi xuất Word', String(err && err.message ? err.message : err), 'error');
+                }, opt);
             }
+
+            async function generateStudentPdfBlob() {
+                if (typeof window.__mt99cLoadPdfLibs === 'function') {
+                    await window.__mt99cLoadPdfLibs();
+                }
+                if (!window.html2canvas || !window.jspdf || !window.jspdf.jsPDF) {
+                    throw new Error('Không nạp được thư viện html2canvas hoặc jsPDF.');
+                }
+                var prevRole = state.viewRole;
+                var pages = renderPreviewPages('hs');
+                var attempts = [
+                    { scale: 2.5, quality: 0.92 },
+                    { scale: 2.0, quality: 0.85 },
+                    { scale: 1.6, quality: 0.80 }
+                ];
+                var finalBlob = null;
+                try {
+                    for (var ai = 0; ai < attempts.length; ai++) {
+                        var cfg = attempts[ai];
+                        var pdf = new window.jspdf.jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4', compress: true });
+                        for (var pi = 0; pi < pages.length; pi++) {
+                            if (pi > 0) pdf.addPage('a4', 'portrait');
+                            var canvas = await window.html2canvas(pages[pi], {
+                                scale: cfg.scale,
+                                useCORS: true,
+                                allowTaint: false,
+                                backgroundColor: '#ffffff',
+                                logging: false
+                            });
+                            var imgData = canvas.toDataURL('image/jpeg', cfg.quality);
+                            pdf.addImage(imgData, 'JPEG', 0, 0, 210, 297, undefined, 'FAST');
+                        }
+                        var blob = pdf.output('blob');
+                        finalBlob = blob;
+                        if (blob.size <= 3 * 1024 * 1024) break;
+                    }
+                } finally {
+                    if (prevRole !== 'hs') renderPreviewPages(prevRole);
+                }
+                return finalBlob;
+            }
+
+            function setSyncStatus(msg, isErr) {
+                syncStatusEl.style.display = 'block';
+                syncStatusEl.style.background = isErr ? '#fef2f2' : '#eff6ff';
+                syncStatusEl.style.color = isErr ? '#991b1b' : '#1e3a8a';
+                syncStatusEl.innerHTML = msg;
+            }
+
+            modal.querySelector('#mt99c-role-hs').onclick = function () {
+                state.viewRole = 'hs';
+                modal.querySelector('#mt99c-role-hs').style.background = '#0284c7';
+                modal.querySelector('#mt99c-role-gv').style.background = 'transparent';
+                renderPreviewPages();
+            };
+            modal.querySelector('#mt99c-role-gv').onclick = function () {
+                state.viewRole = 'gv';
+                modal.querySelector('#mt99c-role-gv').style.background = '#0284c7';
+                modal.querySelector('#mt99c-role-hs').style.background = 'transparent';
+                renderPreviewPages();
+            };
+            modal.querySelector('#mt99c-linefit-toggle').onchange = function (e) {
+                state.smartLineFit = !!e.target.checked;
+                if (state.smartLineFit) state.lineFitMap = {};
+                renderPreviewPages();
+            };
+            modal.querySelector('#mt99c-dl-hs').onclick = async function () {
+                if (state.busy) return; state.busy = true;
+                try {
+                    var files = await generateDocxPair();
+                    var hs = files.find(function (x) { return x.role === 'hs'; });
+                    if (hs && hs.data) _triggerBlobDownload(new Blob([hs.data], { type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' }), hs.name);
+                } catch (e) { showModal('Lỗi xuất Word HS', String(e && e.message ? e.message : e), 'error'); }
+                finally { state.busy = false; }
+            };
+            modal.querySelector('#mt99c-dl-gv').onclick = async function () {
+                if (state.busy) return; state.busy = true;
+                try {
+                    var files = await generateDocxPair();
+                    var gv = files.find(function (x) { return x.role === 'gv'; });
+                    if (gv && gv.data) _triggerBlobDownload(new Blob([gv.data], { type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' }), gv.name);
+                } catch (e) { showModal('Lỗi xuất Word GV', String(e && e.message ? e.message : e), 'error'); }
+                finally { state.busy = false; }
+            };
+            modal.querySelector('#mt99c-dl-pdf').onclick = async function () {
+                if (state.busy) return; state.busy = true;
+                setSyncStatus('⏳ Đang tạo PDF Học sinh A4 (JPEG 0.92)...');
+                try {
+                    var pdfBlob = await generateStudentPdfBlob();
+                    _triggerBlobDownload(pdfBlob, baseName + '_HS.pdf');
+                    setSyncStatus('✅ Đã xuất PDF HS (' + (pdfBlob.size / 1024).toFixed(0) + ' KB).');
+                } catch (e) { setSyncStatus('❌ ' + _escHtml(String(e && e.message ? e.message : e)), true); }
+                finally { state.busy = false; }
+            };
+            modal.querySelector('#mt99c-print-vec').onclick = function () {
+                document.body.classList.add('mt99c-printing-studio');
+                var cleanup = function () { document.body.classList.remove('mt99c-printing-studio'); };
+                window.addEventListener('afterprint', cleanup, { once: true });
+                try { window.print(); } catch (e) { cleanup(); }
+                setTimeout(cleanup, 1200);
+            };
+            modal.querySelector('#mt99c-save-sync').onclick = async function () {
+                if (state.busy) return; state.busy = true;
+                try {
+                    setSyncStatus('⏳ Bước 1/4: Đang tạo Word HS &amp; Word GV chuẩn VBA...');
+                    var files = await generateDocxPair();
+                    var hsFile = files.find(function (x) { return x.role === 'hs'; });
+                    var gvFile = files.find(function (x) { return x.role === 'gv'; });
+
+                    setSyncStatus('⏳ Bước 2/4: Đang tạo PDF Học sinh (&lt; 3 MB)...');
+                    var pdfBlob = await generateStudentPdfBlob();
+
+                    topic.wordLayoutConfig = {
+                        dotLinesMap: Object.assign({}, state.dotLinesMap),
+                        lineFitMap: state.smartLineFit ? Object.assign({}, state.lineFitMap) : {},
+                        updatedAt: Date.now()
+                    };
+
+                    var gasReady = window.GasBridge && typeof window.GasBridge.isGasEnabled === 'function' && window.GasBridge.isGasEnabled() && typeof window.GasBridge.saveFileToDrive === 'function';
+                    if (gasReady) {
+                        setSyncStatus('⏳ Bước 3/4: Đang tải 3 tệp lên Google Drive...');
+                        var ts = Date.now();
+                        var docxMime = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+                        if (hsFile && hsFile.data) {
+                            var kHs = topic.teacherDocxHsKey || ('docx_hs_' + topic.id + '_' + ts + '.docx');
+                            var duHs = await _mt99cUint8ToDataUrl(hsFile.data, docxMime);
+                            var rHs = await window.GasBridge.saveFileToDrive(kHs, duHs, { fileName: hsFile.name, isPublic: false });
+                            if (rHs && rHs.ok) {
+                                topic.teacherDocxHsKey = rHs.key || kHs;
+                                topic.teacherDocxHsName = hsFile.name;
+                                topic.teacherDocxHsUrl = rHs.url || topic.teacherDocxHsUrl || '';
+                            }
+                        }
+                        if (gvFile && gvFile.data) {
+                            var kGv = topic.teacherDocxGvKey || ('docx_gv_' + topic.id + '_' + ts + '.docx');
+                            var duGv = await _mt99cUint8ToDataUrl(gvFile.data, docxMime);
+                            var rGv = await window.GasBridge.saveFileToDrive(kGv, duGv, { fileName: gvFile.name, isPublic: false });
+                            if (rGv && rGv.ok) {
+                                topic.teacherDocxGvKey = rGv.key || kGv;
+                                topic.teacherDocxGvName = gvFile.name;
+                                topic.teacherDocxGvUrl = rGv.url || topic.teacherDocxGvUrl || '';
+                                topic.teacherDocxKey = topic.teacherDocxKey || topic.teacherDocxGvKey;
+                                topic.teacherDocxName = topic.teacherDocxName || topic.teacherDocxGvName;
+                                topic.teacherDocxUrl = topic.teacherDocxUrl || topic.teacherDocxGvUrl;
+                            }
+                        }
+                        if (pdfBlob) {
+                            var kPdf = topic.studentPdfKey || ('pdf_stu_' + topic.id + '_' + ts + '.pdf');
+                            var duPdf = await _mt99cUint8ToDataUrl(pdfBlob, 'application/pdf');
+                            var rPdf = await window.GasBridge.saveFileToDrive(kPdf, duPdf, { fileName: baseName + '_HS.pdf', isPublic: true });
+                            if (rPdf && rPdf.ok) {
+                                topic.studentPdfKey = rPdf.key || kPdf;
+                                topic.studentPdfName = baseName + '_HS.pdf';
+                                topic.studentPdfUrl = rPdf.url || topic.studentPdfUrl || '';
+                            }
+                        }
+
+                        setSyncStatus('⏳ Bước 4/4: Đang đồng bộ cấu hình &amp; chỉ mục Drive...');
+                        if (typeof markTopicLocallyModified === 'function') markTopicLocallyModified(topic.id);
+                        if (typeof saveToStorage === 'function') saveToStorage();
+                        if (typeof window.GasBridge.syncStudioArtifactsToCloud === 'function') {
+                            var sRes = await window.GasBridge.syncStudioArtifactsToCloud(topic);
+                            if (!sRes || !sRes.ok) throw new Error((sRes && sRes.error) || 'Đồng bộ đám mây thất bại.');
+                        }
+                        if (typeof renderLibraryList === 'function') renderLibraryList();
+                        setSyncStatus('✅ Hoàn tất 4 bước! Đã lưu Word HS/GV, PDF HS (' + (pdfBlob.size / 1024).toFixed(0) + ' KB) &amp; đồng bộ Drive.');
+                    } else {
+                        if (typeof saveToStorage === 'function') saveToStorage();
+                        setSyncStatus('⚠️ Đã lưu cấu hình trình bày tại máy (chưa kết nối GAS nên chưa tải lên Drive).');
+                    }
+                } catch (e) {
+                    setSyncStatus('❌ Lỗi đồng bộ: ' + _escHtml(String(e && e.message ? e.message : e)), true);
+                } finally {
+                    state.busy = false;
+                }
+            };
+            modal.querySelector('#mt99c-close').onclick = function () {
+                try { modal.remove(); } catch (e) {}
+            };
+
+            renderDotControls();
+            renderPreviewPages();
+        }
+        window.openWordPdfStudioModal = openWordPdfStudioModal;
+        async function exportTopicToWordPair(topicId) {
+            return openWordPdfStudioModal(topicId);
         }
         function createLibraryFoldersFromLines(rawText, rootParentId, subject) {
             var lines = String(rawText || '').split(/\r?\n/).map(function (l) { return l.trim(); }).filter(Boolean);
@@ -12411,6 +13034,13 @@ const COLS = 24;
                 savedTopics[idx].studentPdfUrl = pdfMeta.studentPdfUrl || '';
                 savedTopics[idx].teacherDocxKey = pdfMeta.teacherDocxKey || '';
                 savedTopics[idx].teacherDocxName = pdfMeta.teacherDocxName || '';
+                if (pdfMeta.teacherDocxHsKey !== undefined) savedTopics[idx].teacherDocxHsKey = pdfMeta.teacherDocxHsKey || '';
+                if (pdfMeta.teacherDocxHsName !== undefined) savedTopics[idx].teacherDocxHsName = pdfMeta.teacherDocxHsName || '';
+                if (pdfMeta.teacherDocxHsUrl !== undefined) savedTopics[idx].teacherDocxHsUrl = pdfMeta.teacherDocxHsUrl || '';
+                if (pdfMeta.teacherDocxGvKey !== undefined) savedTopics[idx].teacherDocxGvKey = pdfMeta.teacherDocxGvKey || '';
+                if (pdfMeta.teacherDocxGvName !== undefined) savedTopics[idx].teacherDocxGvName = pdfMeta.teacherDocxGvName || '';
+                if (pdfMeta.teacherDocxGvUrl !== undefined) savedTopics[idx].teacherDocxGvUrl = pdfMeta.teacherDocxGvUrl || '';
+                if (pdfMeta.wordLayoutConfig !== undefined) savedTopics[idx].wordLayoutConfig = pdfMeta.wordLayoutConfig;
             }
             savedTopics[idx].updatedAt = Date.now();
             if (Array.isArray(window.__PRELOADED_LIBRARY__)) {
@@ -12517,8 +13147,8 @@ const COLS = 24;
                 studentPdfKey: topic.studentPdfKey || '',
                 studentPdfName: topic.studentPdfName || '',
                 studentPdfUrl: topic.studentPdfUrl || '',
-                teacherDocxKey: topic.teacherDocxKey || '',
-                teacherDocxName: topic.teacherDocxName || '',
+                teacherDocxKey: topic.teacherDocxKey || topic.teacherDocxGvKey || '',
+                teacherDocxName: topic.teacherDocxName || topic.teacherDocxGvName || '',
                 uploading: false
             };
             const ov = document.createElement('div');
