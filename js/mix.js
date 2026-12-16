@@ -1168,17 +1168,55 @@
     function Doc() { this.body = []; this.rels = []; this.media = {}; this.embeds = {}; this.relN = 0; this.pid = 0; this.imgs = new Map(); this.hasMath = false; this.fmt = (window.__CODE94_FMT === 'omml') ? 'omml' : 'mathtype'; this.shapeType = false; this.mtPt = 12; this.vbaStd = false; }
     var SHAPETYPE = '<v:shapetype id="_x0000_t75" coordsize="21600,21600" o:spt="75" o:preferrelative="t" path="m@4@5l@4@11@9@11@9@5xe" filled="f" stroked="f"><v:stroke joinstyle="miter"/><v:formulas><v:f eqn="if lineDrawn pixelLineWidth 0"/><v:f eqn="sum @0 1 0"/><v:f eqn="sum 0 0 @1"/><v:f eqn="prod @2 1 2"/><v:f eqn="prod @3 21600 pixelWidth"/><v:f eqn="prod @3 21600 pixelHeight"/><v:f eqn="sum @0 0 1"/><v:f eqn="prod @6 1 2"/><v:f eqn="prod @7 21600 pixelWidth"/><v:f eqn="sum @8 21600 0"/><v:f eqn="prod @7 21600 pixelHeight"/><v:f eqn="sum @10 21600 0"/></v:formulas><v:path o:extrusionok="f" gradientshapeok="t" o:connecttype="rect"/><o:lock v:ext="edit" aspectratio="t"/></v:shapetype>';
     // [CODE94] Công thức = đối tượng MathType thật (OLE Equation.DSMT4) + ảnh xem trước; bấm đúp trong Word để sửa bằng MathType
-    Doc.prototype.mathObject = function (latex) {
+    function splitLatexAtTopArrow(src) {
+        var s = String(src || '');
+        var brace = 0, lr = 0;
+        for (var i = 0; i < s.length; i++) {
+            var ch = s[i];
+            if (ch === '\\') {
+                if (s.startsWith('\\left', i) && !/[A-Za-z]/.test(s[i + 5] || '')) { lr++; i += 4; continue; }
+                if (s.startsWith('\\right', i) && !/[A-Za-z]/.test(s[i + 6] || '')) { if (lr > 0) lr--; i += 5; continue; }
+                if (brace === 0 && lr === 0) {
+                    var mArr = /^\\(?:xrightarrow|xleftarrow|rightleftharpoons|leftrightarrow|longrightarrow|rightarrow|to)(?![A-Za-z])/.exec(s.slice(i));
+                    if (mArr) {
+                        var left = s.slice(0, i).trim(), right = s.slice(i).trim();
+                        if (left && right) return [left, right];
+                    }
+                }
+                i++;
+                continue;
+            }
+            if (ch === '{') brace++;
+            else if (ch === '}') { if (brace > 0) brace--; }
+            else if (brace === 0 && lr === 0 && (ch === '\u2192' || ch === '\u21CC')) {
+                var leftU = s.slice(0, i).trim(), rightU = s.slice(i).trim();
+                if (leftU && rightU) return [leftU, rightU];
+            }
+        }
+        return null;
+    }
+    Doc.prototype.mathObject = function (latex, noSplit) {
         if (!String(latex || '').trim()) return '';
+        var clean = String(latex).replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
         var MTx = window.MT93, m;
-        try { m = MTx.make(String(latex).replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&'), this.mtPt || 12); } catch (e) { return null; }
+        try { m = MTx.make(clean, this.mtPt || 12); } catch (e) { return null; }
         if (!m || !m.ole || !m.png) return null;
+        var MAX_W = 440;
+        if (!noSplit && this.vbaStd && m.wPt > MAX_W) {
+            var sp = splitLatexAtTopArrow(clean);
+            if (sp) {
+                var p1 = this.mathObject(sp[0], true);
+                var p2 = this.mathObject(sp[1], true);
+                if (p1 && p2) return p1 + '<w:r><w:br/></w:r>' + p2;
+            }
+        }
         var n = ++this.relN, img = 'mt' + n + '.png', ole = 'oleObject' + n + '.bin', sid = '_x0000_i' + (1024 + n);
         this.media[img] = m.png; this.embeds[ole] = m.ole;
         this.rels.push('<Relationship Id="rIdMi' + n + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/' + img + '"/>');
         this.rels.push('<Relationship Id="rIdMo' + n + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/oleObject" Target="embeddings/' + ole + '"/>');
         var st = ''; if (!this.shapeType) { st = SHAPETYPE; this.shapeType = true; }
-        var w = m.wPt.toFixed(1), h = m.hPt.toFixed(1), pos = -Math.round(m.dPt * 2);
+        var sc = (this.vbaStd && m.wPt > MAX_W) ? (MAX_W / m.wPt) : 1;
+        var w = (m.wPt * sc).toFixed(1), h = (m.hPt * sc).toFixed(1), pos = -Math.round(m.dPt * sc * 2);
         return '<w:r><w:rPr><w:position w:val="' + pos + '"/></w:rPr><w:object w:dxaOrig="' + Math.round(m.wPt * 20) + '" w:dyaOrig="' + Math.round(m.hPt * 20) + '">' + st +
             '<v:shape id="' + sid + '" type="#_x0000_t75" style="width:' + w + 'pt;height:' + h + 'pt" o:ole=""><v:imagedata r:id="rIdMi' + n + '" o:title=""/></v:shape>' +
             '<o:OLEObject Type="Embed" ProgID="Equation.DSMT4" ShapeID="' + sid + '" DrawAspect="Content" ObjectID="_' + String(1300000000 + n) + '" r:id="rIdMo' + n + '"/></w:object></w:r>';
@@ -1347,7 +1385,7 @@
                         }
                     }
                     paraIdx++;
-                    pushP((first ? (labelRuns || '') : '') + inlineXml(doc, lnOut, fLine), Object.assign({}, po, { keepNext: false }, li > 0 ? { before: 0 } : {}, stmt ? { left: STMT_IND } : {}, jcTxt ? { jc: jcTxt, left: 0 } : {}, imgOnly ? { jc: jcImg, left: 0 } : {}));
+                    pushP((first ? (labelRuns || '') : '') + inlineXml(doc, lnOut, fLine), Object.assign({}, po, { keepNext: false }, !first ? { pageBreakBefore: false } : {}, li > 0 ? { before: 0 } : {}, stmt ? { left: STMT_IND } : {}, jcTxt ? { jc: jcTxt, left: 0 } : {}, imgOnly ? { jc: jcImg, left: 0 } : {}));
                     first = false;
                 });
             }
@@ -1464,7 +1502,7 @@
     }
     function optTw(opt) {   // trả về 99999 nếu phương án không thể xếp chung hàng (xuống dòng / có bảng)
         var s = String(opt == null ? '' : opt), w = 0;
-        if (/\r?\n/.test(s.replace(/^\s+|\s+$/g, '')) || new RegExp(C.TBL_RE_SRC).test(s)) return 99999;
+        if (/\r?\n/.test(s.replace(/^\s+|\s+$/g, '')) || /\[\[IMG|<img\b|<table\b/i.test(s) || new RegExp(C.TBL_RE_SRC).test(s)) return 99999;
         s = s.replace(/@@IMG_[A-Za-z0-9+\/=_-]+(?:~\d+x\d+)?@@/g, function (tok) { var inf = IMGCACHE.get(tok); w += inf ? Math.round(inf.cx / 635) + 40 : 2400; return ''; });
         s = s.replace(/\$\$([^$]*)\$\$|\$([^$]*)\$|\\\(([\s\S]*?)\\\)/g, function (x, a, b, c2) { w += mathTw(a || b || c2); return ''; });
         s = s.replace(/<(sub|sup)>([^<]*)<\/\1>/gi, function (x, t, a) { w += Math.round(strTw(decodeEnt(a), false) * 0.62); return ''; });
@@ -2057,25 +2095,36 @@ function enHeader(doc, cfg, ver, withAns, total) {
             if (t === 'es') return hasSaVba ? 'IV' : 'III';
             return 'III';
         };
-        ver.parts.forEach(function (p) {
+        var pbMap = (!withAns && opt && opt.pageBreakMap && typeof opt.pageBreakMap === 'object') ? opt.pageBreakMap : null;
+        var hasQPageBreak = function (q, qKey, partIdx, qIdx) {
+            if (!pbMap || (partIdx === 0 && qIdx === 0) || !q) return false;
+            if (q.id != null && pbMap[q.id] != null) return !!pbMap[q.id];
+            if (pbMap[qKey] != null) return !!pbMap[qKey];
+            if (q.idx != null && pbMap[String(q.idx)] != null) return !!pbMap[String(q.idx)];
+            return false;
+        };
+        ver.parts.forEach(function (p, partIdx) {
             if (!p.list.length) return;
             var pTxt = vbaPartHeader(p.type, p.list.length, vbaRomanFor(p.type));
             var pLf = lfMap ? normLineFitVal(lfMap['part_' + p.type]) : null;
             if (pLf && pLf.nbspTail >= 2) pTxt = applyNbspTail(pTxt, pLf.nbspTail);
             var pRunOpt = Object.assign({ b: true, sz: 26, color: BLUE }, (pLf && pLf.spacing) ? { spacing: pLf.spacing } : {});
-            doc.body.push(P(C.textRun(pTxt, pRunOpt), { jc: 'both', before: 0, after: 120, line: 240, keepNext: true }));
+            var pBreak = !!(pbMap && partIdx > 0 && pbMap['part_' + p.type]);
+            doc.body.push(P(C.textRun(pTxt, pRunOpt), { jc: 'both', before: 0, after: 120, line: 240, keepNext: true, pageBreakBefore: pBreak }));
             p.list.forEach(function (q, i) {
                 var num = i + 1;
                 var qKey = p.type + '_' + num;
+                var qBreak = hasQPageBreak(q, qKey, partIdx, i);
                 if (q.gFirst) {
                     var g = q.gFirst;
                     var ref = g.to > g.from ? (g.to === g.from + 1 ? 'câu ' + g.from + ' và câu ' + g.to : 'câu ' + g.from + ' đến câu ' + g.to) : 'câu ' + g.from;
                     var gLab = g.gm ? '' : C.textRun('Sử dụng thông tin sau để trả lời ' + ref + (g.info ? ': ' : '.'), { b: true, i: true, sz: 26 });
-                    richBlock(doc, g.info || '', gLab, { jc: 'both', before: 0, after: 120, line: 240, keepNext: true }, { sz: 26 }).forEach(function (x) { doc.body.push(x); });
+                    richBlock(doc, g.info || '', gLab, { jc: 'both', before: 0, after: 120, line: 240, keepNext: true, pageBreakBefore: qBreak }, { sz: 26 }).forEach(function (x) { doc.body.push(x); });
+                    qBreak = false;
                 }
                 var label = C.textRun('Câu ' + num + ': ', { b: true, sz: 26, color: BLUE });
                 var qTextOut = (withAns ? formatLevelPrefix(q) : '') + String(q.text || '');
-                richBlock(doc, qTextOut, label, { jc: 'both', before: 0, after: 120, line: 240, keepNext: false }, { sz: 26 }, fitAt(qKey + '_stem')).forEach(function (x) { doc.body.push(x); });
+                richBlock(doc, qTextOut, label, { jc: 'both', before: 0, after: 120, line: 240, keepNext: false, pageBreakBefore: qBreak }, { sz: 26 }, fitAt(qKey + '_stem')).forEach(function (x) { doc.body.push(x); });
                 if (q.type === 'mc') {
                     vbaOptionsBlock(doc, q, withAns, opt, qKey).forEach(function (x) { doc.body.push(x); });
                 } else if (q.type === 'tf') {
@@ -2106,7 +2155,7 @@ function enHeader(doc, cfg, ver, withAns, total) {
         });
         return pack(doc, title, title);
     }
-    window.__CODE93_DOC = { mixRomanFor: mixRomanFor, buildExamDocx: buildExamDocx, buildVbaStandardDocx: buildVbaStandardDocx, vbaPartHeader: vbaPartHeader, buildKeyDocx: buildKeyDocx, prepareImages: prepareImages, Doc: Doc, tableXml: tableXml, decodeTable: decodeTable, buildTNMakerQrPayloads: buildTNMakerQrPayloads, renderTNMakerQrPng: renderTNMakerQrPng };
+    window.__CODE93_DOC = { mixRomanFor: mixRomanFor, buildExamDocx: buildExamDocx, buildVbaStandardDocx: buildVbaStandardDocx, vbaPartHeader: vbaPartHeader, vbaPickCols: vbaPickCols, buildKeyDocx: buildKeyDocx, prepareImages: prepareImages, Doc: Doc, tableXml: tableXml, decodeTable: decodeTable, buildTNMakerQrPayloads: buildTNMakerQrPayloads, renderTNMakerQrPng: renderTNMakerQrPng };
 })();
 
 /* ============================================================

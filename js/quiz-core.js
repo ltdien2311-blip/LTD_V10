@@ -5924,16 +5924,27 @@ const COLS = 24;
                 : (q.idx != null && dotLinesMap[String(q.idx)] != null ? dotLinesMap[String(q.idx)] : 0));
             return Math.max(0, Math.min(20, parseInt(raw, 10) || 0));
         }
+        function _mt99cResolvePageBreak(pbMap, q) {
+            if (!pbMap || typeof pbMap !== 'object' || !q) return false;
+            if (q.id != null && pbMap[q.id] != null) return !!pbMap[q.id];
+            if (q._qKey && pbMap[q._qKey] != null) return !!pbMap[q._qKey];
+            if (q.idx != null && pbMap[String(q.idx)] != null) return !!pbMap[String(q.idx)];
+            return false;
+        }
         function _mt99cPickMcCols(opts) {
-            if (!Array.isArray(opts) || !opts.length) return 1;
-            var maxLen = 0, hasNewlineOrImg = false;
+            if (!Array.isArray(opts) || opts.length !== 4) return 1;
+            for (var i = 0; i < opts.length; i++) {
+                if (/(?:\r?\n|\[\[IMG|<img\b|<table\b)/i.test(String(opts[i] || ''))) return 1;
+            }
+            if (typeof window !== 'undefined' && window.__CODE93_DOC && typeof window.__CODE93_DOC.vbaPickCols === 'function') {
+                try { return window.__CODE93_DOC.vbaPickCols(opts); } catch (e) {}
+            }
+            var maxLen = 0;
             opts.forEach(function (o) {
-                var s = String(o || '');
-                if (/(\n|\[\[IMG|<img)/i.test(s)) hasNewlineOrImg = true;
-                var plain = s.replace(/\$+/g, '').trim();
+                var plain = String(o || '').replace(/\$+/g, '').trim();
                 if (plain.length > maxLen) maxLen = plain.length;
             });
-            if (hasNewlineOrImg || maxLen > 34) return 1;
+            if (maxLen > 34) return 1;
             if (maxLen <= 14) return 4;
             return 2;
         }
@@ -6056,6 +6067,8 @@ const COLS = 24;
                 '.mt99c-dot-row{display:flex;align-items:center;justify-content:space-between;padding:4px 6px;border-bottom:1px dashed #f1f5f9;border-left:3px solid transparent;border-radius:6px;transition:background-color .12s;}',
                 '.mt99c-dot-row.is-active{background:#dbeafe;border-left-color:#0284c7;}',
                 '.mt99c-dot-row.is-active [data-jump-q]{color:#1e3a8a !important;font-weight:900 !important;}',
+                '.mt99c-pb-btn{padding:1px 6px;border-radius:5px;border:1px solid #cbd5e1;background:#fff;color:#475569;font-size:11px;font-weight:800;cursor:pointer;line-height:1.4;}',
+                '.mt99c-pb-btn.is-on{background:#f59e0b;border-color:#d97706;color:#fff;}',
                 '.mt99c-tf-line{margin:0 0 6pt 0;text-indent:14pt;text-align:justify;}',
                 '.mt99c-u{text-decoration:underline;}',
                 '.mt99c-a4-page, .mt99c-a4-page *:not(.katex):not(.katex *){font-family:"Times New Roman",Times,serif !important;}',
@@ -6113,6 +6126,7 @@ const COLS = 24;
                 smartLineFit: savedCfg.lineFitMap ? Object.keys(savedCfg.lineFitMap).length > 0 : true,
                 dotLinesMap: Object.assign({}, savedCfg.dotLinesMap || {}),
                 lineFitMap: Object.assign({}, savedCfg.lineFitMap || {}),
+                pageBreakMap: Object.assign({}, savedCfg.pageBreakMap || {}),
                 busy: false
             };
             var baseName = _safeDocBaseName(topic.subtitle || topic.title || 'De_thi');
@@ -6269,11 +6283,16 @@ const COLS = 24;
             function renderDotControls() {
                 var prevCtrlScroll = typeof dotControls.scrollTop === 'number' ? dotControls.scrollTop : 0;
                 var html = '';
-                parts.forEach(function (p) {
+                parts.forEach(function (p, partIdx) {
+                    var partPbKey = 'part_' + p.type;
+                    var partPbBtn = partIdx > 0
+                        ? '<button type="button" class="mt99c-pb-btn' + (state.pageBreakMap[partPbKey] ? ' is-on' : '') + '" data-pb-key="' + partPbKey + '" title="Ngắt sang trang mới trước Phần ' + p.roman + ' (Bản HS)">↵</button>'
+                        : '';
                     html += '<div style="margin-bottom:10px;border:1px solid #e2e8f0;border-radius:10px;overflow:hidden;">';
                     html += '<div style="background:#f1f5f9;padding:6px 8px;display:flex;align-items:center;justify-content:space-between;gap:4px;">' +
                         '<span style="font-size:12px;font-weight:900;color:#0f172a;">Phần ' + p.roman + ' (' + p.list.length + ' câu)</span>' +
-                        '<div style="display:flex;gap:3px;">' +
+                        '<div style="display:flex;gap:3px;align-items:center;">' +
+                            partPbBtn +
                             '<button type="button" data-batch-part="' + p.type + '" data-batch-val="0" style="padding:2px 5px;font-size:11px;font-weight:700;border:1px solid #cbd5e1;border-radius:5px;background:#fff;">0</button>' +
                             '<button type="button" data-batch-part="' + p.type + '" data-batch-val="3" style="padding:2px 5px;font-size:11px;font-weight:700;border:1px solid #cbd5e1;border-radius:5px;background:#fff;">3</button>' +
                             '<button type="button" data-batch-part="' + p.type + '" data-batch-val="5" style="padding:2px 5px;font-size:11px;font-weight:700;border:1px solid #cbd5e1;border-radius:5px;background:#fff;">5</button>' +
@@ -6282,10 +6301,15 @@ const COLS = 24;
                     p.list.forEach(function (q) {
                         var k = q.id != null ? String(q.id) : q._qKey;
                         var nDots = _mt99cResolveDotLines(state.dotLinesMap, q);
+                        var pbOn = _mt99cResolvePageBreak(state.pageBreakMap, q);
+                        var qPbBtn = (partIdx === 0 && q._num === 1)
+                            ? ''
+                            : '<button type="button" class="mt99c-pb-btn' + (pbOn ? ' is-on' : '') + '" data-pb-key="' + _escHtml(k) + '" data-pb-qkey="' + _escHtml(q._qKey) + '" title="Ngắt sang trang mới trước Câu ' + q._num + ' (Bản HS)">↵</button>';
                         var activeCls = state.activeQKey === q._qKey ? ' is-active' : '';
                         html += '<div class="mt99c-dot-row' + activeCls + '" data-row-qkey="' + _escHtml(q._qKey) + '">' +
                             '<button type="button" data-jump-q="' + q._qKey + '" style="font-size:12px;font-weight:700;color:#0369a1;text-align:left;">Câu ' + q._num + '</button>' +
                             '<div style="display:inline-flex;align-items:center;gap:4px;">' +
+                                qPbBtn +
                                 '<button type="button" data-dot-key="' + _escHtml(k) + '" data-dot-qkey="' + _escHtml(q._qKey) + '" data-dot-delta="-1" style="width:22px;height:22px;border-radius:6px;border:1px solid #cbd5e1;background:#f8fafc;font-weight:900;">−</button>' +
                                 '<span data-dot-val="' + _escHtml(k) + '" style="min-width:20px;text-align:center;font-size:12px;font-weight:800;">' + nDots + '</span>' +
                                 '<button type="button" data-dot-key="' + _escHtml(k) + '" data-dot-qkey="' + _escHtml(q._qKey) + '" data-dot-delta="1" style="width:22px;height:22px;border-radius:6px;border:1px solid #cbd5e1;background:#f8fafc;font-weight:900;">+</button>' +
@@ -6325,6 +6349,18 @@ const COLS = 24;
                         renderPreviewPages();
                     };
                 });
+                dotControls.querySelectorAll('[data-pb-key]').forEach(function (btn) {
+                    btn.onclick = function () {
+                        var k = btn.getAttribute('data-pb-key');
+                        var qKey = btn.getAttribute('data-pb-qkey') || '';
+                        var nextVal = !state.pageBreakMap[k];
+                        if (nextVal) state.pageBreakMap[k] = true;
+                        else delete state.pageBreakMap[k];
+                        if (qKey) setActiveQ(qKey, false);
+                        btn.classList.toggle('is-on', nextVal);
+                        renderPreviewPages(null, qKey);
+                    };
+                });
                 dotControls.querySelectorAll('[data-jump-q]').forEach(function (btn) {
                     btn.onclick = function () {
                         var qKey = btn.getAttribute('data-jump-q');
@@ -6350,15 +6386,18 @@ const COLS = 24;
                 var titleText = String(topic.subtitle || topic.title || 'ĐỀ THI').trim();
                 blocks.push(makeP('<b>' + _escHtml(titleText) + '</b>', 'mt99c-p', '', { style: 'text-align:center;' }));
 
-                parts.forEach(function (p) {
-                    blocks.push(makeP(_escHtml(p.header), 'mt99c-part-title', 'part_' + p.type));
+                parts.forEach(function (p, partIdx) {
+                    var partAttrs = (!withAns && partIdx > 0 && state.pageBreakMap['part_' + p.type]) ? { 'data-page-break': '1' } : null;
+                    blocks.push(makeP(_escHtml(p.header), 'mt99c-part-title', 'part_' + p.type, partAttrs));
                     p.list.forEach(function (q) {
                         var qKey = q._qKey;
                         var _qBlkStart = blocks.length;
+                        var qPb = !withAns && !(partIdx === 0 && q._num === 1) && _mt99cResolvePageBreak(state.pageBreakMap, q);
                         var stemLines = String(q.text || '').split(/\r?\n/);
                         stemLines.forEach(function (ln, li) {
                             var prefix = li === 0 ? '<span class="mt99c-q-label">Câu ' + q._num + ': </span>' : '';
-                            blocks.push(makeP(prefix + fmtHtml(ln), 'mt99c-p', qKey + '_stem_' + li, li === 0 ? { 'data-q-anchor': qKey } : null));
+                            var attrs = li === 0 ? (qPb ? { 'data-q-anchor': qKey, 'data-page-break': '1' } : { 'data-q-anchor': qKey }) : null;
+                            blocks.push(makeP(prefix + fmtHtml(ln), 'mt99c-p', qKey + '_stem_' + li, attrs));
                         });
                         if (q._vbaType === 'mc') {
                             var opts = q.opts || [];
@@ -6462,7 +6501,7 @@ const COLS = 24;
 
                 page = newPage();
                 var pageH = page.clientHeight || 0;
-                var maxBottomPx = (pageH > 400) ? Math.round(pageH * (285 / 297)) : 0;
+                var maxBottomPx = (pageH > 400) ? Math.round(pageH * (283 / 297)) : 0;
                 var maxPageContentPx = (pageH > 400) ? Math.round(pageH * (270 / 297)) : 1020;
                 function isBlockOverflow(blk) {
                     if (contentWrap.children.length <= 1) return false;
@@ -6539,6 +6578,10 @@ const COLS = 24;
                     });
                 }
                 blocks.forEach(function (blk) {
+                    var forcePb = !withAns && blk.getAttribute && blk.getAttribute('data-page-break') === '1';
+                    if (forcePb && contentWrap.children.length > 0) {
+                        page = newPage();
+                    }
                     contentWrap.appendChild(blk);
                     syncOptionGroupFontSizes(blk);
                     applyBlockFits(blk);
@@ -6594,7 +6637,8 @@ const COLS = 24;
                 var opt = {
                     base: baseName,
                     dotLinesMap: Object.assign({}, state.dotLinesMap),
-                    lineFitMap: Object.assign({}, state.lineFitMap)
+                    lineFitMap: Object.assign({}, state.lineFitMap),
+                    pageBreakMap: Object.assign({}, state.pageBreakMap)
                 };
                 return await window.CODE93Mix.bankVbaWord(topic.questions || [], {
                     subject: topic.subject || 'Hóa học',
@@ -6727,6 +6771,7 @@ const COLS = 24;
                     topic.wordLayoutConfig = {
                         dotLinesMap: Object.assign({}, state.dotLinesMap),
                         lineFitMap: Object.assign({}, state.lineFitMap),
+                        pageBreakMap: Object.assign({}, state.pageBreakMap),
                         updatedAt: Date.now()
                     };
 
