@@ -915,7 +915,7 @@
         if (f.i) o += '<w:i/><w:iCs/>';
         if (f.color) o += '<w:color w:val="' + f.color + '"/>';
         if (f.spacing != null && f.spacing !== 0) {
-            var sp = Math.max(-4, Math.min(3, Math.round(Number(f.spacing) || 0)));
+            var sp = Math.max(-12, Math.min(12, Math.round(Number(f.spacing) || 0)));
             if (sp !== 0) o += '<w:spacing w:val="' + sp + '"/>';
         }
         if (f.sz) o += '<w:sz w:val="' + f.sz + '"/><w:szCs w:val="' + f.sz + '"/>';
@@ -1967,11 +1967,11 @@ function enHeader(doc, cfg, ver, withAns, total) {
     function normLineFitVal(raw) {
         if (raw == null) return null;
         if (typeof raw === 'number') {
-            var sp0 = Math.max(-4, Math.min(3, Math.round(raw)));
+            var sp0 = Math.max(-12, Math.min(12, Math.round(raw)));
             return sp0 ? { spacing: sp0, nbspTail: 0 } : null;
         }
         if (typeof raw === 'object') {
-            var sp1 = Math.max(-4, Math.min(3, Math.round(Number(raw.spacing) || 0)));
+            var sp1 = Math.max(-12, Math.min(12, Math.round(Number(raw.spacing) || 0)));
             var nb = Math.max(0, Math.min(5, Math.round(Number(raw.nbspTail) || 0)));
             return (sp1 || nb >= 2) ? { spacing: sp1, nbspTail: nb } : null;
         }

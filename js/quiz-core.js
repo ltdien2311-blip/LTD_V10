@@ -6042,10 +6042,10 @@ const COLS = 24;
                 '#mt99c-studio-sidebar{width:340px;max-width:38vw;min-width:270px;background:#fff;border-right:1px solid #cbd5e1;display:flex;flex-direction:column;overflow:hidden;}',
                 '#mt99c-studio-preview-wrap{flex:1;overflow:auto;overflow-anchor:none;scroll-behavior:auto;padding:20px;display:flex;flex-direction:column;align-items:center;gap:18px;}',
                 '#mt99c-dot-controls{overflow-anchor:none;}',
-                '.mt99c-a4-page{width:210mm;min-height:297mm;background:#fff;box-shadow:0 8px 28px rgba(15,23,42,.22);padding:15mm 15mm 14mm 18mm;box-sizing:border-box;position:relative;font-family:"Times New Roman",Times,serif;font-size:13pt;line-height:1.25;color:#000;}',
+                '.mt99c-a4-page{width:210mm;min-height:297mm;background:#fff;box-shadow:0 8px 28px rgba(15,23,42,.22);padding:15mm 15mm 12mm 18mm;box-sizing:border-box;position:relative;font-family:"Times New Roman",Times,serif;font-size:13pt;line-height:1.25;color:#000;}',
                 '.mt99c-a4-content{width:100%;display:block;}',
                 '.mt99c-a4-page .katex{font-size:1.0em;}',
-                '.mt99c-a4-footer{position:absolute;bottom:7mm;right:15mm;font-family:"Times New Roman",Times,serif;font-size:10pt;color:#000;}',
+                '.mt99c-a4-footer{position:absolute;bottom:8.5mm;right:15mm;font-family:"Times New Roman",Times,serif;font-size:10pt;color:#64748b;}',
                 '.mt99c-p{margin:0 0 6pt 0;text-align:justify;}',
                 '.mt99c-part-title{margin:0 0 6pt 0;font-weight:bold;color:#0000FF;text-align:justify;}',
                 '.mt99c-q-label{font-weight:bold;color:#0000FF;}',
@@ -6081,7 +6081,7 @@ const COLS = 24;
             applyNbspTailText: _mt99cApplyNbspTailText,
             computeLineFitForEl: _mt99cComputeLineFitForEl,
             twipToPt: function (twip) { return Number((Number(twip || 0) / 20).toFixed(3)); },
-            ptToTwip: function (pt) { return Math.max(-4, Math.min(3, Math.round(Number(pt || 0) * 20))); }
+            ptToTwip: function (pt) { return Math.max(-12, Math.min(12, Math.round(Number(pt || 0) * 20))); }
         };
 
         async function openWordPdfStudioModal(topicId) {
@@ -6109,6 +6109,7 @@ const COLS = 24;
             var state = {
                 viewRole: 'hs',
                 activeQKey: '',
+                activeLfKey: '',
                 smartLineFit: savedCfg.lineFitMap ? Object.keys(savedCfg.lineFitMap).length > 0 : true,
                 dotLinesMap: Object.assign({}, savedCfg.dotLinesMap || {}),
                 lineFitMap: Object.assign({}, savedCfg.lineFitMap || {}),
@@ -6150,14 +6151,14 @@ const COLS = 24;
                         '<div id="mt99c-solo-bar" style="padding:8px 12px;border-bottom:1px solid #e2e8f0;background:#f0f9ff;font-size:12px;color:#0c4a6e;">' +
                             '<div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:4px;">' +
                                 '<span id="mt99c-solo-label" style="font-weight:900;">Từ cô đơn: chưa chọn câu</span>' +
-                                '<button type="button" id="mt99c-solo-nbsp" disabled style="padding:2px 7px;border-radius:6px;border:1px solid #cbd5e1;background:#fff;font-size:11px;font-weight:800;">Ghép đuôi</button>' +
+                                '<button type="button" id="mt99c-solo-nbsp" disabled title="Cột chặt 2 từ cuối bằng dấu cách không ngắt để không rơi 1 từ cô đơn" style="padding:2px 7px;border-radius:6px;border:1px solid #cbd5e1;background:#fff;font-size:11px;font-weight:800;">Ghép đuôi</button>' +
                             '</div>' +
                             '<div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">' +
-                                '<span style="font-size:11px;color:#475569;">Nén chữ câu đang chọn:</span>' +
+                                '<span style="font-size:11px;color:#475569;">Nén/giãn chữ đoạn đang chọn:</span>' +
                                 '<div style="display:inline-flex;align-items:center;gap:4px;">' +
                                     '<button type="button" id="mt99c-solo-minus" disabled title="Nén thêm -0.05pt" style="width:24px;height:22px;border-radius:6px;border:1px solid #cbd5e1;background:#fff;font-weight:900;">−</button>' +
                                     '<span id="mt99c-solo-val" style="min-width:44px;text-align:center;font-size:11px;font-weight:800;">0 pt</span>' +
-                                    '<button type="button" id="mt99c-solo-plus" disabled title="Giãn lại +0.05pt" style="width:24px;height:22px;border-radius:6px;border:1px solid #cbd5e1;background:#fff;font-weight:900;">+</button>' +
+                                    '<button type="button" id="mt99c-solo-plus" disabled title="Giãn chữ +0.05pt" style="width:24px;height:22px;border-radius:6px;border:1px solid #cbd5e1;background:#fff;font-weight:900;">+</button>' +
                                 '</div>' +
                             '</div>' +
                         '</div>' +
@@ -6191,21 +6192,32 @@ const COLS = 24;
                 }
                 return null;
             }
+            function formatSoloSuffix(lfKey, qKey) {
+                if (!lfKey || !qKey || lfKey === qKey + '_stem_0') return '';
+                var rest = lfKey.slice(qKey.length + 1);
+                var m;
+                if ((m = rest.match(/^stem_(\d+)$/))) return ' (Đoạn ' + (parseInt(m[1], 10) + 1) + ')';
+                if ((m = rest.match(/^tf_(\d+)_(\d+)$/))) return ' (Ý ' + ('abcd'[parseInt(m[1], 10)] || '') + ')';
+                if ((m = rest.match(/^opt_(\d+)$/))) return ' (Đáp án ' + ('ABCD'[parseInt(m[1], 10)] || '') + ')';
+                if ((m = rest.match(/^sol_(\d+)$/))) return ' (Lời giải ' + (parseInt(m[1], 10) + 1) + ')';
+                if ((m = rest.match(/^tfsol_(\d+)_(\d+)$/))) return ' (Giải ý ' + ('abcd'[parseInt(m[1], 10)] || '') + ')';
+                return '';
+            }
             function refreshSoloBar() {
                 if (!soloLabelEl) return;
                 var info = state.activeQKey ? findQByKey(state.activeQKey) : null;
                 if (!info) {
                     soloLabelEl.textContent = 'Từ cô đơn: chưa chọn câu';
-                    if (soloValEl) soloValEl.textContent = '0 pt';
+                    if (soloValEl) soloValEl.textContent = '0.00 pt';
                     [soloMinusBtn, soloPlusBtn, soloNbspBtn].forEach(function (b) { if (b) b.disabled = true; });
                     return;
                 }
-                var lfKey = info.q._qKey + '_stem_0';
+                var lfKey = state.activeLfKey || (info.q._qKey + '_stem_0');
                 var lf = state.lineFitMap[lfKey] || { spacing: 0, nbspTail: 0 };
                 var sp = parseInt(lf.spacing, 10) || 0;
                 var nb = parseInt(lf.nbspTail, 10) || 0;
-                soloLabelEl.textContent = 'Từ cô đơn: Phần ' + info.part.roman + ' - Câu ' + info.q._num;
-                if (soloValEl) soloValEl.textContent = (sp / 20).toFixed(2) + ' pt';
+                soloLabelEl.textContent = 'Từ cô đơn: Phần ' + info.part.roman + ' - Câu ' + info.q._num + formatSoloSuffix(lfKey, info.q._qKey);
+                if (soloValEl) soloValEl.textContent = (sp > 0 ? '+' : '') + (sp / 20).toFixed(2) + ' pt';
                 [soloMinusBtn, soloPlusBtn, soloNbspBtn].forEach(function (b) { if (b) b.disabled = false; });
                 if (soloNbspBtn) {
                     soloNbspBtn.style.background = nb >= 2 ? '#0284c7' : '#fff';
@@ -6215,9 +6227,9 @@ const COLS = 24;
             function updateActiveQSolo(deltaTwip, toggleNbsp) {
                 if (!state.activeQKey) return;
                 var qKey = state.activeQKey;
-                var lfKey = qKey + '_stem_0';
+                var lfKey = state.activeLfKey || (qKey + '_stem_0');
                 var cur = state.lineFitMap[lfKey] || { spacing: 0, nbspTail: 0 };
-                var nextSp = Math.max(-12, Math.min(0, (parseInt(cur.spacing, 10) || 0) + (deltaTwip || 0)));
+                var nextSp = Math.max(-12, Math.min(12, (parseInt(cur.spacing, 10) || 0) + (deltaTwip || 0)));
                 var nextNb = toggleNbsp ? ((parseInt(cur.nbspTail, 10) || 0) >= 2 ? 0 : 2) : (parseInt(cur.nbspTail, 10) || 0);
                 if (nextSp === 0 && nextNb === 0) {
                     delete state.lineFitMap[lfKey];
@@ -6231,8 +6243,9 @@ const COLS = 24;
             if (soloPlusBtn) soloPlusBtn.onclick = function () { updateActiveQSolo(1, false); };
             if (soloNbspBtn) soloNbspBtn.onclick = function () { updateActiveQSolo(0, true); };
 
-            function setActiveQ(qKey, scrollSidebar) {
+            function setActiveQ(qKey, scrollSidebar, lfKey) {
                 state.activeQKey = qKey || '';
+                state.activeLfKey = lfKey || (qKey ? (qKey + '_stem_0') : '');
                 refreshSoloBar();
                 if (!dotControls || !dotControls.querySelectorAll) return;
                 dotControls.querySelectorAll('[data-row-qkey]').forEach(function (row) {
@@ -6247,7 +6260,9 @@ const COLS = 24;
                 previewWrap.onclick = function (e) {
                     var t = e && e.target;
                     var hit = t && t.closest ? t.closest('[data-q-key]') : null;
-                    if (hit) setActiveQ(hit.getAttribute('data-q-key'), true);
+                    var lfHit = t && t.closest ? t.closest('[data-lf-key]') : null;
+                    var lfKey = (lfHit && lfHit.getAttribute) ? (lfHit.getAttribute('data-lf-key') || '') : '';
+                    if (hit) setActiveQ(hit.getAttribute('data-q-key'), true, lfKey);
                 };
             }
 
@@ -6446,7 +6461,20 @@ const COLS = 24;
                 }
 
                 page = newPage();
-                var maxPageContentPx = (page.clientHeight > 400) ? Math.round(page.clientHeight * (267 / 297)) : 1009;
+                var pageH = page.clientHeight || 0;
+                var maxBottomPx = (pageH > 400) ? Math.round(pageH * (285 / 297)) : 0;
+                var maxPageContentPx = (pageH > 400) ? Math.round(pageH * (270 / 297)) : 1020;
+                function isBlockOverflow(blk) {
+                    if (contentWrap.children.length <= 1) return false;
+                    if (maxBottomPx > 0 && page.getBoundingClientRect && blk.getBoundingClientRect) {
+                        var pr = page.getBoundingClientRect();
+                        var br = blk.getBoundingClientRect();
+                        if (pr && br && pr.height > 400 && br.height > 0) {
+                            return (br.bottom - pr.top) > maxBottomPx;
+                        }
+                    }
+                    return contentWrap.scrollHeight > maxPageContentPx;
+                }
                 var nextLfMap = {};
                 var fittedCount = 0;
                 function applyBlockFits(blk) {
@@ -6474,7 +6502,7 @@ const COLS = 24;
                 blocks.forEach(function (blk) {
                     contentWrap.appendChild(blk);
                     applyBlockFits(blk);
-                    if (contentWrap.scrollHeight > maxPageContentPx && contentWrap.children.length > 1) {
+                    if (isBlockOverflow(blk)) {
                         contentWrap.removeChild(blk);
                         page = newPage();
                         contentWrap.appendChild(blk);
@@ -6489,10 +6517,12 @@ const COLS = 24;
                 }
 
                 var totalP = pages.length;
+                var shortExamTitle = String(topic.subtitle || topic.title || 'Đề thi').trim();
+                if (shortExamTitle.length > 48) shortExamTitle = shortExamTitle.slice(0, 45) + '...';
                 pages.forEach(function (pg, pi) {
                     var ft = document.createElement('div');
                     ft.className = 'mt99c-a4-footer';
-                    ft.textContent = 'Trang ' + (pi + 1) + '/' + totalP;
+                    ft.textContent = shortExamTitle + ' \u2013 Trang ' + (pi + 1) + '/' + totalP;
                     pg.appendChild(ft);
                 });
                 if (typeof previewWrap.scrollTop === 'number') {
