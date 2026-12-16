@@ -1378,7 +1378,8 @@
         var f = { sz: 20 };
         var footer = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:ftr ' + NS + '>' +
             P(C.textRun(footerLeft + ' \u2013 Trang ', f) + fieldRuns('PAGE', f) + C.textRun('/', f) + fieldRuns('NUMPAGES', f), { jc: 'right' }) + '</w:ftr>';
-        var sect = '<w:sectPr><w:footerReference w:type="default" r:id="rIdFtr"/><w:pgSz w:w="11907" w:h="16839" w:code="9"/><w:pgMar w:top="850" w:right="850" w:bottom="850" w:left="1020" w:header="720" w:footer="720" w:gutter="0"/><w:cols w:space="708"/></w:sectPr>';
+        var pgBottom = doc.vbaStd ? '680' : '850', pgFooter = doc.vbaStd ? '482' : '720';
+        var sect = '<w:sectPr><w:footerReference w:type="default" r:id="rIdFtr"/><w:pgSz w:w="11907" w:h="16839" w:code="9"/><w:pgMar w:top="850" w:right="850" w:bottom="' + pgBottom + '" w:left="1020" w:header="720" w:footer="' + pgFooter + '" w:gutter="0"/><w:cols w:space="708"/></w:sectPr>';
         if (doc.en) {   // [CODE123] trang giấy, lề, chân trang đúng file mẫu "ĐỀ MẪU ANH"
             footer = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:ftr ' + NS + '>' + P(C.textRun(footerLeft, { sz: 22 }), { jc: 'right' }) + '</w:ftr>';
             sect = '<w:sectPr><w:footerReference w:type="default" r:id="rIdFtr"/><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="850" w:right="1020" w:bottom="850" w:left="1020" w:header="720" w:footer="720" w:gutter="0"/><w:cols w:space="720"/></w:sectPr>';
@@ -2074,7 +2075,7 @@ function enHeader(doc, cfg, ver, withAns, total) {
                 }
                 var label = C.textRun('Câu ' + num + ': ', { b: true, sz: 26, color: BLUE });
                 var qTextOut = (withAns ? formatLevelPrefix(q) : '') + String(q.text || '');
-                richBlock(doc, qTextOut, label, { jc: 'both', before: 0, after: 120, line: 240, keepNext: (q.type !== 'sa' && q.type !== 'es') || withAns }, { sz: 26 }, fitAt(qKey + '_stem')).forEach(function (x) { doc.body.push(x); });
+                richBlock(doc, qTextOut, label, { jc: 'both', before: 0, after: 120, line: 240, keepNext: false }, { sz: 26 }, fitAt(qKey + '_stem')).forEach(function (x) { doc.body.push(x); });
                 if (q.type === 'mc') {
                     vbaOptionsBlock(doc, q, withAns, opt, qKey).forEach(function (x) { doc.body.push(x); });
                 } else if (q.type === 'tf') {
@@ -2090,7 +2091,7 @@ function enHeader(doc, cfg, ver, withAns, total) {
                 if (!withAns) {
                     var nDots = resolveDotLines(opt, q, qKey);
                     for (var d = 0; d < nDots; d++) {
-                        doc.body.push(P('<w:r>' + C.rPr({ sz: 26 }) + '<w:tab/></w:r>', { tabs: [{ v: 'right', leader: 'dot', pos: 10037 }], before: 0, after: 60, line: 360 }));
+                        doc.body.push(P('<w:r>' + C.rPr({ sz: 26 }) + '<w:tab/></w:r>', { tabs: [{ v: 'right', leader: 'dot', pos: 10037 }], before: 0, after: 40, line: 320 }));
                     }
                 }
                 var vSol = buildVbaSolText(q);
@@ -2172,7 +2173,7 @@ function enHeader(doc, cfg, ver, withAns, total) {
     var EN_LOCK2 = /\bboth\s+[A-D]\s+and\s+[A-D]\b|\b[A-D]\s*(?:,|&|and)\s*[A-D]\b/;
     function normQ(q) {
         var t = qType(q);
-        var o = { type: t, text: String(q.text || q.title || ''), solution: String(q.solution || q.sol || ''), level: String(q.level || ''), levelTag: String(q.levelTag || ''), yccd: String(q.yccd || ''), gid: q.gid ? String(q.gid) : '', ginfo: q.ginfo ? String(q.ginfo) : '', gm: q.gm ? String(q.gm) : '', en: (q.en || q.gm) ? 1 : 0 };   // [CODE121]
+        var o = { id: q.id != null ? q.id : undefined, type: t, text: String(q.text || q.title || ''), solution: String(q.solution || q.sol || ''), level: String(q.level || ''), levelTag: String(q.levelTag || ''), yccd: String(q.yccd || ''), gid: q.gid ? String(q.gid) : '', ginfo: q.ginfo ? String(q.ginfo) : '', gm: q.gm ? String(q.gm) : '', en: (q.en || q.gm) ? 1 : 0 };   // [CODE121]
         var opts = (q.options || []).map(function (x) { return typeof x === 'string' ? x : String((x && x.text) || ''); });
         if (t === 'mc') {
             o.opts = opts;
@@ -2237,7 +2238,7 @@ function enHeader(doc, cfg, ver, withAns, total) {
         });
     }
     function inst(q, cfg, rnd) {
-        var c = { type: q.type, srcIdx: q.idx, text: q.text, solution: q.solution, gid: q.gid, ginfo: q.ginfo, gm: q.gm, en: q.en, perm: '' };
+        var c = { id: q.id != null ? q.id : undefined, type: q.type, srcIdx: q.idx, text: q.text, solution: q.solution, gid: q.gid, ginfo: q.ginfo, gm: q.gm, en: q.en, perm: '' };
         var n, order, i;
         if (q.type === 'mc') {
             n = q.opts.length; order = []; for (i = 0; i < n; i++) order.push(i);
@@ -2807,6 +2808,7 @@ function enHeader(doc, cfg, ver, withAns, total) {
     function bankToDraft(q) {
         var t = (q && (q.type === 'tf' || q.type === 'sa' || q.type === 'es')) ? q.type : 'mc';
         var d = { type: t, text: String((q && q.text) || ''), solution: String((q && (q.solution || q.sol)) || ''), level: String((q && q.level) || ''), levelTag: String((q && q.levelTag) || ''), yccd: String((q && q.yccd) || ''), gid: q && q.gid ? String(q.gid) : '', ginfo: q && q.ginfo ? String(q.ginfo) : '' };
+        if (q && q.id != null) d.id = q.id;
         if (q && q.gm) d.gm = String(q.gm);
         d.options = ((q && q.options) || []).map(function (o) { return { text: String((o && o.text) || '') }; });
         if (t === 'mc') {

@@ -861,9 +861,53 @@ body, button, input, select, textarea { font-family: 'UTM HelvetIns', 'Roboto', 
                 return;
             }
 
+            if (inStudioA4 && htmlEl && htmlEl.querySelectorAll) {
+                var rawBases = htmlEl.querySelectorAll(':scope > .base');
+                if (rawBases && rawBases.length > 1) {
+                    var firstB = rawBases[0];
+                    for (var mb = 1; mb < rawBases.length; mb++) {
+                        var rb = rawBases[mb];
+                        while (rb.firstChild) firstB.appendChild(rb.firstChild);
+                        if (rb.parentNode) rb.parentNode.removeChild(rb);
+                    }
+                }
+            }
             var items = collectBaseItems(htmlEl);
             var didSplit = false;
-            if (items.length) {
+            if (inStudioA4 && items.length) {
+                var totalItemsW = 0;
+                for (var twi = 0; twi < items.length; twi++) totalItemsW += items[twi].w;
+                var arrowSplitDone = false;
+                var prefW = 0;
+                for (var ai = 0; ai < items.length; ai++) {
+                    if (items[ai].tier === 1 && prefW > 20) {
+                        var rightW = totalItemsW - prefW;
+                        if (prefW <= avail && rightW <= avail) {
+                            if (splitBaseAndBreakBefore(htmlEl, items[ai], items, ai)) didSplit = true;
+                            arrowSplitDone = true;
+                            break;
+                        }
+                    }
+                    prefW += items[ai].w;
+                }
+                if (!arrowSplitDone) {
+                    var lineStart = 0, gAcc = 0, lastBr = -1;
+                    for (var gi = 0; gi < items.length; gi++) {
+                        var git = items[gi];
+                        if ((git.tier === 1 || git.tier === 2 || git.tier === 3) && gAcc > 20) {
+                            lastBr = gi;
+                        }
+                        gAcc += git.w;
+                        if (gAcc > avail && lastBr > lineStart) {
+                            if (splitBaseAndBreakBefore(htmlEl, items[lastBr], items, lastBr)) didSplit = true;
+                            lineStart = lastBr;
+                            gAcc = 0;
+                            for (var ri = lastBr; ri <= gi; ri++) gAcc += items[ri].w;
+                            lastBr = -1;
+                        }
+                    }
+                }
+            } else if (items.length) {
                 var accW = 0;
                 for (var idx1 = 0; idx1 < items.length; idx1++) {
                     var it = items[idx1];
@@ -1972,7 +2016,7 @@ body, button, input, select, textarea { font-family: 'UTM HelvetIns', 'Roboto', 
     
     
     <script src="js/essay.js?v=mt83"></script>
-    <script src="js/quiz-core.js?v=mt99k"></script>
+    <script src="js/quiz-core.js?v=mt99l"></script>
     <script>
         // [CODE28] Điện thoại: thu gọn mục chia điểm mặc định để thấy câu hỏi ngay (bấm tiêu đề để mở rộng)
         (function(){
@@ -1984,7 +2028,7 @@ body, button, input, select, textarea { font-family: 'UTM HelvetIns', 'Roboto', 
     <script src="js/classnet.js?v=mt84"></script>
 
 
-<script src="js/mix.js?v=mt99k"></script>
+<script src="js/mix.js?v=mt99l"></script>
 
 
 
