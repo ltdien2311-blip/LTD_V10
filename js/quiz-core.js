@@ -5805,10 +5805,85 @@ const COLS = 24;
                 } catch (e) { reject(e); }
             });
         }
+        function _mt99cNormalizeQuestion(q) {
+            if (!q || typeof q !== 'object') return q;
+            var rawT = String(q.type || '').trim().toLowerCase();
+            var rawOpts = Array.isArray(q.opts) && q.opts.length
+                ? q.opts
+                : (Array.isArray(q.options) ? q.options : []);
+            var opts = rawOpts.map(function (x) {
+                return typeof x === 'string' ? x : String((x && (x.text != null ? x.text : x.label)) || '');
+            });
+            var hasTfArr = Array.isArray(q.tf) || Array.isArray(q.tfAnswers);
+            var saVal = q.sa != null ? q.sa
+                : (q.shortAnswer != null ? q.shortAnswer
+                : (q.saAnswer != null ? q.saAnswer : null));
+            var t = rawT;
+            if (t === 't') t = 'tf';
+            else if (t === 's') t = 'sa';
+            else if (t === 'e') t = 'es';
+            else if (t === 'm') t = 'mc';
+            if (t !== 'tf' && t !== 'mc' && t !== 'sa' && t !== 'es') {
+                if (hasTfArr) t = 'tf';
+                else if (opts.length >= 2) t = 'mc';
+                else if (saVal != null && String(saVal).trim() !== '') t = 'sa';
+                else if (q.answer != null && String(q.answer).trim() !== '' && opts.length < 2) t = 'sa';
+                else t = 'es';
+            }
+            var mcIdx = -1;
+            if (t === 'mc') {
+                if (typeof q.correct === 'number' && q.correct >= 0) {
+                    mcIdx = q.correct | 0;
+                } else if (typeof q.correct === 'string' && q.correct.trim()) {
+                    var cUp = q.correct.trim().toUpperCase();
+                    if (/^[0-9]+$/.test(cUp)) mcIdx = parseInt(cUp, 10);
+                    else {
+                        var byOpt = (q.options || []).findIndex(function (x) {
+                            return x && String(x.letter || '').trim().toUpperCase() === cUp;
+                        });
+                        mcIdx = byOpt >= 0 ? byOpt : 'ABCD'.indexOf(cUp);
+                    }
+                } else if (typeof q.correctIndex === 'number' && q.correctIndex >= 0 && (q.detectedByStyle || q.correctIndex > 0 || q.correct == null)) {
+                    mcIdx = q.correctIndex | 0;
+                } else {
+                    var alt = q.ans != null ? q.ans : q.answer;
+                    if (typeof alt === 'number' && alt >= 0) mcIdx = alt | 0;
+                    else if (typeof alt === 'string' && alt.trim()) mcIdx = 'ABCD'.indexOf(alt.trim().toUpperCase());
+                }
+            }
+            var tfArr = null;
+            var tfKnown = !!q.tfKnown;
+            if (t === 'tf') {
+                var srcTf = Array.isArray(q.tf) ? q.tf : (Array.isArray(q.tfAnswers) ? q.tfAnswers : []);
+                tfArr = [0, 1, 2, 3].map(function (i) {
+                    if (srcTf.length > i) return !!srcTf[i];
+                    var optObj = (q.options || [])[i];
+                    return !!(optObj && optObj.isCorrect);
+                });
+                tfKnown = tfKnown || !!q.detectedByStyle || srcTf.length > 0 || tfArr.some(Boolean);
+            }
+            var finalSa = '';
+            if (t === 'sa') {
+                finalSa = String(saVal != null ? saVal : (q.answer != null ? q.answer : '')).trim();
+            }
+            var tfSolArr = Array.isArray(q.tfSol)
+                ? [0, 1, 2, 3].map(function (i) { return String(q.tfSol[i] || '').trim(); })
+                : [];
+            return Object.assign({}, q, {
+                type: t,
+                opts: opts,
+                correct: t === 'mc' ? mcIdx : q.correct,
+                tf: t === 'tf' ? tfArr : q.tf,
+                tfKnown: t === 'tf' ? tfKnown : q.tfKnown,
+                sa: t === 'sa' ? finalSa : q.sa,
+                tfSol: tfSolArr.some(Boolean) ? tfSolArr : q.tfSol
+            });
+        }
         function _mt99cClassifyQuestions(list) {
             var groups = { mc: [], tf: [], sa: [], es: [] };
-            (Array.isArray(list) ? list : []).forEach(function (q, idx) {
-                if (!q) return;
+            (Array.isArray(list) ? list : []).forEach(function (rawQ, idx) {
+                if (!rawQ) return;
+                var q = _mt99cNormalizeQuestion(rawQ);
                 var t = q.type;
                 var hasOpts = Array.isArray(q.opts) && q.opts.length >= 2;
                 if (t === 'tf' || Array.isArray(q.tf)) t = 'tf';
@@ -6186,10 +6261,22 @@ const COLS = 24;
                                 blocks.push(dotEl);
                             }
                         }
-                        if (withAns && (q.sol || q.solution)) {
+                        var hasMainSol = !!(q.sol || q.solution);
+                        var tfSolList = (q._vbaType === 'tf' && Array.isArray(q.tfSol))
+                            ? q.tfSol.map(function (s, idx) { return { idx: idx, text: String(s || '').trim() }; }).filter(function (x) { return x.text !== ''; })
+                            : [];
+                        if (withAns && (hasMainSol || tfSolList.length > 0)) {
                             blocks.push(makeP('<b>Lời giải</b>', 'mt99c-p', '', { style: 'text-indent:14pt;', 'data-keep-next': '1' }));
-                            String(q.sol || q.solution || '').split(/\r?\n/).forEach(function (sl, li) {
-                                blocks.push(makeP(fmtHtml(sl), 'mt99c-p', qKey + '_sol_' + li, { style: 'text-indent:14pt;' }));
+                            if (hasMainSol) {
+                                String(q.sol || q.solution || '').split(/\r?\n/).forEach(function (sl, li) {
+                                    blocks.push(makeP(fmtHtml(sl), 'mt99c-p', qKey + '_sol_' + li, { style: 'text-indent:14pt;' }));
+                                });
+                            }
+                            tfSolList.forEach(function (item) {
+                                var prefix = '<b>' + ('abcd'[item.idx] || '') + ')</b> ';
+                                String(item.text).split(/\r?\n/).forEach(function (sl, li) {
+                                    blocks.push(makeP((li === 0 ? prefix : '') + fmtHtml(sl), 'mt99c-p', qKey + '_tfsol_' + item.idx + '_' + li, { style: 'text-indent:14pt;' }));
+                                });
                             });
                         }
                     });
