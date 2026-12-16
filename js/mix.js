@@ -1291,8 +1291,11 @@
     }
     function vbaParaOpts(doc, inner, baseOpts) {
         if (!doc || !doc.vbaStd) return baseOpts;
-        var tall = hasTallInlineObj(inner);
-        return Object.assign({}, baseOpts, tall ? { line: 240, lineRule: 'auto' } : { line: 320, lineRule: 'exact' });
+        if (hasTallInlineObj(inner)) {
+            return Object.assign({}, baseOpts, { line: 240, lineRule: 'auto' });
+        }
+        var hasInlineMath = !!(inner && (inner.indexOf('<w:object') !== -1 || inner.indexOf('<m:oMath') !== -1));
+        return Object.assign({}, baseOpts, { line: hasInlineMath ? 340 : 320, lineRule: 'exact' });
     }
     function P(inner, o) {
         o = o || {};
@@ -2102,7 +2105,7 @@ function enHeader(doc, cfg, ver, withAns, total) {
             var kn = !last && (rIdx === 0 || rIdx === nRows - 2);
             var rowXml = row.join('<w:r>' + C.rPr({ sz: 26 }) + '<w:tab/></w:r>');
             var rowJc = (cols === 1 && rowXml.indexOf('<w:br/>') === -1) ? 'both' : 'left';
-            out.push(P(rowXml, vbaParaOpts(doc, rowXml, { jc: rowJc, tabs: tabs.length ? tabs : null, keepNext: kn, before: 0, after: (!last && cols === 2) ? 80 : 100, left: IND })));
+            out.push(P(rowXml, vbaParaOpts(doc, rowXml, { jc: rowJc, tabs: tabs.length ? tabs : null, keepNext: kn, before: 0, after: (!last && cols === 2) ? 80 : 120, left: IND })));
         }
         return out;
     }
@@ -2135,7 +2138,7 @@ function enHeader(doc, cfg, ver, withAns, total) {
         };
         var title = (cfg && cfg.exam) ? String(cfg.exam).trim() : 'ĐỀ THI';
         var titleXml = C.textRun(title, { b: true, sz: 26, color: '000000' });
-        doc.body.push(P(titleXml, vbaParaOpts(doc, titleXml, { jc: 'center', before: 0, after: 100 })));
+        doc.body.push(P(titleXml, vbaParaOpts(doc, titleXml, { jc: 'center', before: 0, after: 120 })));
         var hasSaVba = ver.parts.some(function (x) { return x && x.type === 'sa' && x.list && x.list.length > 0; });
         var vbaRomanFor = function (t) {
             if (t === 'mc') return 'I';
@@ -2160,7 +2163,7 @@ function enHeader(doc, cfg, ver, withAns, total) {
             var pRunOpt = Object.assign({ b: true, sz: 26, color: BLUE }, (pLf && pLf.spacing) ? { spacing: pLf.spacing } : {});
             var pBreak = !!(pbMap && partIdx > 0 && pbMap['part_' + p.type]);
             var pRunXml = C.textRun(pTxt, pRunOpt);
-            doc.body.push(P(pRunXml, vbaParaOpts(doc, pRunXml, { jc: 'both', before: 0, after: 100, keepNext: true, pageBreakBefore: pBreak })));
+            doc.body.push(P(pRunXml, vbaParaOpts(doc, pRunXml, { jc: 'both', before: 0, after: 120, keepNext: true, pageBreakBefore: pBreak })));
             p.list.forEach(function (q, i) {
                 var num = i + 1;
                 var qKey = p.type + '_' + num;
@@ -2169,12 +2172,12 @@ function enHeader(doc, cfg, ver, withAns, total) {
                     var g = q.gFirst;
                     var ref = g.to > g.from ? (g.to === g.from + 1 ? 'câu ' + g.from + ' và câu ' + g.to : 'câu ' + g.from + ' đến câu ' + g.to) : 'câu ' + g.from;
                     var gLab = g.gm ? '' : C.textRun('Sử dụng thông tin sau để trả lời ' + ref + (g.info ? ': ' : '.'), { b: true, i: true, sz: 26 });
-                    richBlock(doc, g.info || '', gLab, { jc: 'both', before: 0, after: 100, line: 240, keepNext: true, pageBreakBefore: qBreak }, { sz: 26 }).forEach(function (x) { doc.body.push(x); });
+                    richBlock(doc, g.info || '', gLab, { jc: 'both', before: 0, after: 120, line: 240, keepNext: true, pageBreakBefore: qBreak }, { sz: 26 }).forEach(function (x) { doc.body.push(x); });
                     qBreak = false;
                 }
                 var label = C.textRun('Câu ' + num + ': ', { b: true, sz: 26, color: BLUE });
                 var qTextOut = (withAns ? formatLevelPrefix(q) : '') + String(q.text || '');
-                richBlock(doc, qTextOut, label, { jc: 'both', before: 0, after: 100, line: 240, keepNext: false, pageBreakBefore: qBreak }, { sz: 26 }, fitAt(qKey + '_stem')).forEach(function (x) { doc.body.push(x); });
+                richBlock(doc, qTextOut, label, { jc: 'both', before: 0, after: 120, line: 240, keepNext: false, pageBreakBefore: qBreak }, { sz: 26 }, fitAt(qKey + '_stem')).forEach(function (x) { doc.body.push(x); });
                 if (q.type === 'mc') {
                     vbaOptionsBlock(doc, q, withAns, opt, qKey).forEach(function (x) { doc.body.push(x); });
                 } else if (q.type === 'tf') {
@@ -2182,11 +2185,11 @@ function enHeader(doc, cfg, ver, withAns, total) {
                         var on = withAns && q.tfKnown && q.tf && q.tf[oi];
                         var fLab = on ? { sz: 26, u: true } : { sz: 26 };
                         var fTxt = on ? { sz: 26, u: true } : { sz: 26 };
-                        richBlock(doc, o, C.textRun('abcd'[oi] + ') ', fLab), { jc: 'both', firstLine: 283, before: 0, after: 100, line: 240 }, fTxt, fitAt(qKey + '_tf_' + oi)).forEach(function (x) { doc.body.push(x); });
+                        richBlock(doc, o, C.textRun('abcd'[oi] + ') ', fLab), { jc: 'both', firstLine: 283, before: 0, after: 120, line: 240 }, fTxt, fitAt(qKey + '_tf_' + oi)).forEach(function (x) { doc.body.push(x); });
                     });
                 } else if (q.type === 'sa' && withAns) {
                     var saXml = C.textRun('A. ' + (q.sa != null ? String(q.sa).trim() : '?'), { b: true, sz: 26 });
-                    doc.body.push(P(saXml, vbaParaOpts(doc, saXml, { jc: 'left', before: 0, after: 100 })));
+                    doc.body.push(P(saXml, vbaParaOpts(doc, saXml, { jc: 'left', before: 0, after: 120 })));
                 }
                 if (!withAns) {
                     var nDots = resolveDotLines(opt, q, qKey);
@@ -2197,12 +2200,12 @@ function enHeader(doc, cfg, ver, withAns, total) {
                 var vSol = buildVbaSolText(q);
                 if (withAns && vSol) {
                     var solHdrXml = C.textRun('Lời giải', { b: true, sz: 26 });
-                    doc.body.push(P(solHdrXml, vbaParaOpts(doc, solHdrXml, { jc: 'both', firstLine: 283, before: 0, after: 100, keepNext: true })));
-                    richBlock(doc, vSol, '', { jc: 'both', firstLine: 283, before: 0, after: 100, line: 240 }, { sz: 26 }, fitAt(qKey + '_sol')).forEach(function (x) { doc.body.push(x); });
+                    doc.body.push(P(solHdrXml, vbaParaOpts(doc, solHdrXml, { jc: 'both', firstLine: 283, before: 0, after: 120, keepNext: true })));
+                    richBlock(doc, vSol, '', { jc: 'both', firstLine: 283, before: 0, after: 120, line: 240 }, { sz: 26 }, fitAt(qKey + '_sol')).forEach(function (x) { doc.body.push(x); });
                 }
                 if (withAns && q.type === 'sa' && !hasTrailingAnswerLine(vSol)) {
                     var ansEndXml = C.textRun('Đáp án: ' + (q.sa != null ? String(q.sa).trim() : '?'), { b: true, sz: 26 });
-                    doc.body.push(P(ansEndXml, vbaParaOpts(doc, ansEndXml, { jc: 'left', before: 0, after: 100 })));
+                    doc.body.push(P(ansEndXml, vbaParaOpts(doc, ansEndXml, { jc: 'left', before: 0, after: 120 })));
                 }
             });
         });
