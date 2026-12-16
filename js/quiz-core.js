@@ -6024,7 +6024,10 @@ const COLS = 24;
                 '.mt99c-mc-grid-4{display:grid;grid-template-columns:repeat(4,1fr);gap:4pt 8pt;margin:0 0 6pt 14pt;text-align:left;}',
                 '.mt99c-mc-grid-2{display:grid;grid-template-columns:repeat(2,1fr);gap:4pt 10pt;margin:0 0 6pt 14pt;text-align:left;}',
                 '.mt99c-mc-grid-1{margin:0 0 6pt 14pt;text-align:justify;}',
-                '.mt99c-dotline{height:16pt;border-bottom:1.2pt dotted #334155;margin:0 0 3pt 0;width:100%;}',
+                '.mt99c-dotline{height:14pt;border-bottom:1.2pt dotted #334155;margin:0 0 2pt 0;width:100%;}',
+                '.mt99c-dot-row{display:flex;align-items:center;justify-content:space-between;padding:4px 6px;border-bottom:1px dashed #f1f5f9;border-left:3px solid transparent;border-radius:6px;transition:background-color .12s;}',
+                '.mt99c-dot-row.is-active{background:#dbeafe;border-left-color:#0284c7;}',
+                '.mt99c-dot-row.is-active [data-jump-q]{color:#1e3a8a !important;font-weight:900 !important;}',
                 '.mt99c-tf-line{margin:0 0 6pt 0;text-indent:14pt;text-align:justify;}',
                 '.mt99c-u{text-decoration:underline;}',
                 '.mt99c-a4-page, .mt99c-a4-page *:not(.katex):not(.katex *){font-family:"Times New Roman",Times,serif !important;}',
@@ -6077,6 +6080,7 @@ const COLS = 24;
             var savedCfg = (topic.wordLayoutConfig && typeof topic.wordLayoutConfig === 'object') ? topic.wordLayoutConfig : {};
             var state = {
                 viewRole: 'hs',
+                activeQKey: '',
                 smartLineFit: savedCfg.lineFitMap ? Object.keys(savedCfg.lineFitMap).length > 0 : true,
                 dotLinesMap: Object.assign({}, savedCfg.dotLinesMap || {}),
                 lineFitMap: Object.assign({}, savedCfg.lineFitMap || {}),
@@ -6133,6 +6137,25 @@ const COLS = 24;
                 return _escHtml(s).replace(/\n/g, '<br>');
             }
 
+            function setActiveQ(qKey, scrollSidebar) {
+                state.activeQKey = qKey || '';
+                if (!dotControls || !dotControls.querySelectorAll) return;
+                dotControls.querySelectorAll('[data-row-qkey]').forEach(function (row) {
+                    var match = row.getAttribute('data-row-qkey') === state.activeQKey;
+                    if (row.classList && row.classList.toggle) row.classList.toggle('is-active', match);
+                    if (match && scrollSidebar && row.scrollIntoView) {
+                        row.scrollIntoView({ block: 'nearest' });
+                    }
+                });
+            }
+            if (previewWrap) {
+                previewWrap.onclick = function (e) {
+                    var t = e && e.target;
+                    var hit = t && t.closest ? t.closest('[data-q-key]') : null;
+                    if (hit) setActiveQ(hit.getAttribute('data-q-key'), true);
+                };
+            }
+
             function renderDotControls() {
                 var prevCtrlScroll = typeof dotControls.scrollTop === 'number' ? dotControls.scrollTop : 0;
                 var html = '';
@@ -6149,7 +6172,8 @@ const COLS = 24;
                     p.list.forEach(function (q) {
                         var k = q.id != null ? String(q.id) : q._qKey;
                         var nDots = _mt99cResolveDotLines(state.dotLinesMap, q);
-                        html += '<div style="display:flex;align-items:center;justify-content:space-between;padding:4px 0;border-bottom:1px dashed #f1f5f9;">' +
+                        var activeCls = state.activeQKey === q._qKey ? ' is-active' : '';
+                        html += '<div class="mt99c-dot-row' + activeCls + '" data-row-qkey="' + _escHtml(q._qKey) + '">' +
                             '<button type="button" data-jump-q="' + q._qKey + '" style="font-size:12px;font-weight:700;color:#0369a1;text-align:left;">Câu ' + q._num + '</button>' +
                             '<div style="display:inline-flex;align-items:center;gap:4px;">' +
                                 '<button type="button" data-dot-key="' + _escHtml(k) + '" data-dot-qkey="' + _escHtml(q._qKey) + '" data-dot-delta="-1" style="width:22px;height:22px;border-radius:6px;border:1px solid #cbd5e1;background:#f8fafc;font-weight:900;">−</button>' +
@@ -6169,6 +6193,7 @@ const COLS = 24;
                         var d = parseInt(btn.getAttribute('data-dot-delta'), 10) || 0;
                         var cur = Math.max(0, Math.min(20, (parseInt(state.dotLinesMap[k], 10) || 0) + d));
                         state.dotLinesMap[k] = cur;
+                        if (qKey) setActiveQ(qKey, false);
                         var valEl = dotControls.querySelector('[data-dot-val="' + k + '"]');
                         if (valEl) valEl.textContent = String(cur);
                         else renderDotControls();
@@ -6192,7 +6217,9 @@ const COLS = 24;
                 });
                 dotControls.querySelectorAll('[data-jump-q]').forEach(function (btn) {
                     btn.onclick = function () {
-                        var target = previewWrap.querySelector('[data-q-anchor="' + btn.getAttribute('data-jump-q') + '"]');
+                        var qKey = btn.getAttribute('data-jump-q');
+                        setActiveQ(qKey, false);
+                        var target = previewWrap.querySelector('[data-q-anchor="' + qKey + '"]');
                         if (target && target.scrollIntoView) target.scrollIntoView({ behavior: 'smooth', block: 'center' });
                     };
                 });
@@ -6214,9 +6241,10 @@ const COLS = 24;
                 blocks.push(makeP('<b>' + _escHtml(titleText) + '</b>', 'mt99c-p', '', { style: 'text-align:center;' }));
 
                 parts.forEach(function (p) {
-                    blocks.push(makeP(_escHtml(p.header), 'mt99c-part-title', 'part_' + p.type, { 'data-keep-next': '1' }));
+                    blocks.push(makeP(_escHtml(p.header), 'mt99c-part-title', 'part_' + p.type));
                     p.list.forEach(function (q) {
                         var qKey = q._qKey;
+                        var _qBlkStart = blocks.length;
                         var stemLines = String(q.text || '').split(/\r?\n/);
                         stemLines.forEach(function (ln, li) {
                             var prefix = li === 0 ? '<span class="mt99c-q-label">Câu ' + q._num + ': </span>' : '';
@@ -6272,7 +6300,7 @@ const COLS = 24;
                             ? q.tfSol.map(function (s, idx) { return { idx: idx, text: String(s || '').trim() }; }).filter(function (x) { return x.text !== ''; })
                             : [];
                         if (withAns && (hasMainSol || tfSolList.length > 0)) {
-                            blocks.push(makeP('<b>Lời giải</b>', 'mt99c-p', '', { style: 'text-indent:14pt;', 'data-keep-next': '1' }));
+                            blocks.push(makeP('<b>Lời giải</b>', 'mt99c-p', '', { style: 'text-indent:14pt;', 'data-q-key': qKey }));
                             if (hasMainSol) {
                                 String(q.sol || q.solution || '').split(/\r?\n/).forEach(function (sl, li) {
                                     blocks.push(makeP(fmtHtml(sl), 'mt99c-p', qKey + '_sol_' + li, { style: 'text-indent:14pt;' }));
@@ -6284,6 +6312,9 @@ const COLS = 24;
                                     blocks.push(makeP((li === 0 ? prefix : '') + fmtHtml(sl), 'mt99c-p', qKey + '_tfsol_' + item.idx + '_' + li, { style: 'text-indent:14pt;' }));
                                 });
                             });
+                        }
+                        for (var _bi = _qBlkStart; _bi < blocks.length; _bi++) {
+                            if (blocks[_bi] && blocks[_bi].setAttribute) blocks[_bi].setAttribute('data-q-key', qKey);
                         }
                     });
                 });
@@ -6320,16 +6351,12 @@ const COLS = 24;
                 }
 
                 page = newPage();
-                var maxPageContentPx = (page.clientHeight > 400) ? Math.round(page.clientHeight * (250 / 297)) : 945;
+                var maxPageContentPx = (page.clientHeight > 400) ? Math.round(page.clientHeight * (261 / 297)) : 986;
                 blocks.forEach(function (blk) {
                     contentWrap.appendChild(blk);
                     if (contentWrap.scrollHeight > maxPageContentPx && contentWrap.children.length > 1) {
-                        var prevEl = blk.previousElementSibling;
-                        var carryPrev = !!(prevEl && prevEl.getAttribute && prevEl.getAttribute('data-keep-next') === '1' && contentWrap.children.length > 2);
                         contentWrap.removeChild(blk);
-                        if (carryPrev) contentWrap.removeChild(prevEl);
                         page = newPage();
-                        if (carryPrev) contentWrap.appendChild(prevEl);
                         contentWrap.appendChild(blk);
                     }
                 });
