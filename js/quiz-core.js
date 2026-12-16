@@ -5939,6 +5939,7 @@ const COLS = 24;
                 '#mt99c-studio-sidebar{width:340px;max-width:38vw;min-width:270px;background:#fff;border-right:1px solid #cbd5e1;display:flex;flex-direction:column;overflow:hidden;}',
                 '#mt99c-studio-preview-wrap{flex:1;overflow:auto;padding:20px;display:flex;flex-direction:column;align-items:center;gap:18px;}',
                 '.mt99c-a4-page{width:210mm;min-height:297mm;background:#fff;box-shadow:0 8px 28px rgba(15,23,42,.22);padding:15mm 15mm 18mm 18mm;box-sizing:border-box;position:relative;font-family:"Times New Roman",Times,serif;font-size:13pt;line-height:1.25;color:#000;}',
+                '.mt99c-a4-content{width:100%;display:block;}',
                 '.mt99c-a4-page .katex{font-size:1.0em !important;}',
                 '.mt99c-a4-footer{position:absolute;bottom:9mm;right:15mm;font-family:"Times New Roman",Times,serif;font-size:10pt;color:#000;}',
                 '.mt99c-p{margin:0 0 6pt 0;text-align:justify;}',
@@ -6129,7 +6130,7 @@ const COLS = 24;
                 blocks.push(makeP('<b>' + _escHtml(titleText) + '</b>', 'mt99c-p', '', { style: 'text-align:center;' }));
 
                 parts.forEach(function (p) {
-                    blocks.push(makeP(_escHtml(p.header), 'mt99c-part-title', 'part_' + p.type));
+                    blocks.push(makeP(_escHtml(p.header), 'mt99c-part-title', 'part_' + p.type, { 'data-keep-next': '1' }));
                     p.list.forEach(function (q) {
                         var qKey = q._qKey;
                         var stemLines = String(q.text || '').split(/\r?\n/);
@@ -6183,7 +6184,7 @@ const COLS = 24;
                             }
                         }
                         if (withAns && (q.sol || q.solution)) {
-                            blocks.push(makeP('<b>Lời giải</b>', 'mt99c-p', '', { style: 'text-indent:14pt;' }));
+                            blocks.push(makeP('<b>Lời giải</b>', 'mt99c-p', '', { style: 'text-indent:14pt;', 'data-keep-next': '1' }));
                             String(q.sol || q.solution || '').split(/\r?\n/).forEach(function (sl, li) {
                                 blocks.push(makeP(fmtHtml(sl), 'mt99c-p', qKey + '_sol_' + li, { style: 'text-indent:14pt;' }));
                             });
@@ -6197,24 +6198,32 @@ const COLS = 24;
                 var withAns = (overrideRole || state.viewRole) === 'gv';
                 previewWrap.innerHTML = '';
                 var blocks = buildBlocksArray(withAns);
-                var page = null, pages = [];
-                var maxPageContentPx = 945; // ~250mm thực tế trong khung 297mm đã trừ lề trên/dưới + footer
+                var page = null, contentWrap = null, pages = [];
 
                 function newPage() {
                     var pg = document.createElement('div');
                     pg.className = 'mt99c-a4-page';
+                    var cw = document.createElement('div');
+                    cw.className = 'mt99c-a4-content';
+                    pg.appendChild(cw);
                     previewWrap.appendChild(pg);
                     pages.push(pg);
+                    contentWrap = cw;
                     return pg;
                 }
 
                 page = newPage();
+                var maxPageContentPx = (page.clientHeight > 400) ? Math.round(page.clientHeight * (250 / 297)) : 945;
                 blocks.forEach(function (blk) {
-                    page.appendChild(blk);
-                    if (page.scrollHeight > maxPageContentPx && page.children.length > 1) {
-                        page.removeChild(blk);
+                    contentWrap.appendChild(blk);
+                    if (contentWrap.scrollHeight > maxPageContentPx && contentWrap.children.length > 1) {
+                        var prevEl = blk.previousElementSibling;
+                        var carryPrev = !!(prevEl && prevEl.getAttribute && prevEl.getAttribute('data-keep-next') === '1' && contentWrap.children.length > 2);
+                        contentWrap.removeChild(blk);
+                        if (carryPrev) contentWrap.removeChild(prevEl);
                         page = newPage();
-                        page.appendChild(blk);
+                        if (carryPrev) contentWrap.appendChild(prevEl);
+                        contentWrap.appendChild(blk);
                     }
                 });
 
@@ -6283,8 +6292,17 @@ const COLS = 24;
                     for (var ai = 0; ai < attempts.length; ai++) {
                         var cfg = attempts[ai];
                         var pdf = new window.jspdf.jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4', compress: true });
+                        var waitImgs = function (pgEl) {
+                            var imgs = Array.prototype.slice.call(pgEl.querySelectorAll('img') || []).filter(function (im) { return !im.complete; });
+                            if (!imgs.length) return Promise.resolve();
+                            return Promise.race([
+                                Promise.all(imgs.map(function (im) { return new Promise(function (res) { im.onload = res; im.onerror = res; }); })),
+                                new Promise(function (res) { setTimeout(res, 2500); })
+                            ]);
+                        };
                         for (var pi = 0; pi < pages.length; pi++) {
                             if (pi > 0) pdf.addPage('a4', 'portrait');
+                            await waitImgs(pages[pi]);
                             var canvas = await window.html2canvas(pages[pi], {
                                 scale: cfg.scale,
                                 useCORS: true,

@@ -3291,7 +3291,7 @@
                         var sheetNote = r.missingSheets && r.missingSheets.length
                             ? 'Thiếu trang tính: ' + r.missingSheets.join(', ')
                             : 'Đủ 4 trang tính';
-                        out += '<div style="margin-top:6px;padding:10px 12px;border-radius:10px;background:' + bg + ';font-weight:800;font-size:13px">' + icon + ' Link #' + (idx + 1) + ' (' + roleTag + '): ' + verLabel + ' (' + r.latencyMs + ' ms) • ' + esc(sheetNote) + (isOldPrimary ? ' — <b>Cần cập nhật bản v20.3 mới được ghi Drive!</b>' : '') + '</div>';
+                        out += '<div style="margin-top:6px;padding:10px 12px;border-radius:10px;background:' + bg + ';font-weight:800;font-size:13px">' + icon + ' Link #' + (idx + 1) + ' (' + roleTag + '): ' + verLabel + ' (' + r.latencyMs + ' ms) • ' + esc(sheetNote) + (isOldPrimary ? ' — <b>Cần cập nhật bản mới (v20.5) mới được ghi Drive!</b>' : '') + '</div>';
                         if (idx === 0 && r.driveHealth) {
                             var dh = r.driveHealth;
                             var dhClean = !!dh.clean3Zones;
@@ -3675,8 +3675,8 @@
                     latencyMs: latencyMs,
                     app: data.app || '',
                     version: data.version || '',
-                    gasVersion: data.gasVersion || data.version || '',
-                    oldGasVersion: data.gasVersion !== 'v20.3',
+                    gasVersion: (typeof data.version === 'string' && data.version.indexOf('v20.5') === 0) ? data.version : (data.gasVersion || data.version || ''),
+                    oldGasVersion: !(function (v) { return v === 'v20.3' || v === 'v20.4' || (typeof v === 'string' && v.indexOf('v20.5') === 0); })((typeof data.version === 'string' && data.version.indexOf('v20.5') === 0) ? data.version : (data.gasVersion || data.version || '')),
                     driveHealth: data.driveHealth || null,
                     sheets: sheets,
                     missingSheets: missing
@@ -4145,7 +4145,7 @@
         return (cfg.urls && cfg.urls.length) ? cfg.urls[0] : '';
     }
 
-    var REQUIRED_PRIMARY_GAS_VERSION = 'v20.3';
+    var REQUIRED_PRIMARY_GAS_VERSION = 'v20.5-MT99b';
     var DRIVE_WRITE_ACTIONS = {
         saveLibIndex: true,
         savePubIndex: true,
@@ -4187,7 +4187,7 @@
             if (!r || !r.ok) {
                 return { ok: false, error: (r && r.error) || 'Không kết nối được Link GAS #1.' };
             }
-            var isAcceptedVer = function (v) { return v === REQUIRED_PRIMARY_GAS_VERSION || v === 'v20.4' || (typeof v === 'string' && v.indexOf('v20.5') === 0); };
+            var isAcceptedVer = function (v) { return v === 'v20.3' || v === 'v20.4' || v === REQUIRED_PRIMARY_GAS_VERSION || (typeof v === 'string' && v.indexOf('v20.5') === 0); };
             var ver1Ok = isAcceptedVer(r.gasVersion);
             var ver2Ok = (!url2 || !r2 || !r2.ok) ? true : isAcceptedVer(r2.gasVersion);
             var verOk = ver1Ok && ver2Ok;
