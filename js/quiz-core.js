@@ -6012,7 +6012,7 @@ const COLS = 24;
                 '#mt99c-studio-topbar{background:#0f172a;color:#fff;padding:10px 16px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;border-bottom:1px solid #334155;}',
                 '#mt99c-studio-body{flex:1;min-height:0;display:flex;overflow:hidden;background:#cbd5e1;}',
                 '#mt99c-studio-sidebar{width:340px;max-width:38vw;min-width:270px;background:#fff;border-right:1px solid #cbd5e1;display:flex;flex-direction:column;overflow:hidden;}',
-                '#mt99c-studio-preview-wrap{flex:1;overflow:auto;overflow-anchor:none;padding:20px;display:flex;flex-direction:column;align-items:center;gap:18px;}',
+                '#mt99c-studio-preview-wrap{flex:1;overflow:auto;overflow-anchor:none;scroll-behavior:auto;padding:20px;display:flex;flex-direction:column;align-items:center;gap:18px;}',
                 '#mt99c-dot-controls{overflow-anchor:none;}',
                 '.mt99c-a4-page{width:210mm;min-height:297mm;background:#fff;box-shadow:0 8px 28px rgba(15,23,42,.22);padding:15mm 15mm 18mm 18mm;box-sizing:border-box;position:relative;font-family:"Times New Roman",Times,serif;font-size:13pt;line-height:1.25;color:#000;}',
                 '.mt99c-a4-content{width:100%;display:block;}',
@@ -6368,8 +6368,9 @@ const COLS = 24;
                     if (anchorInView && anchorQKey && previewWrap.querySelector && previewWrap.getBoundingClientRect) {
                         var newAnchor = previewWrap.querySelector('[data-q-anchor="' + anchorQKey + '"]');
                         if (newAnchor && newAnchor.getBoundingClientRect) {
-                            var newRelTop = newAnchor.getBoundingClientRect().top - previewWrap.getBoundingClientRect().top;
-                            targetScroll = prevScroll + (newRelTop - oldRelTop);
+                            var curScroll = previewWrap.scrollTop || 0;
+                            var newAbsTop = (newAnchor.getBoundingClientRect().top - previewWrap.getBoundingClientRect().top) + curScroll;
+                            targetScroll = newAbsTop - oldRelTop;
                         }
                     }
                     var maxScroll = Math.max(0, (previewWrap.scrollHeight || 0) - (previewWrap.clientHeight || 0));
