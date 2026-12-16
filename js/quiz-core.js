@@ -6127,6 +6127,7 @@ const COLS = 24;
                 dotLinesMap: Object.assign({}, savedCfg.dotLinesMap || {}),
                 lineFitMap: Object.assign({}, savedCfg.lineFitMap || {}),
                 pageBreakMap: Object.assign({}, savedCfg.pageBreakMap || {}),
+                autoPageBreakMap: {},
                 busy: false
             };
             var baseName = _safeDocBaseName(topic.subtitle || topic.title || 'De_thi');
@@ -6396,7 +6397,8 @@ const COLS = 24;
                         var stemLines = String(q.text || '').split(/\r?\n/);
                         stemLines.forEach(function (ln, li) {
                             var prefix = li === 0 ? '<span class="mt99c-q-label">Câu ' + q._num + ': </span>' : '';
-                            var attrs = li === 0 ? (qPb ? { 'data-q-anchor': qKey, 'data-page-break': '1' } : { 'data-q-anchor': qKey }) : null;
+                            var pbId = q.id != null ? String(q.id) : qKey;
+                            var attrs = li === 0 ? (qPb ? { 'data-q-anchor': qKey, 'data-pb-id': pbId, 'data-page-break': '1' } : { 'data-q-anchor': qKey, 'data-pb-id': pbId }) : null;
                             blocks.push(makeP(prefix + fmtHtml(ln), 'mt99c-p', qKey + '_stem_' + li, attrs));
                         });
                         if (q._vbaType === 'mc') {
@@ -6501,7 +6503,7 @@ const COLS = 24;
 
                 page = newPage();
                 var pageH = page.clientHeight || 0;
-                var maxBottomPx = (pageH > 400) ? Math.round(pageH * (283 / 297)) : 0;
+                var maxBottomPx = (pageH > 400) ? Math.round(pageH * (280 / 297)) : 0;
                 var maxPageContentPx = (pageH > 400) ? Math.round(pageH * (270 / 297)) : 1020;
                 function isBlockOverflow(blk) {
                     if (contentWrap.children.length <= 1) return false;
@@ -6599,6 +6601,26 @@ const COLS = 24;
                     if (lineFitInfoEl) lineFitInfoEl.textContent = 'Đã tắt tự động (giữ ' + fittedCount + ' đoạn chỉnh tay).';
                 }
 
+                if (!withAns) {
+                    var autoPb = {};
+                    for (var piPb = 1; piPb < pages.length; piPb++) {
+                        var pgPb = pages[piPb];
+                        var cwPb = (pgPb && pgPb.querySelector) ? (pgPb.querySelector('.mt99c-a4-content') || pgPb.firstElementChild) : (pgPb && pgPb.firstElementChild);
+                        var firstBlk = cwPb ? cwPb.firstElementChild : null;
+                        if (firstBlk && firstBlk.getAttribute) {
+                            var clsPb = String(firstBlk.className || '');
+                            var lfPb = firstBlk.getAttribute('data-lf-key') || '';
+                            var qAnc = firstBlk.getAttribute('data-q-anchor') || '';
+                            if (clsPb.indexOf('mt99c-part-title') !== -1 && lfPb.indexOf('part_') === 0) {
+                                autoPb[lfPb] = true;
+                            } else if (qAnc) {
+                                var pbId = firstBlk.getAttribute('data-pb-id') || qAnc;
+                                autoPb[pbId] = true;
+                            }
+                        }
+                    }
+                    state.autoPageBreakMap = autoPb;
+                }
                 var totalP = pages.length;
                 var shortExamTitle = String(topic.subtitle || topic.title || 'Đề thi').trim();
                 if (shortExamTitle.length > 48) shortExamTitle = shortExamTitle.slice(0, 45) + '...';
@@ -6634,18 +6656,27 @@ const COLS = 24;
             }
 
             async function generateDocxPair() {
-                var opt = {
-                    base: baseName,
-                    dotLinesMap: Object.assign({}, state.dotLinesMap),
-                    lineFitMap: Object.assign({}, state.lineFitMap),
-                    pageBreakMap: Object.assign({}, state.pageBreakMap)
-                };
-                return await window.CODE93Mix.bankVbaWord(topic.questions || [], {
-                    subject: topic.subject || 'Hóa học',
-                    grade: topic.grade || 'Lớp 12',
-                    exam: topic.subtitle || topic.title || 'Đề thi',
-                    fmt: 'mathtype'
-                }, opt);
+                var prevRole = state.viewRole;
+                if (prevRole !== 'hs' || !state.autoPageBreakMap) {
+                    renderPreviewPages('hs');
+                }
+                var mergedPb = Object.assign({}, state.autoPageBreakMap || {}, state.pageBreakMap || {});
+                try {
+                    var opt = {
+                        base: baseName,
+                        dotLinesMap: Object.assign({}, state.dotLinesMap),
+                        lineFitMap: Object.assign({}, state.lineFitMap),
+                        pageBreakMap: mergedPb
+                    };
+                    return await window.CODE93Mix.bankVbaWord(topic.questions || [], {
+                        subject: topic.subject || 'Hóa học',
+                        grade: topic.grade || 'Lớp 12',
+                        exam: topic.subtitle || topic.title || 'Đề thi',
+                        fmt: 'mathtype'
+                    }, opt);
+                } finally {
+                    if (prevRole !== 'hs') renderPreviewPages(prevRole);
+                }
             }
 
             async function generateStudentPdfBlob() {
