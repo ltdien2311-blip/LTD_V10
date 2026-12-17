@@ -17032,7 +17032,7 @@ const COLS = 24;
                 tableHtml = `<div class="cm-card p-8 text-center text-sm font-bold text-slate-500">Không có cột đề nào đang được chọn hiển thị. Bấm <b>📋 Chọn đề</b> hoặc <b>↺ Mặc định</b> để hiện lại.</div>`;
             } else {
                 const asg = st.visibleAsg;
-                const head = asg.map(a => `<th class="text-center" style="min-width:110px" title="${_escHtml(cmTopicTitle(a))}"><div class="truncate" style="max-width:150px">${_escHtml(cmTopicTitle(a))}</div><div class="normal-case font-bold text-slate-400" style="font-size:10px">${a.dueAt ? 'Hạn ' + cmFmtDate(a.dueAt) : ''}</div></th>`).join('');
+                const head = asg.map(a => `<th class="text-center" style="min-width:110px" title="${_escHtml(cmTopicTitle(a))}"><div class="flex items-center justify-center gap-1"><div class="truncate" style="max-width:130px">${_escHtml(cmTopicTitle(a))}</div><button type="button" class="text-[11px] opacity-70 hover:opacity-100 cursor-pointer" title="Xem thống kê câu sai đề này" onclick="cmStatsFor('${_escHtml(String(a.id).replace(/'/g, "\\'"))}')">🔍</button></div><div class="normal-case font-bold text-slate-400" style="font-size:10px">${a.dueAt ? 'Hạn ' + cmFmtDate(a.dueAt) : ''}</div></th>`).join('');
                 const rows = st.rows.length ? st.rows.map((row, i) => {
                     const s = row.s;
                     const cells = row.cells.map((b, k) => {
@@ -17160,13 +17160,288 @@ const COLS = 24;
             const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(['\ufeff' + doc], { type: 'application/vnd.ms-excel;charset=utf-8' })); a.download = fn + '.xls'; document.body.appendChild(a); a.click(); document.body.removeChild(a);
         }
 
-        // ---------- Tab: Thống kê ----------
+        // ---------- Tab: Thống kê + [MT-101b] Phân tích câu sai chuẩn GDPT 2018 & Tạo đề sửa lỗi ----------
+        let cmWrongCtx = '';
+        let cmWrongSel = {};
+        let cmWrongExpanded = {};
+
+        function _cmEnsureWrongCtx(clsId, assignId) {
+            const k = String(clsId || '') + '|' + String(assignId || '');
+            if (cmWrongCtx !== k) {
+                cmWrongCtx = k;
+                cmWrongSel = {};
+                cmWrongExpanded = {};
+            }
+        }
+        function _cmQType(q) {
+            const t = String((q && q.type) || '').toLowerCase();
+            if (t === 'tf' || t === 'sa' || t === 'es') return t;
+            return 'mc';
+        }
+        function _cmQNorm(s) {
+            return String(s == null ? '' : s)
+                .replace(/@@[A-Z]+_[^@]*@@/g, ' ')
+                .replace(/<[^>]*>/g, ' ')
+                .replace(/\s+/g, ' ')
+                .trim()
+                .toLowerCase();
+        }
+        function _cmQPreview(q) {
+            let s = String((q && q.text) || '');
+            s = s.replace(/@@IMG_[^@]*@@/g, ' [ảnh] ')
+                 .replace(/@@TBL_[^@]*@@/g, ' [bảng] ')
+                 .replace(/@@[A-Z]+_[^@]*@@/g, ' ')
+                 .replace(/<[^>]*>/g, ' ')
+                 .replace(/\s+/g, ' ')
+                 .trim();
+            if (s.length > 140) s = s.slice(0, 137) + '...';
+            return s || '(Nội dung hình ảnh / bảng)';
+        }
+        function _cmActiveTfIdxs(q) {
+            const opts = Array.isArray(q && q.options) ? q.options.slice(0, 4) : [];
+            const real = opts.map((o, idx) => {
+                const tx = String((o && o.text) || '').trim();
+                return (tx && tx !== '...') ? idx : -1;
+            }).filter(idx => idx >= 0);
+            return real.length ? real : [0, 1, 2, 3];
+        }
+        function cmAnalyzeWrongQuestions(cls, a) {
+            const buckets = {};
+            const order = [];
+            let validN = 0, noDetailN = 0;
+            const partLabel = { mc: 'Phần I', tf: 'Phần II', sa: 'Phần III', es: 'Tự luận' };
+
+            (cls.students || []).forEach(s => {
+                const b = cmBestResult(cls, s, a);
+                if (!b || !b.r) return;
+                let d = b.r.detail;
+                if (Array.isArray(d)) d = _rdLegacyToV2(d);
+                if (!d || !Array.isArray(d.qs) || !d.qs.length) {
+                    noDetailN++;
+                    return;
+                }
+                validN++;
+                const ansMap = d.ans || {};
+                d.qs.forEach((q, qIdx) => {
+                    if (!q) return;
+                    const t = _cmQType(q);
+                    if (t === 'es') return;
+                    const key = (q.id != null && String(q.id).trim() !== '')
+                        ? ('id:' + String(q.id))
+                        : ('tx:' + _cmQNorm(q.text));
+                    if (!buckets[key]) {
+                        buckets[key] = {
+                            key,
+                            qid: q.id != null ? String(q.id) : null,
+                            type: t,
+                            part: partLabel[t] || 'Phần I',
+                            orderNum: qIdx + 1,
+                            sampleQ: q,
+                            preview: _cmQPreview(q),
+                            wrongCount: 0,
+                            blankCount: 0,
+                            seenCount: 0,
+                            wrongStudents: [],
+                            distractors: {},
+                            tfStat: [0, 0, 0, 0].map(() => ({ wrong: 0, blank: 0, total: 0 })),
+                            activeTfIdxs: t === 'tf' ? _cmActiveTfIdxs(q) : []
+                        };
+                        order.push(key);
+                    }
+                    const bk = buckets[key];
+                    bk.seenCount++;
+                    const ua = ansMap[q.id];
+
+                    if (t === 'tf') {
+                        const active = _cmActiveTfIdxs(q);
+                        bk.activeTfIdxs = active;
+                        const tfKey = Array.isArray(q.tfAnswers) ? q.tfAnswers : [];
+                        const vals = (ua && Array.isArray(ua.values)) ? ua.values : [];
+                        let answeredAny = false, okCount = 0;
+                        active.forEach(j => {
+                            bk.tfStat[j].total++;
+                            const v = vals[j];
+                            if (v === true || v === false) {
+                                answeredAny = true;
+                                if (v === !!tfKey[j]) okCount++;
+                                else bk.tfStat[j].wrong++;
+                            } else {
+                                bk.tfStat[j].blank++;
+                            }
+                        });
+                        if (!answeredAny) {
+                            bk.blankCount++;
+                        } else if (okCount < active.length) {
+                            bk.wrongCount++;
+                            bk.wrongStudents.push(s.name);
+                        }
+                    } else if (t === 'sa') {
+                        const rawVal = (ua && ua.value != null) ? String(ua.value).trim() : '';
+                        if (!rawVal) {
+                            bk.blankCount++;
+                        } else {
+                            const ok = (typeof ua.isCorrect === 'boolean') ? ua.isCorrect : shortAnswerMatches(rawVal, q.shortAnswer);
+                            if (!ok) {
+                                bk.wrongCount++;
+                                bk.wrongStudents.push(s.name);
+                                bk.distractors[rawVal] = (bk.distractors[rawVal] || 0) + 1;
+                            }
+                        }
+                    } else {
+                        const sel = ua && ua.selectedLetter ? String(ua.selectedLetter).trim().toLowerCase() : '';
+                        if (!sel) {
+                            bk.blankCount++;
+                        } else {
+                            const corr = q.correct ? String(q.correct).trim().toLowerCase() : '';
+                            const ok = (typeof ua.isCorrect === 'boolean') ? ua.isCorrect : (corr && sel === corr);
+                            if (!ok) {
+                                bk.wrongCount++;
+                                bk.wrongStudents.push(s.name);
+                                const optObj = (q.options || []).find(o => o && String(o.letter || '').trim().toLowerCase() === sel);
+                                const optText = optObj && optObj.text ? String(optObj.text).replace(/@@IMG_[^@]*@@/g, '[ảnh]').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim() : sel.toUpperCase();
+                                const dKey = optText.length > 60 ? optText.slice(0, 57) + '...' : optText;
+                                bk.distractors[dKey] = (bk.distractors[dKey] || 0) + 1;
+                            }
+                        }
+                    }
+                });
+            });
+
+            const items = order.map(k => {
+                const bk = buckets[k];
+                const denom = bk.seenCount || validN || 1;
+                bk.wrongRate = Math.round((bk.wrongCount / denom) * 100);
+                bk.blankRate = Math.round((bk.blankCount / denom) * 100);
+                bk.topDistractor = '';
+                const dEntries = Object.entries(bk.distractors).sort((x, y) => y[1] - x[1]);
+                if (dEntries.length) bk.topDistractor = dEntries[0][0] + ' (' + dEntries[0][1] + ')';
+                if (bk.type === 'tf') {
+                    const tfParts = bk.activeTfIdxs.map(j => {
+                        const st = bk.tfStat[j];
+                        const pct = st.total ? Math.round((st.wrong / st.total) * 100) : 0;
+                        return { label: 'abcd'[j], pct, wrong: st.wrong, blank: st.blank };
+                    }).filter(x => x.wrong > 0 || x.blank > 0);
+                    bk.tfSummary = tfParts.map(x => 'ý ' + x.label + ': ' + x.pct + '% sai').join(', ');
+                } else {
+                    bk.tfSummary = '';
+                }
+                return bk;
+            });
+
+            items.sort((x, y) => (y.wrongRate - x.wrongRate) || (y.blankRate - x.blankRate) || (x.orderNum - y.orderNum));
+            return { items, validN, noDetailN };
+        }
+
+        function cmWrongPickToggle(key, checked) {
+            if (checked) cmWrongSel[key] = true;
+            else delete cmWrongSel[key];
+            cmRender();
+        }
+        function cmWrongPickQuick(mode) {
+            const cls = cmGetClass(cmClassId); if (!cls) return;
+            const a = cmEffectiveAssignments(cls).find(x => x.id === cmStatsAssignId); if (!a) return;
+            _cmEnsureWrongCtx(cls.id, a.id);
+            const res = cmAnalyzeWrongQuestions(cls, a);
+            cmWrongSel = {};
+            if (mode === 'ge50') {
+                res.items.forEach(it => { if (it.wrongRate >= 50) cmWrongSel[it.key] = true; });
+            } else if (mode === 'top5') {
+                res.items.filter(it => it.wrongCount > 0).slice(0, 5).forEach(it => { cmWrongSel[it.key] = true; });
+            }
+            cmRender();
+        }
+        function cmWrongToggleStudents(key) {
+            if (cmWrongExpanded[key]) delete cmWrongExpanded[key];
+            else cmWrongExpanded[key] = true;
+            cmRender();
+        }
+        function cmCreateRemedialTopic(clsId, assignId) {
+            const cls = cmGetClass(clsId); if (!cls) return;
+            const a = cmEffectiveAssignments(cls).find(x => x.id === assignId); if (!a) return;
+            _cmEnsureWrongCtx(cls.id, a.id);
+            const selKeys = Object.keys(cmWrongSel).filter(k => cmWrongSel[k]);
+            if (!selKeys.length) {
+                showModal('Chưa chọn câu hỏi', 'Hãy tích chọn ít nhất 1 câu sai (hoặc bấm "Sai ≥ 50%" / "Top 5 sai nhất") trước khi tạo đề sửa lỗi.', 'info');
+                return;
+            }
+            const res = cmAnalyzeWrongQuestions(cls, a);
+            const origTopic = cmTopicOf(a);
+            const usingSnapshot = !origTopic;
+            const pool = origTopic && Array.isArray(origTopic.questions) ? origTopic.questions : res.items.map(it => it.sampleQ);
+
+            const picked = [];
+            const pickedIds = new Set();
+            const pickedGids = new Set();
+
+            const matchQuestion = (q, bk) => {
+                if (!q) return false;
+                if (bk.qid !== null && q.id != null && String(q.id) === bk.qid) return true;
+                return _cmQNorm(q.text) === _cmQNorm(bk.sampleQ && bk.sampleQ.text);
+            };
+
+            selKeys.forEach(k => {
+                const bk = res.items.find(it => it.key === k);
+                if (!bk) return;
+                const found = pool.find(q => matchQuestion(q, bk)) || bk.sampleQ;
+                if (found && found.gid != null && String(found.gid).trim() !== '') pickedGids.add(String(found.gid));
+                if (found) {
+                    const fk = found.id != null ? 'id:' + String(found.id) : 'tx:' + _cmQNorm(found.text);
+                    if (!pickedIds.has(fk)) { pickedIds.add(fk); picked.push(JSON.parse(JSON.stringify(found))); }
+                }
+            });
+
+            // Gom trọn câu chùm (gid) để đề sửa lỗi không bị cụt ngữ cảnh
+            if (pickedGids.size) {
+                pool.forEach(q => {
+                    if (!q || q.gid == null || !pickedGids.has(String(q.gid))) return;
+                    const fk = q.id != null ? 'id:' + String(q.id) : 'tx:' + _cmQNorm(q.text);
+                    if (!pickedIds.has(fk)) { pickedIds.add(fk); picked.push(JSON.parse(JSON.stringify(q))); }
+                });
+            }
+
+            const nowTs = Date.now();
+            const newId = 'topic_fix_' + nowTs + '_' + Math.random().toString(36).slice(2, 6);
+            const titleBase = cmTopicTitle(a);
+            const newSubtitle = '[Sửa lỗi - ' + String(cls.name || 'Lớp') + '] ' + titleBase;
+            const newTopic = {
+                id: newId,
+                title: (origTopic && origTopic.title) ? origTopic.title : titleBase,
+                subtitle: newSubtitle,
+                subject: (origTopic && origTopic.subject) ? origTopic.subject : 'Hóa học',
+                grade: (origTopic && origTopic.grade) ? origTopic.grade : '',
+                secretMessage: '',
+                timeLimit: Math.max(10, picked.length * 2),
+                presetKey: (origTopic && origTopic.presetKey) ? origTopic.presetKey : undefined,
+                questions: picked,
+                scoring: (origTopic && origTopic.scoring) ? JSON.parse(JSON.stringify(origTopic.scoring)) : null,
+                shuffle: (origTopic && origTopic.shuffle) ? JSON.parse(JSON.stringify(origTopic.shuffle)) : { questions: false, options: false },
+                isPublished: false,
+                folderId: (origTopic && origTopic.folderId) ? origTopic.folderId : null,
+                date: new Date().toLocaleDateString('vi-VN'),
+                updatedAt: nowTs
+            };
+
+            if (window.LTDLibBridge && typeof window.LTDLibBridge.upsertTopic === 'function') {
+                window.LTDLibBridge.upsertTopic(newTopic);
+            } else {
+                savedTopics.push(newTopic);
+                try { if (typeof markTopicLocallyModified === 'function') markTopicLocallyModified(newId); } catch (e) {}
+                try { if (typeof saveToStorage === 'function') saveToStorage(); } catch (e) {}
+                try { if (typeof renderLibraryList === 'function') renderLibraryList(); } catch (e) {}
+            }
+
+            const warn = usingSnapshot ? '\n(Lưu ý: đề gốc đã xóa khỏi Thư viện nên đề sửa lỗi được dựng từ bản chụp bài làm — thầy kiểm tra lại lời giải trước khi giao nhé.)' : '';
+            showModal('Đã tạo đề sửa lỗi', 'Đã lưu đề "' + newSubtitle + '" (' + picked.length + ' câu) vào Thư viện. Thầy có thể dùng ngay để Giao bài, In Word/PDF Studio hoặc Chơi trực tiếp.' + warn, 'success');
+        }
+
         function cmStatsHtml(cls) {
             const _effStats = cmSortedAssignments(cls);
             if (!_effStats.length) return '<div class="cm-card p-8 text-center text-sm font-bold text-slate-500">Chưa có bài làm hay đề giao nào để thống kê.</div>';
             const list = cmSortedAssignments(cls);
             if (!cmStatsAssignId || !list.some(a => a.id === cmStatsAssignId)) cmStatsAssignId = list[0].id;
             const a = list.find(x => x.id === cmStatsAssignId);
+            _cmEnsureWrongCtx(cls.id, a.id);
+
             const rows = cls.students.map(s => ({ s, b: cmBestResult(cls, s, a) }));
             const done = rows.filter(x => x.b);
             const scored = done.filter(x => x.b.val !== null).map(x => x.b.val);
@@ -17182,6 +17457,51 @@ const COLS = 24;
             const missing = rows.filter(x => !x.b).map(x => x.s.name);
             const top = done.filter(x => x.b.val !== null).sort((p, q) => q.b.val - p.b.val).slice(0, 5);
             const selOpts = list.map(x => `<option value="${x.id}" ${x.id === a.id ? 'selected' : ''}>${_escHtml(cmTopicTitle(x))}</option>`).join('');
+
+            // [MT-101b] Bảng duy nhất: Câu sai nhiều nhất & Tạo đề sửa lỗi 1 chạm
+            const wa = cmAnalyzeWrongQuestions(cls, a);
+            const selCount = Object.keys(cmWrongSel).filter(k => cmWrongSel[k]).length;
+            const noDetNote = wa.noDetailN > 0
+                ? `<div class="text-xs font-bold text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 mb-3">ℹ Có ${wa.noDetailN} bài cũ (hoặc buổi Chơi trực tiếp trước đây) chưa lưu chi tiết từng câu, không tính vào tỉ lệ sai.</div>`
+                : '';
+            const wrongRowsHtml = wa.items.map(it => {
+                const chk = Boolean(cmWrongSel[it.key]);
+                const exp = Boolean(cmWrongExpanded[it.key]);
+                const rateCls = it.wrongRate >= 50 ? 'bg-red-100 text-red-700' : it.wrongRate >= 30 ? 'bg-amber-100 text-amber-800' : 'bg-slate-100 text-slate-600';
+                const detailTxt = it.type === 'tf'
+                    ? (it.tfSummary ? _escHtml(it.tfSummary) : '<span class="text-slate-400">—</span>')
+                    : (it.topDistractor ? _escHtml(it.topDistractor) : '<span class="text-slate-400">—</span>');
+                const safeKey = _escHtml(it.key.replace(/'/g, "\\'"));
+                const stuCell = it.wrongStudents.length
+                    ? `<button type="button" class="text-xs font-bold text-indigo-700 hover:underline cursor-pointer" onclick="cmWrongToggleStudents('${safeKey}')">${it.wrongStudents.length} HS ${exp ? '▴' : '▾'}</button>${exp ? `<div class="mt-1 flex flex-wrap gap-1">${it.wrongStudents.map(n => `<span class="cm-chip bg-red-50 text-red-600" style="font-size:11px;padding:1px 6px">${_escHtml(n)}</span>`).join('')}</div>` : ''}`
+                    : '<span class="text-xs text-slate-400">0</span>';
+                return `<tr>
+                    <td class="text-center"><input type="checkbox" class="cursor-pointer" ${chk ? 'checked' : ''} onchange="cmWrongPickToggle('${safeKey}', this.checked)"></td>
+                    <td class="whitespace-nowrap text-xs font-black text-slate-700">Câu ${it.orderNum}<div class="text-[10px] font-bold text-slate-400">${_escHtml(it.part)}</div></td>
+                    <td class="text-xs font-semibold text-slate-700" style="min-width:200px;max-width:340px">${_escHtml(it.preview)}</td>
+                    <td class="text-center whitespace-nowrap"><span class="cm-chip ${rateCls}">${it.wrongCount}/${it.seenCount || wa.validN} (${it.wrongRate}%)</span>${it.blankCount ? `<div class="text-[10px] font-bold text-slate-400 mt-0.5">Bỏ trống: ${it.blankCount}</div>` : ''}</td>
+                    <td class="text-xs font-bold text-slate-600" style="min-width:150px">${detailTxt}</td>
+                    <td class="text-center">${stuCell}</td>
+                </tr>`;
+            }).join('');
+
+            const wrongCardHtml = `<div class="cm-card p-4 mt-4">
+                <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+                    <div>
+                        <div class="text-sm font-black text-teal-800 uppercase">Câu sai nhiều nhất &amp; Tạo đề sửa lỗi</div>
+                        <div class="text-xs font-bold text-slate-500">Tính trên ${wa.validN} bài có chi tiết (mỗi học sinh 1 bài đại diện theo chế độ điểm đang chọn)</div>
+                    </div>
+                    <div class="flex flex-wrap items-center gap-1.5">
+                        <button type="button" class="cm-btn bg-white text-slate-700 border-slate-300" style="font-size:12px;padding:5px 10px" onclick="cmWrongPickQuick('ge50')">Sai ≥ 50%</button>
+                        <button type="button" class="cm-btn bg-white text-slate-700 border-slate-300" style="font-size:12px;padding:5px 10px" onclick="cmWrongPickQuick('top5')">Top 5 sai nhất</button>
+                        <button type="button" class="cm-btn bg-white text-slate-600 border-slate-300" style="font-size:12px;padding:5px 10px" onclick="cmWrongPickQuick('none')">Bỏ chọn</button>
+                        <button type="button" class="cm-btn bg-teal-600 text-white border-teal-600" style="font-size:12px;padding:6px 12px" onclick="cmCreateRemedialTopic('${_escHtml(String(cls.id).replace(/'/g, "\\'"))}','${_escHtml(String(a.id).replace(/'/g, "\\'"))}')">✨ Tạo đề sửa lỗi (${selCount} câu)</button>
+                    </div>
+                </div>
+                ${noDetNote}
+                ${wa.items.length ? `<div class="overflow-x-auto"><table class="cm-table"><thead><tr><th class="text-center" style="width:36px">Chọn</th><th>Câu / Phần</th><th>Nội dung tóm tắt</th><th class="text-center">Sai / Tổng (%)</th><th>Nhiễu / Ý sai (a–d)</th><th class="text-center">HS sai</th></tr></thead><tbody>${wrongRowsHtml}</tbody></table></div>` : `<div class="text-sm font-bold text-slate-400 text-center py-4">${wa.validN ? 'Không có dữ liệu câu hỏi trắc nghiệm / đúng-sai / trả lời ngắn để phân tích.' : 'Chưa có bài làm nào lưu chi tiết từng câu cho đề này.'}</div>`}
+            </div>`;
+
             return `<div class="flex flex-wrap items-center gap-2 mb-4"><label class="text-xs font-black text-slate-600 uppercase">Chọn đề:</label>
                     <select class="cm-inp cursor-pointer" onchange="cmStatsFor(this.value)">${selOpts}</select>
                     ${a.dueAt ? `<span class="cm-chip ${Date.now() > a.dueAt ? 'bg-red-100 text-red-700' : 'bg-green-100 text-green-800'}">Hạn nộp: ${cmFmtDate(a.dueAt)}</span>` : ''}</div>
@@ -17200,11 +17520,11 @@ const COLS = 24;
                         ${missing.length ? `<button type="button" class="cm-btn bg-amber-50 text-amber-700 border-amber-300" onclick="cmCopyReminder()">📋 Sao chép lời nhắc</button>` : ''}</div>
                         ${missing.length ? `<div class="flex flex-wrap gap-1.5">${missing.map(n => `<span class="cm-chip bg-red-50 text-red-600" style="font-size:13px">${_escHtml(n)}</span>`).join('')}</div>` : '<div class="text-sm font-black text-green-700">🎉 Cả lớp đã nộp bài!</div>'}
                     </div>
-                </div>`;
+                </div>${wrongCardHtml}`;
         }
         function cmCopyReminder() {
             const cls = cmGetClass(cmClassId); if (!cls) return;
-            const a = cls.assignments.find(x => x.id === cmStatsAssignId); if (!a) return;
+            const a = cmEffectiveAssignments(cls).find(x => x.id === cmStatsAssignId); if (!a) return;
             const missing = cls.students.filter(s => !cmBestResult(cls, s, a)).map(s => s.name);
             const txt = `Nhắc lớp ${cls.name}: các em sau chưa nộp bài "${cmTopicTitle(a)}"${a.dueAt ? ` (hạn ${cmFmtDate(a.dueAt)})` : ''}: ${missing.join(', ')}. Các em vào link thầy/cô đã gửi, nhập đúng Họ tên và lớp ${cls.name} rồi làm bài nhé!`;
             copyTextToClipboard(txt);

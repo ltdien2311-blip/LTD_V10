@@ -452,9 +452,84 @@
         return fmt(b.raw);
     }
 
+    function normQType(q) {
+        const raw = (q && q.type != null) ? String(q.type).trim().toLowerCase() : 'mc';
+        return (raw === 'mc' || raw === 'tf' || raw === 'sa' || raw === 'es') ? raw : 'mc';
+    }
+
+    // [MT-102] Tách đoạn câu Tự luận (es) an toàn: không cắt đôi công thức LaTeX nhiều dòng & không cắt số thập phân
+    function splitEssayParts(tr) {
+        const text = String(tr || '').trim();
+        if (!text) return [];
+        const lines = [];
+        let buf = '';
+        let inDoubleDollar = false;
+        let inBracketMath = false;
+        let envDepth = 0;
+        let i = 0;
+        while (i < text.length) {
+            if (!inBracketMath && text[i] === '$' && text[i + 1] === '$' && (i === 0 || text[i - 1] !== '\\')) {
+                inDoubleDollar = !inDoubleDollar;
+                buf += '$$';
+                i += 2;
+                continue;
+            }
+            if (!inDoubleDollar && text[i] === '\\' && text[i + 1] === '[') {
+                inBracketMath = true;
+                buf += '\\[';
+                i += 2;
+                continue;
+            }
+            if (inBracketMath && text[i] === '\\' && text[i + 1] === ']') {
+                inBracketMath = false;
+                buf += '\\]';
+                i += 2;
+                continue;
+            }
+            if (text.startsWith('\\begin{', i)) {
+                envDepth++;
+                buf += '\\begin{';
+                i += 7;
+                continue;
+            }
+            if (text.startsWith('\\end{', i) && envDepth > 0) {
+                envDepth--;
+                buf += '\\end{';
+                i += 5;
+                continue;
+            }
+            if (text[i] === '\n' && !inDoubleDollar && !inBracketMath && envDepth === 0) {
+                if (buf.trim()) lines.push(buf.trim());
+                buf = '';
+                i += 1;
+                continue;
+            }
+            buf += text[i];
+            i += 1;
+        }
+        if (buf.trim()) lines.push(buf.trim());
+        if (lines.length >= 2) return lines;
+
+        // Nếu chỉ có 1 dòng dài chứa các ý nhỏ a), b), c) thì tách trước nhãn ý (ngoài khối LaTeX)
+        const single = lines[0] || text;
+        if (single.length > 100 && !single.includes('$$') && !single.includes('\\begin{')) {
+            const subParts = single.split(/(?=\s+(?:[a-f]|\d+)\)\s+)/).map(s => s.trim()).filter(Boolean);
+            if (subParts.length >= 2) return subParts;
+            // Nếu 1 đoạn văn dài > 160 ký tự không có ý nhỏ: tách sau . ! ? theo sau bởi khoảng trắng + chữ in hoa (tránh cắt 0.1 M, 2.479 L)
+            if (single.length > 160) {
+                const sents = single.split(/(?<=[.!?])\s+(?=[A-ZÀ-Ỹ])/).map(s => s.trim()).filter(Boolean);
+                if (sents.length >= 2) {
+                    const mid = Math.ceil(sents.length / 2);
+                    return [sents.slice(0, mid).join(' ').trim(), sents.slice(mid).join(' ').trim()].filter(Boolean);
+                }
+            }
+        }
+        return [single];
+    }
+
     function buildRawBlocks(q, localNum) {
         const blocks = [];
-        const t = (q && q.type) || 'mc';
+        const t = normQType(q);
         const label = `${q && q.gm ? 'Question' : 'Câu'} ${localNum}.`;
         const raw = String((q && q.text) || '');
 
@@ -484,6 +559,19 @@
                             b2.html = buildBlockHtml(b2);
                             blocks.push(b2);
                         }
+                        return;
+                    }
+                }
+                if (t === 'es') {
+                    const esParts = splitEssayParts(tr);
+                    if (esParts.length >= 2) {
+                        esParts.forEach((part, pi) => {
+                            const prefixLabel = !usedLabel ? label : '';
+                            usedLabel = true;
+                            const bp = { id: `b_stem_${si}_${pi}`, kind: 'stem', raw: part, prefixLabel, weight: part.length, mathScale: 100 };
+                            bp.html = buildBlockHtml(bp);
+                            blocks.push(bp);
+                        });
                         return;
                     }
                 }
@@ -543,10 +631,10 @@
     function getLayout(idx) {
         if (state.layouts[idx]) return state.layouts[idx];
         const q = state.questions[idx];
-        const t = (q && q.type) || 'mc';
+        const t = normQType(q);
         let localNum = 0;
         for (let i = 0; i <= idx; i++) {
-            if (((state.questions[i] && state.questions[i].type) || 'mc') === t) localNum++;
+            if (normQType(state.questions[i]) === t) localNum++;
         }
         const blocks = buildRawBlocks(q, localNum);
         state.layouts[idx] = autoBalanceBlocks(blocks, t);
@@ -556,23 +644,26 @@
     function renderPills() {
         const host = document.getElementById('obs-q-pills');
         if (!host) return;
-        const groups = { mc: [], tf: [], sa: [] };
+        const groups = { mc: [], tf: [], sa: [], es: [] };
         state.questions.forEach((q, i) => {
-            const t = (q && q.type) || 'mc';
+            const t = normQType(q);
             (groups[t] || groups.mc).push({ idx: i, num: (groups[t] || groups.mc).length + 1 });
         });
-        const labels = { mc: 'Phần I · TNKQ', tf: 'Phần II · Đúng/Sai', sa: 'Phần III · Trả lời ngắn' };
-        host.innerHTML = ['mc', 'tf', 'sa'].filter(t => groups[t].length).map(t => {
+        const partNames = { mc: 'TNKQ', tf: 'Đúng/Sai', sa: 'Trả lời ngắn', es: 'Tự luận' };
+        const romans = ['I', 'II', 'III', 'IV'];
+        const activeTypes = ['mc', 'tf', 'sa', 'es'].filter(t => groups[t].length);
+        host.innerHTML = activeTypes.map((t, activeIdx) => {
+            const label = `Phần ${romans[activeIdx] || (activeIdx + 1)} · ${partNames[t]}`;
             const btns = groups[t].map(it =>
                 `<button type="button" class="obs-q-pill ${it.idx === state.idx ? 'active' : ''}" onclick="OBS_V7.go(${it.idx})">${it.num}</button>`
             ).join('');
-            return `<div><div class="obs-q-grp-lbl">${labels[t]}</div><div class="obs-q-grid">${btns}</div></div>`;
+            return `<div><div class="obs-q-grp-lbl">${label}</div><div class="obs-q-grid">${btns}</div></div>`;
         }).join('');
     }
 
     function applyAnswerStyle(b, bodyHtml, q) {
         if (!state.cfg.showAnswer || !q || b.kind !== 'opt') return bodyHtml;
-        const t = q.type || 'mc';
+        const t = normQType(q);
         const isHit = (t === 'mc' && q.correct && b.optLetter === q.correct) ||
                       (t === 'tf' && Array.isArray(q.tfAnswers) && q.tfAnswers[b.optIndex] === true);
         if (isHit) {
@@ -602,7 +693,7 @@
             </div>`;
         }).join('');
 
-        if (isLeftCol && state.cfg.showAnswer && q && q.type === 'sa' && q.shortAnswer !== undefined && String(q.shortAnswer).trim() !== '') {
+        if (isLeftCol && state.cfg.showAnswer && q && normQType(q) === 'sa' && q.shortAnswer !== undefined && String(q.shortAnswer).trim() !== '') {
             htmlStr += `<div class="obs-sa-ans-line">Đáp án:<span class="obs-sa-ans-val">${_escHtml(String(q.shortAnswer).trim())}</span></div>`;
         }
         el.innerHTML = htmlStr;
@@ -1535,8 +1626,8 @@
         loadCfg();
         state.topic = topic;
         const rawQs = Array.isArray(topic.questions) ? topic.questions.slice() : [];
-        const order = { mc: 0, tf: 1, sa: 2 };
-        state.questions = topic.isMinMapDeck ? rawQs : rawQs.sort((a, b) => (order[a.type] ?? 0) - (order[b.type] ?? 0));
+        const order = { mc: 0, tf: 1, sa: 2, es: 3 };
+        state.questions = topic.isMinMapDeck ? rawQs : rawQs.sort((a, b) => (order[normQType(a)] ?? 0) - (order[normQType(b)] ?? 0));
         state.idx = 0;
         state.layouts = {};
         state.history = {};
