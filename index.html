@@ -257,7 +257,7 @@
     <script defer="" src="https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js"></script>
     <script defer="" src="https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.5.4/peerjs.min.js"></script>
     <script defer="" src="https://cdn.jsdelivr.net/npm/canvas-confetti@1.6.0/dist/confetti.browser.min.js"></script>
-    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css" crossorigin="anonymous">
     <script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js"></script>
     <!-- CODE114: (1) Trộn đề thi - file Word: các ý (a) (b) (c) (d) / (1) (2) (3)... của Phần I (VD câu "Số phát biểu đúng là"), Phần II, Phần III (VD câu 4, câu 6) tự thụt vào ~0,5 cm so với chữ "Câu n." đúng mẫu đề của Bộ GD&ĐT; (2) đáp án Phần I tự chia 1 dòng (4 cột) / 2 dòng (2 cột) / 4 dòng (1 cột) theo độ rộng thật của từng đáp án (kể cả công thức, chỉ số hóa học, hình ảnh); (3) GitHub Pages: tự tải dự phòng KaTeX / XLSX / QR / PeerJS / confetti từ CDN khác khi CDN chính bị chặn. -->
     <script>
@@ -274,7 +274,7 @@
             FB.forEach(function (f) { if (!window[f[0]]) { try { window.__code98LoadLib(f[0], f[1]).catch(function () {}); } catch (e) {} } });
             if (!window.katex && !document.querySelector('link[data-kx-fb]')) {
                 var l = document.createElement('link'); l.rel = 'stylesheet'; l.setAttribute('data-kx-fb', '1');
-                l.href = 'https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.css'; document.head.appendChild(l);
+                l.href = 'https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.css'; l.crossOrigin = 'anonymous'; document.head.appendChild(l);
             }
         }
         window.addEventListener('load', function () { setTimeout(check, 1200); });
@@ -2016,7 +2016,7 @@ body, button, input, select, textarea { font-family: 'UTM HelvetIns', 'Roboto', 
     
     
     <script src="js/essay.js?v=mt83"></script>
-    <script src="js/quiz-core.js?v=mt99n"></script>
+    <script src="js/quiz-core.js?v=mt99r"></script>
     <script>
         // [CODE28] Điện thoại: thu gọn mục chia điểm mặc định để thấy câu hỏi ngay (bấm tiêu đề để mở rộng)
         (function(){

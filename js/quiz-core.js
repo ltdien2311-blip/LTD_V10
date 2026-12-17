@@ -6081,7 +6081,7 @@ const COLS = 24;
                 '  body.mt99c-printing-studio #mt99c-studio-topbar, body.mt99c-printing-studio #mt99c-studio-sidebar { display:none !important; }',
                 '  body.mt99c-printing-studio #mt99c-studio-body { display:block !important;overflow:visible !important;background:#fff !important; }',
                 '  body.mt99c-printing-studio #mt99c-studio-preview-wrap { padding:0 !important;overflow:visible !important;display:block !important; }',
-                '  body.mt99c-printing-studio .mt99c-a4-page { box-shadow:none !important;margin:0 !important;page-break-after:always;break-after:page; }',
+                '  body.mt99c-printing-studio .mt99c-a4-page { box-shadow:none !important;margin:0 !important;height:297mm !important;min-height:297mm !important;overflow:hidden !important;page-break-after:always;break-after:page; }',
                 '  body.mt99c-printing-studio .mt99c-a4-page:last-child { page-break-after:auto;break-after:auto; }',
                 '}'
             ].join('\n');
@@ -6683,46 +6683,75 @@ const COLS = 24;
                 if (typeof window.__mt99cLoadPdfLibs === 'function') {
                     await window.__mt99cLoadPdfLibs();
                 }
-                if (!window.html2canvas || !window.jspdf || !window.jspdf.jsPDF) {
-                    throw new Error('Không nạp được thư viện html2canvas hoặc jsPDF.');
+                var hasModern = !!(window.modernScreenshot && typeof window.modernScreenshot.domToCanvas === 'function');
+                if ((!hasModern && !window.html2canvas) || !window.jspdf || !window.jspdf.jsPDF) {
+                    throw new Error('Không nạp được thư viện xuất PDF (modern-screenshot / html2canvas / jsPDF).');
                 }
                 var prevRole = state.viewRole;
                 var pages = renderPreviewPages('hs');
-                var attempts = [
-                    { scale: 2.5, quality: 0.92 },
-                    { scale: 2.0, quality: 0.85 },
-                    { scale: 1.6, quality: 0.80 }
-                ];
+                var maxBytes = 4.5 * 1024 * 1024;
+                var attempts = [];
+                if (hasModern) {
+                    attempts.push({ engine: 'modernScreenshot', scale: 3.125, dpi: 300, mime: 'image/png', fmt: 'PNG', quality: 1.0, comp: 'SLOW' });
+                    attempts.push({ engine: 'modernScreenshot', scale: 3.0, dpi: 288, mime: 'image/jpeg', fmt: 'JPEG', quality: 0.95, comp: 'FAST' });
+                }
+                if (window.html2canvas) {
+                    attempts.push({ engine: 'html2canvas', scale: 3.0, dpi: 288, mime: 'image/jpeg', fmt: 'JPEG', quality: 0.92, comp: 'FAST' });
+                    attempts.push({ engine: 'html2canvas', scale: 2.5, dpi: 240, mime: 'image/jpeg', fmt: 'JPEG', quality: 0.88, comp: 'FAST' });
+                }
+                var waitImgs = function (pgEl) {
+                    var imgs = Array.prototype.slice.call(pgEl.querySelectorAll('img') || []).filter(function (im) { return !im.complete; });
+                    if (!imgs.length) return Promise.resolve();
+                    return Promise.race([
+                        Promise.all(imgs.map(function (im) { return new Promise(function (res) { im.onload = res; im.onerror = res; }); })),
+                        new Promise(function (res) { setTimeout(res, 2500); })
+                    ]);
+                };
                 var finalBlob = null;
+                var lastMeta = null;
                 try {
                     for (var ai = 0; ai < attempts.length; ai++) {
                         var cfg = attempts[ai];
-                        var pdf = new window.jspdf.jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4', compress: true });
-                        var waitImgs = function (pgEl) {
-                            var imgs = Array.prototype.slice.call(pgEl.querySelectorAll('img') || []).filter(function (im) { return !im.complete; });
-                            if (!imgs.length) return Promise.resolve();
-                            return Promise.race([
-                                Promise.all(imgs.map(function (im) { return new Promise(function (res) { im.onload = res; im.onerror = res; }); })),
-                                new Promise(function (res) { setTimeout(res, 2500); })
-                            ]);
-                        };
-                        for (var pi = 0; pi < pages.length; pi++) {
-                            if (pi > 0) pdf.addPage('a4', 'portrait');
-                            await waitImgs(pages[pi]);
-                            var canvas = await window.html2canvas(pages[pi], {
-                                scale: cfg.scale,
-                                useCORS: true,
-                                allowTaint: false,
-                                backgroundColor: '#ffffff',
-                                logging: false
-                            });
-                            var imgData = canvas.toDataURL('image/jpeg', cfg.quality);
-                            pdf.addImage(imgData, 'JPEG', 0, 0, 210, 297, undefined, 'FAST');
+                        try {
+                            var pdf = new window.jspdf.jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4', compress: true });
+                            for (var pi = 0; pi < pages.length; pi++) {
+                                if (pi > 0) pdf.addPage('a4', 'portrait');
+                                var pgEl = pages[pi];
+                                await waitImgs(pgEl);
+                                var canvas;
+                                if (cfg.engine === 'modernScreenshot') {
+                                    var wPx = pgEl.offsetWidth || 794;
+                                    var hPx = Math.round(wPx * 297 / 210);
+                                    canvas = await window.modernScreenshot.domToCanvas(pgEl, {
+                                        scale: cfg.scale,
+                                        width: wPx,
+                                        height: hPx,
+                                        backgroundColor: '#ffffff',
+                                        style: { boxShadow: 'none', margin: '0' }
+                                    });
+                                } else {
+                                    canvas = await window.html2canvas(pgEl, {
+                                        scale: cfg.scale,
+                                        useCORS: true,
+                                        allowTaint: false,
+                                        backgroundColor: '#ffffff',
+                                        logging: false
+                                    });
+                                }
+                                var imgData = (cfg.mime === 'image/png') ? canvas.toDataURL('image/png') : canvas.toDataURL('image/jpeg', cfg.quality);
+                                pdf.addImage(imgData, cfg.fmt, 0, 0, 210, 297, undefined, cfg.comp);
+                            }
+                            var blob = pdf.output('blob');
+                            finalBlob = blob;
+                            lastMeta = cfg;
+                            state.lastPdfMeta = { engine: cfg.engine, dpi: cfg.dpi, fmt: cfg.fmt, bytes: blob.size };
+                            if (blob.size <= maxBytes) break;
+                        } catch (eAttempt) {
+                            if (ai === attempts.length - 1 && !finalBlob) throw eAttempt;
                         }
-                        var blob = pdf.output('blob');
-                        finalBlob = blob;
-                        if (blob.size <= 3 * 1024 * 1024) break;
                     }
+                    if (!finalBlob) throw new Error('Không thể kết xuất PDF Học sinh.');
+                    if (lastMeta) state.lastPdfMeta = { engine: lastMeta.engine, dpi: lastMeta.dpi, fmt: lastMeta.fmt, bytes: finalBlob.size };
                 } finally {
                     if (prevRole !== 'hs') renderPreviewPages(prevRole);
                 }
@@ -6773,11 +6802,13 @@ const COLS = 24;
             };
             modal.querySelector('#mt99c-dl-pdf').onclick = async function () {
                 if (state.busy) return; state.busy = true;
-                setSyncStatus('⏳ Đang tạo PDF Học sinh A4 (JPEG 0.92)...');
+                setSyncStatus('⏳ Đang tạo PDF Học sinh A4 sắc nét (300 DPI)...');
                 try {
                     var pdfBlob = await generateStudentPdfBlob();
                     _triggerBlobDownload(pdfBlob, baseName + '_HS.pdf');
-                    setSyncStatus('✅ Đã xuất PDF HS (' + (pdfBlob.size / 1024).toFixed(0) + ' KB).');
+                    var meta = state.lastPdfMeta;
+                    var info = meta ? (' — ' + meta.dpi + ' DPI ' + meta.fmt + ', ' + meta.engine) : '';
+                    setSyncStatus('✅ Đã xuất PDF HS (' + (pdfBlob.size / 1024).toFixed(0) + ' KB' + info + ').');
                 } catch (e) { setSyncStatus('❌ ' + _escHtml(String(e && e.message ? e.message : e)), true); }
                 finally { state.busy = false; }
             };
@@ -6786,7 +6817,6 @@ const COLS = 24;
                 var cleanup = function () { document.body.classList.remove('mt99c-printing-studio'); };
                 window.addEventListener('afterprint', cleanup, { once: true });
                 try { window.print(); } catch (e) { cleanup(); }
-                setTimeout(cleanup, 1200);
             };
             modal.querySelector('#mt99c-save-sync').onclick = async function () {
                 if (state.busy) return; state.busy = true;
@@ -7179,6 +7209,7 @@ const COLS = 24;
         }
 
         function preparePrintLayout() {
+            if (document.body && document.body.classList.contains('mt99c-printing-studio')) return;
             isPrintingMode = true;
             document.body.classList.remove('portrait-mode', 'layout-portrait');
             const root = document.documentElement;
@@ -7250,6 +7281,7 @@ const COLS = 24;
         }
 
         function cleanupPrintLayout() {
+            if (document.body && document.body.classList.contains('mt99c-printing-studio')) return;
             if (!isPrintingMode) return;
             isPrintingMode = false;
             if (isStudentMode && !hasStartedQuiz && questionsData.length > 0) {
