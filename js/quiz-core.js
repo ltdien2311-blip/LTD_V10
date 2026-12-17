@@ -5759,8 +5759,8 @@ const COLS = 24;
             try {
                 const slimTopics = (savedTopics || []).map(t => {
                     if (!t || typeof t !== 'object') return t;
-                    const qLen = Array.isArray(t.questions) ? t.questions.length : Number(t.qCount || 0);
-                    const hsLen = Array.isArray(t.hsSlideKeys) ? t.hsSlideKeys.length : Number(t.hsCount || 0);
+                    const qLen = (Array.isArray(t.questions) && t.questions.length > 0) ? t.questions.length : Number(t.qCount || 0);
+                    const hsLen = (Array.isArray(t.hsSlideKeys) && t.hsSlideKeys.length > 0) ? t.hsSlideKeys.length : Number(t.hsCount || 0);
                     const copy = Object.assign({}, t, { qCount: qLen, hsCount: hsLen });
                     if (t.isMinMapDeck || qLen > 20 || hsLen > 0) {
                         copy.questions = [];
@@ -15454,10 +15454,14 @@ const COLS = 24;
                     : '';
                 const actionButtonsHtml = isStudentMode
                     ? (topic.isMinMapDeck && (topic.minMapRole === 'hs' || topic.minMapRole === 'both')
-                        ? `
-                            ${((Array.isArray(topic.hsSlideKeys) && topic.hsSlideKeys.length) || Number(topic.hsCount || 0) > 0) ? `<button type="button" onclick="loadTopic('${topic.id}')" class="px-4 py-2.5 rounded-xl font-black text-white bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-600 hover:to-teal-700 shadow-md text-[14px] normal-case transition-transform active:scale-95" title="Tải Phiếu học tập HS khổ A4 (.pdf)">📄 Tải Phiếu học tập (${(Array.isArray(topic.hsSlideKeys) && topic.hsSlideKeys.length) ? topic.hsSlideKeys.length : topic.hsCount})</button>` : ''}
+                        ? (() => {
+                            const hsCnt = (Array.isArray(topic.hsSlideKeys) && topic.hsSlideKeys.length) ? topic.hsSlideKeys.length : Number(topic.hsCount || 0);
+                            const showHsBtn = hsCnt > 0 || !!(topic.hsPdfKey || topic.hsPdfUrl) || !stuVideoBtnHtml;
+                            return `
+                            ${showHsBtn ? `<button type="button" onclick="loadTopic('${topic.id}')" class="px-4 py-2.5 rounded-xl font-black text-white bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-600 hover:to-teal-700 shadow-md text-[14px] normal-case transition-transform active:scale-95" title="Tải Phiếu học tập HS khổ A4 (.pdf)">📄 Tải Phiếu học tập${hsCnt > 0 ? ` (${hsCnt})` : ''}</button>` : ''}
                             ${stuVideoBtnHtml}
-                        `
+                        `;
+                        })()
                         : `
                             <button type="button" onclick="loadTopic('${topic.id}')" class="px-4 py-2.5 rounded-xl font-black text-white bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-700 hover:to-indigo-700 shadow-md text-[14px] normal-case transition-transform active:scale-95">
                                 ▶ Chọn làm bài này

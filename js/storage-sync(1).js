@@ -1428,6 +1428,52 @@
                         clsIds = [clsHits[0].id];
                     }
                 }
+                var lvClipStr = function (val, lim) {
+                    var str = String(val == null ? '' : val);
+                    return str.length > lim ? str.replace(/@@[A-Z]+_[^@]*@@/g, ' ') : str;
+                };
+                var lvBuildDetail = function (stu) {
+                    try {
+                        var qsClone = JSON.parse(JSON.stringify(LV.qs || [])).map(function (q) {
+                            if (q && typeof q === 'object') { delete q.solution; delete q.tfSol; }
+                            return q;
+                        });
+                        var clipAll = function (lim) {
+                            qsClone.forEach(function (q) {
+                                if (!q) return;
+                                if (typeof q.text === 'string') q.text = lvClipStr(q.text, lim);
+                                if (typeof q.ginfo === 'string') q.ginfo = lvClipStr(q.ginfo, lim);
+                                (q.options || []).forEach(function (o) {
+                                    if (o && typeof o.text === 'string') o.text = lvClipStr(o.text, lim);
+                                });
+                            });
+                        };
+                        clipAll(60000);
+                        var ansMap = {};
+                        var rawAns = (stu && stu.answers) || {};
+                        qsClone.forEach(function (q) {
+                            if (!q || q.id == null) return;
+                            var ua = rawAns[q.id];
+                            if (!ua) return;
+                            var g = grade(q, ua);
+                            if (!g || !g.a) return;
+                            var t = qType(q);
+                            if (t === 'tf') {
+                                ansMap[q.id] = { type: 'tf', values: Array.isArray(ua.values) ? ua.values.slice(0, 4) : [], isCorrect: !!g.ok };
+                            } else if (t === 'sa') {
+                                ansMap[q.id] = { type: 'sa', value: String(ua.value == null ? '' : ua.value), isCorrect: !!g.ok };
+                            } else {
+                                ansMap[q.id] = { type: 'mc', selectedLetter: ua.sel, isCorrect: !!g.ok };
+                            }
+                        });
+                        var d = { v: 2, qs: qsClone, ans: ansMap };
+                        if (JSON.stringify(d).length > 600000) {
+                            clipAll(0);
+                            d = { v: 2, qs: qsClone, ans: ansMap };
+                        }
+                        return d;
+                    } catch (eDet) { return null; }
+                };
                 var rid = 'live_' + String(LV.pid || 'session') + '_' + String(s.cid || Math.random().toString(36).slice(2, 6));
                 var rec = {
                     id: rid,
@@ -1442,7 +1488,7 @@
                     totalQuestions: Number(LV.qs.length || 0),
                     submittedAt: new Date().toLocaleString('vi-VN'),
                     submittedTs: Date.now(),
-                    detail: null
+                    detail: lvBuildDetail(s)
                 };
                 if (!cur[tid].some(function (x) { return x && x.id === rid; })) {
                     cur[tid].unshift(rec);
@@ -1453,7 +1499,30 @@
                     }
                 } catch (e2) {}
             });
-            try { localStorage.setItem('matrix_student_results_v1', JSON.stringify(cur)); } catch (e3) {}
+            (function saveResultsWithQuotaGuard(mapObj) {
+                var allRecs = [];
+                Object.keys(mapObj).forEach(function (k) {
+                    (Array.isArray(mapObj[k]) ? mapObj[k] : []).forEach(function (r) { if (r) allRecs.push(r); });
+                });
+                allRecs.sort(function (a, b) { return (a.submittedTs || 0) - (b.submittedTs || 0); });
+                var stripped = [];
+                for (;;) {
+                    try {
+                        var out = {};
+                        Object.keys(mapObj).forEach(function (k) {
+                            out[k] = (Array.isArray(mapObj[k]) ? mapObj[k] : []).map(function (r) {
+                                return stripped.indexOf(r) >= 0 ? Object.assign({}, r, { detail: null }) : r;
+                            });
+                        });
+                        localStorage.setItem('matrix_student_results_v1', JSON.stringify(out));
+                        return;
+                    } catch (e3) {
+                        var oldest = allRecs.find(function (r) { return r && r.detail && stripped.indexOf(r) < 0; });
+                        if (!oldest) return;
+                        stripped.push(oldest);
+                    }
+                }
+            })(cur);
             try { if (typeof window.renderLibraryList === 'function') window.renderLibraryList(); } catch (e4) {}
         } catch (e) {}
     };
@@ -6633,7 +6702,7 @@
                     publishScope: (normalizeTopicGradeScope(t, folders) && t.publishScope) ? t.publishScope : { mode: 'grades', grades: [inferGradeFromFolderPath(t, folders) || 'Lớp 12'], classIds: [], classNames: [] },
                     isMinMapDeck: !!t.isMinMapDeck,
                     minMapRole: (t.isMinMapDeck && t.minMapRole === 'both') ? 'hs' : (t.minMapRole || ''),
-                    hsCount: Array.isArray(t.hsSlideKeys) ? t.hsSlideKeys.length : (t.hsCount || 0),
+                    hsCount: (Array.isArray(t.hsSlideKeys) && t.hsSlideKeys.length > 0) ? t.hsSlideKeys.length : Number(t.hsCount || 0),
                     hsSlideKeys: (t.isMinMapDeck && (t.minMapRole === 'hs' || t.minMapRole === 'both')) ? [] : undefined,
                     questions: (t.isMinMapDeck && (t.minMapRole === 'hs' || t.minMapRole === 'both')) ? [] : undefined,
                     allowStudentPdf: !!t.allowStudentPdf,
@@ -7510,7 +7579,7 @@
                     timeLimit: rt.timeLimit || (existing && existing.timeLimit) || 50,
                     order: rt.order !== undefined ? rt.order : (existing && existing.order),
                     qCount: rt.qCount !== undefined ? rt.qCount : ((existing && existing.qCount) || 0),
-                    hsCount: rt.hsCount !== undefined ? rt.hsCount : ((existing && existing.hsCount) || 0),
+                    hsCount: (Number(rt.hsCount || 0) > 0) ? Number(rt.hsCount) : Number((existing && existing.hsCount) || 0),
                     allowStudentPdf: !!rt.allowStudentPdf,
                     studentPdfKey: rt.studentPdfKey || '',
                     studentPdfName: rt.studentPdfName || '',
