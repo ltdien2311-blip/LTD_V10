@@ -78,6 +78,452 @@
         }).catch(function () { return _sharedMemSlideMap[id] || ''; });
     }
 
+    // =========================================================================
+    // [MT-104] Lõi xuất PDF A4 dùng chung (MinMap Studio & Thư viện Học sinh)
+    // - Auto-Trim viền trắng thừa bằng 01 Canvas tạm tái sử dụng (<= 400px ngang)
+    // - Ghép cặp linh hoạt Dynamic Pair Fitting (bỏ trần cứng 920px)
+    // - Tự tách 1 sơ đồ/trang nếu sơ đồ siêu cao (k < 0.78)
+    // - Nhãn gọn "Phiếu N" canh trái thẳng mép sơ đồ (it.x), tiêu đề Trang 1 tự co chữ
+    // =========================================================================
+    var _mt104TrimCanvas = null;
+
+    function sharedTrimImageWhiteMargins(img, padPx, threshold) {
+        var iw = (img && (img.naturalWidth || img.width)) || 794;
+        var ih = (img && (img.naturalHeight || img.height)) || 500;
+        var fallback = { sx: 0, sy: 0, sw: iw, sh: ih, iw: iw, ih: ih, trimmed: false };
+        if (!img || iw < 8 || ih < 8 || typeof document === 'undefined') return fallback;
+        padPx = (typeof padPx === 'number' && padPx >= 0) ? padPx : 6;
+        threshold = (typeof threshold === 'number') ? threshold : 246;
+        try {
+            var maxProbeW = 400;
+            var probeScale = Math.min(1, maxProbeW / iw);
+            var pw = Math.max(1, Math.round(iw * probeScale));
+            var ph = Math.max(1, Math.round(ih * probeScale));
+            if (!_mt104TrimCanvas) _mt104TrimCanvas = document.createElement('canvas');
+            _mt104TrimCanvas.width = pw;
+            _mt104TrimCanvas.height = ph;
+            var pctx = _mt104TrimCanvas.getContext('2d');
+            if (!pctx || typeof pctx.getImageData !== 'function') return fallback;
+            pctx.fillStyle = '#ffffff';
+            pctx.fillRect(0, 0, pw, ph);
+            pctx.drawImage(img, 0, 0, pw, ph);
+            var data = pctx.getImageData(0, 0, pw, ph).data;
+            var minX = pw, minY = ph, maxX = -1, maxY = -1;
+            for (var y = 0; y < ph; y++) {
+                var rowOff = y * pw * 4;
+                for (var x = 0; x < pw; x++) {
+                    var i = rowOff + x * 4;
+                    var a = data[i + 3];
+                    if (a > 16 && (data[i] < threshold || data[i + 1] < threshold || data[i + 2] < threshold)) {
+                        if (x < minX) minX = x;
+                        if (x > maxX) maxX = x;
+                        if (y < minY) minY = y;
+                        if (y > maxY) maxY = y;
+                    }
+                }
+            }
+            if (maxX < minX || maxY < minY) return fallback;
+            var sx = Math.max(0, Math.floor(minX / probeScale) - padPx);
+            var sy = Math.max(0, Math.floor(minY / probeScale) - padPx);
+            var ex = Math.min(iw, Math.ceil((maxX + 1) / probeScale) + padPx);
+            var ey = Math.min(ih, Math.ceil((maxY + 1) / probeScale) + padPx);
+            var sw = Math.max(1, ex - sx);
+            var sh = Math.max(1, ey - sy);
+            return { sx: sx, sy: sy, sw: sw, sh: sh, iw: iw, ih: ih, trimmed: (sx > 0 || sy > 0 || ex < iw || ey < ih) };
+        } catch (e) {
+            return fallback;
+        }
+    }
+
+    function sharedPackSlidesIntoA4Pages(items, opts) {
+        opts = opts || {};
+        var pageW = opts.pageW || 1654;
+        var pageH = opts.pageH || 2339;
+        var marginX = (typeof opts.marginX === 'number') ? opts.marginX : 48;
+        var marginTop = (typeof opts.marginTop === 'number') ? opts.marginTop : 48;
+        var marginBot = (typeof opts.marginBot === 'number') ? opts.marginBot : 48;
+        var usableW = pageW - marginX * 2;
+        var titleBlockH = (typeof opts.titleBlockH === 'number') ? opts.titleBlockH : 64;
+        var labelH = (typeof opts.labelH === 'number') ? opts.labelH : 30;
+        var gapY = (typeof opts.gapY === 'number') ? opts.gapY : 20;
+        var minPairScale = (typeof opts.minPairScale === 'number') ? opts.minPairScale : 0.78;
+        var maxExtraGap = (typeof opts.maxExtraGap === 'number') ? opts.maxExtraGap : 48;
+
+        var list = Array.isArray(items) ? items : [];
+        var normalized = list.map(function (it, idx) {
+            it = it || {};
+            var sx = (typeof it.sx === 'number' && it.sx >= 0) ? it.sx : 0;
+            var sy = (typeof it.sy === 'number' && it.sy >= 0) ? it.sy : 0;
+            var sw = (typeof it.sw === 'number' && it.sw > 0) ? it.sw : (it.w || 794);
+            var sh = (typeof it.sh === 'number' && it.sh > 0) ? it.sh : (it.h || 500);
+            var idealW = usableW;
+            var idealH = Math.round(sh * (usableW / sw));
+            return {
+                num: idx + 1,
+                title: it.title || ('Phiếu ' + (idx + 1)),
+                dataUrl: it.dataUrl || '',
+                imgEl: it.imgEl || null,
+                sx: sx,
+                sy: sy,
+                sw: sw,
+                sh: sh,
+                idealW: idealW,
+                idealH: idealH
+            };
+        });
+
+        var pages = [];
+        var i = 0;
+        while (i < normalized.length) {
+            var hasDocTitle = (pages.length === 0);
+            var topStart = hasDocTitle ? (marginTop + titleBlockH) : marginTop;
+            var availH = (pageH - marginBot) - topStart;
+            var A = normalized[i];
+            var B = (i + 1 < normalized.length) ? normalized[i + 1] : null;
+
+            if (B) {
+                var contentAvail2 = Math.max(100, availH - labelH * 2 - gapY);
+                var sumIdeal2 = A.idealH + B.idealH;
+                var k = (sumIdeal2 <= contentAvail2) ? 1 : (contentAvail2 / sumIdeal2);
+                if (k >= minPairScale) {
+                    var drawAW = Math.min(usableW, Math.floor(A.idealW * k));
+                    var drawAH = Math.floor(A.sh * (drawAW / A.sw));
+                    var drawBW = Math.min(usableW, Math.floor(B.idealW * k));
+                    var drawBH = Math.floor(B.sh * (drawBW / B.sw));
+                    while (drawAH + drawBH > contentAvail2 && (drawAW > 1 && drawBW > 1)) {
+                        if (drawAH >= drawBH) { drawAW -= 1; drawAH = Math.floor(A.sh * (drawAW / A.sw)); }
+                        else { drawBW -= 1; drawBH = Math.floor(B.sh * (drawBW / B.sw)); }
+                    }
+                    var used2 = (labelH + drawAH) + (labelH + drawBH) + gapY;
+                    var extra2 = Math.max(0, availH - used2);
+                    var finalGap = gapY + Math.min(maxExtraGap, Math.round(extra2 * 0.6));
+                    var startY2 = topStart + Math.max(0, Math.round((availH - ((labelH + drawAH) + (labelH + drawBH) + finalGap)) / 2));
+                    pages.push({
+                        hasDocTitle: hasDocTitle,
+                        items: [
+                            {
+                                num: A.num,
+                                title: A.title,
+                                dataUrl: A.dataUrl,
+                                imgEl: A.imgEl,
+                                sx: A.sx, sy: A.sy, sw: A.sw, sh: A.sh,
+                                x: Math.round((pageW - drawAW) / 2),
+                                y: startY2,
+                                labelH: labelH,
+                                drawW: drawAW,
+                                drawH: drawAH
+                            },
+                            {
+                                num: B.num,
+                                title: B.title,
+                                dataUrl: B.dataUrl,
+                                imgEl: B.imgEl,
+                                sx: B.sx, sy: B.sy, sw: B.sw, sh: B.sh,
+                                x: Math.round((pageW - drawBW) / 2),
+                                y: startY2 + labelH + drawAH + finalGap,
+                                labelH: labelH,
+                                drawW: drawBW,
+                                drawH: drawBH
+                            }
+                        ]
+                    });
+                    i += 2;
+                    continue;
+                }
+            }
+
+            // 1 sơ đồ/trang (mục cuối lẻ hoặc sơ đồ siêu cao khiến k < minPairScale)
+            var contentAvail1 = Math.max(100, availH - labelH);
+            var scale1 = Math.min(usableW / A.sw, contentAvail1 / A.sh);
+            var draw1W = Math.floor(A.sw * scale1);
+            var draw1H = Math.floor(A.sh * scale1);
+            var startY1 = topStart + Math.max(0, Math.round((availH - (labelH + draw1H)) / 2));
+            pages.push({
+                hasDocTitle: hasDocTitle,
+                items: [{
+                    num: A.num,
+                    title: A.title,
+                    dataUrl: A.dataUrl,
+                    imgEl: A.imgEl,
+                    sx: A.sx, sy: A.sy, sw: A.sw, sh: A.sh,
+                    x: Math.round((pageW - draw1W) / 2),
+                    y: startY1,
+                    labelH: labelH,
+                    drawW: draw1W,
+                    drawH: draw1H
+                }]
+            });
+            i += 1;
+        }
+        return pages;
+    }
+
+    function sharedUint8ToPdfDataUrl(bytes) {
+        if (!bytes || !bytes.length) return '';
+        var bin = '', chunk = 0x8000;
+        for (var i = 0; i < bytes.length; i += chunk) {
+            bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+        }
+        var b64 = (typeof btoa === 'function')
+            ? btoa(bin)
+            : (typeof Buffer !== 'undefined' ? Buffer.from(bytes).toString('base64') : '');
+        return b64 ? ('data:application/pdf;base64,' + b64) : '';
+    }
+
+    function sharedBuildA4PdfBytesFromJpegs(jpegPages) {
+        var objs = [];
+        function addObj(bodyBytes) {
+            objs.push(bodyBytes);
+            return objs.length;
+        }
+        function strBytes(s) {
+            var arr = new Uint8Array(s.length);
+            for (var i = 0; i < s.length; i++) arr[i] = s.charCodeAt(i) & 0xff;
+            return arr;
+        }
+        function concatBytes(parts) {
+            var total = 0;
+            parts.forEach(function (p) { total += p.length; });
+            var out = new Uint8Array(total), off = 0;
+            parts.forEach(function (p) { out.set(p, off); off += p.length; });
+            return out;
+        }
+        var catalogId = addObj(strBytes(''));
+        var pagesId = addObj(strBytes(''));
+        var pageIds = [];
+
+        jpegPages.forEach(function (pg, i) {
+            var imgId = addObj(concatBytes([
+                strBytes('<< /Type /XObject /Subtype /Image /Width ' + pg.w + ' /Height ' + pg.h + ' /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ' + pg.bytes.length + ' >>\nstream\n'),
+                pg.bytes,
+                strBytes('\nendstream')
+            ]));
+            var streamStr = 'q\n595.28 0 0 841.89 0 0 cm\n/Im' + i + ' Do\nQ\n';
+            var contentId = addObj(strBytes('<< /Length ' + streamStr.length + ' >>\nstream\n' + streamStr + 'endstream'));
+            var pageId = addObj(strBytes('<< /Type /Page /Parent ' + pagesId + ' 0 R /MediaBox [0 0 595.28 841.89] /Resources << /XObject << /Im' + i + ' ' + imgId + ' 0 R >> >> /Contents ' + contentId + ' 0 R >>'));
+            pageIds.push(pageId);
+        });
+        objs[catalogId - 1] = strBytes('<< /Type /Catalog /Pages ' + pagesId + ' 0 R >>');
+        objs[pagesId - 1] = strBytes('<< /Type /Pages /Kids [' + pageIds.map(function (id) { return id + ' 0 R'; }).join(' ') + '] /Count ' + pageIds.length + ' >>');
+
+        var chunks = [strBytes('%PDF-1.4\n')];
+        var offsets = [0];
+        var pos = chunks[0].length;
+        objs.forEach(function (body, idx) {
+            offsets.push(pos);
+            var head = strBytes((idx + 1) + ' 0 obj\n');
+            var tail = strBytes('\nendobj\n');
+            chunks.push(head, body, tail);
+            pos += head.length + body.length + tail.length;
+        });
+        var xrefPos = pos;
+        var xref = 'xref\n0 ' + (objs.length + 1) + '\n0000000000 65535 f \n';
+        for (var j = 1; j <= objs.length; j++) {
+            xref += String(offsets[j]).padStart(10, '0') + ' 00000 n \n';
+        }
+        var trailer = 'trailer\n<< /Size ' + (objs.length + 1) + ' /Root ' + catalogId + ' 0 R >>\nstartxref\n' + xrefPos + '\n%%EOF';
+        chunks.push(strBytes(xref + trailer));
+        return concatBytes(chunks);
+    }
+
+    function sharedFitTitleFontPx(ctx, text, maxW, maxPx, minPx) {
+        maxPx = maxPx || 40;
+        minPx = minPx || 24;
+        var fs = maxPx;
+        if (!ctx || typeof ctx.measureText !== 'function') return fs;
+        while (fs > minPx) {
+            ctx.font = 'bold ' + fs + 'px "Times New Roman", Times, serif';
+            if (ctx.measureText(text).width <= maxW) return fs;
+            fs -= 2;
+        }
+        return minPx;
+    }
+
+    function sharedRenderPackedA4PagesToJpegs(pages, deckTitle, opts) {
+        opts = opts || {};
+        var pageW = opts.pageW || 1654;
+        var pageH = opts.pageH || 2339;
+        var marginX = (typeof opts.marginX === 'number') ? opts.marginX : 48;
+        var marginTop = (typeof opts.marginTop === 'number') ? opts.marginTop : 48;
+        var usableW = pageW - marginX * 2;
+        var titleText = String(deckTitle || 'BÀI GIẢNG').toUpperCase();
+        var drawFailed = 0;
+
+        var jpegPages = pages.map(function (pg) {
+            var cv = document.createElement('canvas');
+            cv.width = pageW;
+            cv.height = pageH;
+            var ctx = cv.getContext('2d');
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(0, 0, pageW, pageH);
+            if (pg.hasDocTitle) {
+                var tFs = sharedFitTitleFontPx(ctx, titleText, usableW, 40, 24);
+                ctx.fillStyle = '#0f172a';
+                ctx.font = 'bold ' + tFs + 'px "Times New Roman", Times, serif';
+                ctx.textAlign = 'center';
+                ctx.fillText(titleText, Math.round(pageW / 2), marginTop + Math.round(tFs * 0.95));
+            }
+            (pg.items || []).forEach(function (it) {
+                var lH = (typeof it.labelH === 'number') ? it.labelH : 34;
+                ctx.fillStyle = '#334155';
+                ctx.font = 'bold 24px "Times New Roman", Times, serif';
+                ctx.textAlign = 'left';
+                ctx.fillText('Phiếu ' + it.num, it.x, it.y + 23);
+                if (!it.imgEl) { drawFailed++; return; }
+                try {
+                    ctx.drawImage(it.imgEl, it.sx, it.sy, it.sw, it.sh, it.x, it.y + lH, it.drawW, it.drawH);
+                } catch (eDraw) {
+                    drawFailed++;
+                }
+            });
+            var jpgUrl = cv.toDataURL ? cv.toDataURL('image/jpeg', 0.92) : '';
+            var b64 = jpgUrl.split(',')[1] || '';
+            var bin = typeof atob === 'function' ? atob(b64) : '';
+            var bytes = new Uint8Array(bin.length);
+            for (var k = 0; k < bin.length; k++) bytes[k] = bin.charCodeAt(k);
+            return { w: pageW, h: pageH, bytes: bytes };
+        });
+        return { jpegPages: jpegPages, drawFailed: drawFailed };
+    }
+
+    function sharedStripHsSuffix(name) {
+        return String(name || '')
+            .replace(/\s*[—–-]\s*Phiếu học tập\s*$/i, '')
+            .replace(/\s*\(Phiếu học tập\)\s*$/i, '')
+            .trim();
+    }
+
+    function sharedExportHsSlidesToPdf(slidesList, deckTitle, meta, hooks) {
+        meta = meta || {};
+        hooks = hooks || {};
+        var notify = typeof hooks.notify === 'function' ? hooks.notify : function () {};
+        var setStatus = typeof hooks.setStatus === 'function' ? hooks.setStatus : function () {};
+        var prefetch = typeof hooks.prefetch === 'function' ? hooks.prefetch : function () { return Promise.resolve(); };
+        var persistLocal = hooks.persistLocal !== false;
+
+        if (!slidesList || !slidesList.length) {
+            notify('Chưa có Phiếu HS A4 nào để xuất PDF!', 'warning');
+            return Promise.resolve(null);
+        }
+        deckTitle = sharedStripHsSuffix(deckTitle) || 'BÀI GIẢNG';
+        setStatus('Đang tạo PDF A4 tối ưu (cắt viền trắng & phóng to sơ đồ)...');
+
+        function resolveOneHsSlide(sl) {
+            return sharedGetSlideDataUrl(sl.id).then(function (url) {
+                var found = url || sl.dataUrl || '';
+                if (found) return found;
+                var tryZone2 = function () {
+                    if (meta.deckId && global.GasBridge && typeof global.GasBridge.fetchMinMapImageWithRetry === 'function') {
+                        return global.GasBridge.fetchMinMapImageWithRetry(sl.id, meta.deckId, 1).then(function (r2) {
+                            var u2 = (r2 && r2.ok && r2.dataUrl) || '';
+                            if (u2) {
+                                sl.dataUrl = u2;
+                                if (persistLocal) { try { sharedPutSlideDataUrl(sl.id, u2); } catch (ePut2) {} }
+                            }
+                            return u2;
+                        }).catch(function () { return ''; });
+                    }
+                    return Promise.resolve('');
+                };
+                if (global.GasBridge && typeof global.GasBridge.loadImageFromDrive === 'function' && sl.id) {
+                    return global.GasBridge.loadImageFromDrive(sl.id, meta).then(function (r) {
+                        var remoteUrl = (r && r.ok && ((r.data && r.data.dataUrl) || r.dataUrl)) || '';
+                        if (remoteUrl) {
+                            sl.dataUrl = remoteUrl;
+                            if (persistLocal) { try { sharedPutSlideDataUrl(sl.id, remoteUrl); } catch (ePut) {} }
+                            return remoteUrl;
+                        }
+                        return tryZone2();
+                    }).catch(tryZone2);
+                }
+                return tryZone2();
+            }).then(function (finalUrl) {
+                return { id: sl.id, title: sl.title, w: sl.w || 794, h: sl.h || 500, dataUrl: finalUrl || '' };
+            });
+        }
+
+        function loadAndTrimSequentially(resolved) {
+            var out = [];
+            var chain = Promise.resolve();
+            resolved.forEach(function (sl) {
+                chain = chain.then(function () {
+                    if (!sl.dataUrl || typeof Image === 'undefined') {
+                        out.push(Object.assign({}, sl, { imgEl: null, sx: 0, sy: 0, sw: sl.w || 794, sh: sl.h || 500 }));
+                        return;
+                    }
+                    return new Promise(function (resImg) {
+                        var img = new Image();
+                        img.onload = function () {
+                            var box = sharedTrimImageWhiteMargins(img, 6, 246);
+                            out.push(Object.assign({}, sl, {
+                                imgEl: img,
+                                sx: box.sx,
+                                sy: box.sy,
+                                sw: box.sw,
+                                sh: box.sh,
+                                w: box.iw,
+                                h: box.ih
+                            }));
+                            resImg();
+                        };
+                        img.onerror = function () {
+                            out.push(Object.assign({}, sl, { imgEl: null, sx: 0, sy: 0, sw: sl.w || 794, sh: sl.h || 500 }));
+                            resImg();
+                        };
+                        img.src = sl.dataUrl;
+                    });
+                });
+            });
+            return chain.then(function () { return out; });
+        }
+
+        return prefetch(slidesList, meta).then(function () {
+            return Promise.all(slidesList.map(resolveOneHsSlide));
+        }).then(function (resolved) {
+            var missingCount = resolved.filter(function (x) { return !x.dataUrl; }).length;
+            if (missingCount >= resolved.length) {
+                notify('Không tải được ảnh phiếu học tập từ Drive. Vui lòng kiểm tra mạng và thử lại!', 'error');
+                setStatus('✗ Lỗi: không tải được ảnh Phiếu HS từ Drive');
+                return null;
+            }
+            return loadAndTrimSequentially(resolved).then(function (prepared) {
+                var validImgCount = prepared.filter(function (x) { return !!x.imgEl; }).length;
+                if (!validImgCount) {
+                    notify('Không vẽ được ảnh phiếu học tập lên PDF. Vui lòng thử lại!', 'error');
+                    return null;
+                }
+                var pages = sharedPackSlidesIntoA4Pages(prepared);
+                var rendered = sharedRenderPackedA4PagesToJpegs(pages, deckTitle);
+                if (rendered.drawFailed >= prepared.length) {
+                    notify('Không vẽ được ảnh phiếu học tập lên PDF. Vui lòng thử lại!', 'error');
+                    return null;
+                }
+                return rendered.jpegPages;
+            });
+        }).then(function (jpegPages) {
+            if (!jpegPages) return null;
+            var pdfBytes = sharedBuildA4PdfBytesFromJpegs(jpegPages);
+            var cleanName = String(deckTitle || 'Phieu_HS').replace(/[\\/:*?"<>|]/g, '_') + '_HS_A4.pdf';
+            if (meta && meta.returnDataUrlOnly) {
+                return { fileName: cleanName, pages: jpegPages.length, bytes: pdfBytes.length, dataUrl: sharedUint8ToPdfDataUrl(pdfBytes) };
+            }
+            var blob = new Blob([pdfBytes], { type: 'application/pdf' });
+            if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+                var u = URL.createObjectURL(blob);
+                var a = document.createElement('a');
+                a.href = u;
+                a.download = cleanName;
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+                setTimeout(function () { try { URL.revokeObjectURL(u); } catch (e) {} }, 3000);
+            }
+            notify('Đã xuất PDF A4 tối ưu (' + jpegPages.length + ' trang): ' + cleanName, 'success');
+            setStatus('✓ Đã xuất PDF A4 tối ưu: ' + cleanName);
+            return { fileName: cleanName, pages: jpegPages.length, bytes: pdfBytes.length };
+        });
+    }
+
     // [MT-96c] Tải đón đầu theo gói cho Phiếu học tập HS bị thiếu trong IndexedDB rồi lưu lại kho cục bộ
     function prefetchHsSlidesBatch(slidesList, meta) {
         meta = meta || {};
@@ -2530,252 +2976,16 @@
                 return null;
             });
         }
-        function packSlidesIntoA4Pages(items, opts) {
-            opts = opts || {};
-            var pageW = opts.pageW || 1654;
-            var pageH = opts.pageH || 2339;
-            var marginX = opts.marginX || 84;
-            var marginTop = opts.marginTop || 88;
-            var marginBot = opts.marginBot || 88;
-            var usableW = pageW - marginX * 2;
-            var maxImgH = opts.maxImgH || 920;
-            var labelH = 48;
-            var gapY = 44;
-            var pages = [];
-            var curPage = { hasDocTitle: true, items: [] };
-            var curY = marginTop + 96;
-
-            items.forEach(function (it, idx) {
-                var iw = it.w || 794;
-                var ih = it.h || 500;
-                var scale = Math.min(usableW / iw, maxImgH / ih);
-                var drawW = Math.round(iw * scale);
-                var drawH = Math.round(ih * scale);
-                var blockH = labelH + drawH + gapY;
-                if (curPage.items.length > 0 && curY + blockH > pageH - marginBot) {
-                    pages.push(curPage);
-                    curPage = { hasDocTitle: false, items: [] };
-                    curY = marginTop;
-                }
-                curPage.items.push({
-                    num: idx + 1,
-                    title: it.title || ('Phiếu ' + (idx + 1)),
-                    dataUrl: it.dataUrl || '',
-                    x: Math.round((pageW - drawW) / 2),
-                    y: curY,
-                    drawW: drawW,
-                    drawH: drawH
-                });
-                curY += blockH;
-            });
-            if (curPage.items.length) pages.push(curPage);
-            pages.forEach(function (pg) {
-                if (pg.items.length < 2) return;
-                var topStart = pg.hasDocTitle ? (marginTop + 96) : marginTop;
-                var availH = (pageH - marginBot) - topStart;
-                var usedH = 0;
-                pg.items.forEach(function (it) { usedH += labelH + it.drawH; });
-                var extra = Math.max(0, availH - usedH);
-                var gap = extra / pg.items.length;
-                var cursor = topStart;
-                pg.items.forEach(function (it) {
-                    it.y = Math.round(cursor);
-                    cursor += labelH + it.drawH + gap;
-                });
-            });
-            return pages;
-        }
-        function uint8ToPdfDataUrl(bytes) {
-            if (!bytes || !bytes.length) return '';
-            var bin = '', chunk = 0x8000;
-            for (var i = 0; i < bytes.length; i += chunk) {
-                bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
-            }
-            var b64 = (typeof btoa === 'function')
-                ? btoa(bin)
-                : (typeof Buffer !== 'undefined' ? Buffer.from(bytes).toString('base64') : '');
-            return b64 ? ('data:application/pdf;base64,' + b64) : '';
-        }
-        function buildA4PdfBytesFromJpegs(jpegPages) {
-            var objs = [];
-            function addObj(bodyBytes) {
-                objs.push(bodyBytes);
-                return objs.length;
-            }
-            function strBytes(s) {
-                var arr = new Uint8Array(s.length);
-                for (var i = 0; i < s.length; i++) arr[i] = s.charCodeAt(i) & 0xff;
-                return arr;
-            }
-            function concatBytes(parts) {
-                var total = 0;
-                parts.forEach(function (p) { total += p.length; });
-                var out = new Uint8Array(total), off = 0;
-                parts.forEach(function (p) { out.set(p, off); off += p.length; });
-                return out;
-            }
-            var catalogId = addObj(strBytes(''));
-            var pagesId = addObj(strBytes(''));
-            var pageIds = [];
-
-            jpegPages.forEach(function (pg, i) {
-                var imgId = addObj(concatBytes([
-                    strBytes('<< /Type /XObject /Subtype /Image /Width ' + pg.w + ' /Height ' + pg.h + ' /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ' + pg.bytes.length + ' >>\nstream\n'),
-                    pg.bytes,
-                    strBytes('\nendstream')
-                ]));
-                var streamStr = 'q\n595.28 0 0 841.89 0 0 cm\n/Im' + i + ' Do\nQ\n';
-                var contentId = addObj(strBytes('<< /Length ' + streamStr.length + ' >>\nstream\n' + streamStr + 'endstream'));
-                var pageId = addObj(strBytes('<< /Type /Page /Parent ' + pagesId + ' 0 R /MediaBox [0 0 595.28 841.89] /Resources << /XObject << /Im' + i + ' ' + imgId + ' 0 R >> >> /Contents ' + contentId + ' 0 R >>'));
-                pageIds.push(pageId);
-            });
-            objs[catalogId - 1] = strBytes('<< /Type /Catalog /Pages ' + pagesId + ' 0 R >>');
-            objs[pagesId - 1] = strBytes('<< /Type /Pages /Kids [' + pageIds.map(function (id) { return id + ' 0 R'; }).join(' ') + '] /Count ' + pageIds.length + ' >>');
-
-            var chunks = [strBytes('%PDF-1.4\n')];
-            var offsets = [0];
-            var pos = chunks[0].length;
-            objs.forEach(function (body, idx) {
-                offsets.push(pos);
-                var head = strBytes((idx + 1) + ' 0 obj\n');
-                var tail = strBytes('\nendobj\n');
-                chunks.push(head, body, tail);
-                pos += head.length + body.length + tail.length;
-            });
-            var xrefPos = pos;
-            var xref = 'xref\n0 ' + (objs.length + 1) + '\n0000000000 65535 f \n';
-            for (var j = 1; j <= objs.length; j++) {
-                xref += String(offsets[j]).padStart(10, '0') + ' 00000 n \n';
-            }
-            var trailer = 'trailer\n<< /Size ' + (objs.length + 1) + ' /Root ' + catalogId + ' 0 R >>\nstartxref\n' + xrefPos + '\n%%EOF';
-            chunks.push(strBytes(xref + trailer));
-            return concatBytes(chunks);
-        }
-        function stripHsSuffix(name) {
-            return String(name || '')
-                .replace(/\s*[—–-]\s*Phiếu học tập\s*$/i, '')
-                .replace(/\s*\(Phiếu học tập\)\s*$/i, '')
-                .trim();
-        }
+        var packSlidesIntoA4Pages = sharedPackSlidesIntoA4Pages;
+        var uint8ToPdfDataUrl = sharedUint8ToPdfDataUrl;
+        var buildA4PdfBytesFromJpegs = sharedBuildA4PdfBytesFromJpegs;
+        var stripHsSuffix = sharedStripHsSuffix;
         function exportHsSlidesToPdf(slidesList, deckTitle, meta) {
-            meta = meta || {};
-            if (!slidesList || !slidesList.length) {
-                showToast('Chưa có Phiếu HS A4 nào để xuất PDF!', 'warning');
-                return Promise.resolve(null);
-            }
-            deckTitle = stripHsSuffix(deckTitle) || 'BÀI GIẢNG';
-            setStatus('Đang tạo PDF A4 tiết kiệm giấy...');
-            function resolveOneHsSlide(sl) {
-                return getSlideDataUrl(sl.id).then(function (url) {
-                    var found = url || sl.dataUrl || '';
-                    if (found) return found;
-                    var tryZone2 = function () {
-                        if (meta.deckId && global.GasBridge && typeof global.GasBridge.fetchMinMapImageWithRetry === 'function') {
-                            return global.GasBridge.fetchMinMapImageWithRetry(sl.id, meta.deckId, 1).then(function (r2) {
-                                var u2 = (r2 && r2.ok && r2.dataUrl) || '';
-                                if (u2) {
-                                    sl.dataUrl = u2;
-                                    if (typeof putSlideDataUrl === 'function') { try { putSlideDataUrl(sl.id, u2); } catch (ePut2) {} }
-                                }
-                                return u2;
-                            }).catch(function () { return ''; });
-                        }
-                        return Promise.resolve('');
-                    };
-                    if (global.GasBridge && typeof global.GasBridge.loadImageFromDrive === 'function' && sl.id) {
-                        return global.GasBridge.loadImageFromDrive(sl.id, meta).then(function (r) {
-                            var remoteUrl = (r && r.ok && ((r.data && r.data.dataUrl) || r.dataUrl)) || '';
-                            if (remoteUrl) {
-                                sl.dataUrl = remoteUrl;
-                                if (typeof putSlideDataUrl === 'function') {
-                                    try { putSlideDataUrl(sl.id, remoteUrl); } catch (ePut) {}
-                                }
-                                return remoteUrl;
-                            }
-                            return tryZone2();
-                        }).catch(tryZone2);
-                    }
-                    return tryZone2();
-                    return '';
-                }).then(function (finalUrl) {
-                    return { id: sl.id, title: sl.title, w: sl.w || 794, h: sl.h || 500, dataUrl: finalUrl || '' };
-                });
-            }
-            return prefetchHsSlidesBatch(slidesList, meta).then(function () {
-                return Promise.all(slidesList.map(resolveOneHsSlide));
-            }).then(function (resolved) {
-                var missingCount = resolved.filter(function (x) { return !x.dataUrl; }).length;
-                if (missingCount >= resolved.length) {
-                    showToast('Không tải được ảnh phiếu học tập từ Drive. Vui lòng kiểm tra mạng và thử lại!', 'error');
-                    setStatus('✗ Lỗi: không tải được ảnh Phiếu HS từ Drive');
-                    return null;
-                }
-                var pages = packSlidesIntoA4Pages(resolved);
-                var drawFailed = 0;
-                return Promise.all(pages.map(function (pg) {
-                    return new Promise(function (resolve) {
-                        var cv = document.createElement('canvas');
-                        cv.width = 1654; cv.height = 2339;
-                        var ctx = cv.getContext('2d');
-                        ctx.fillStyle = '#ffffff';
-                        ctx.fillRect(0, 0, 1654, 2339);
-                        if (pg.hasDocTitle) {
-                            ctx.fillStyle = '#0f172a';
-                            ctx.font = 'bold 44px "Times New Roman", Times, serif';
-                            ctx.textAlign = 'center';
-                            ctx.fillText(String(deckTitle || 'BÀI GIẢNG').toUpperCase(), 827, 132);
-                        }
-                        Promise.all(pg.items.map(function (it) {
-                            return new Promise(function (resItem) {
-                                ctx.fillStyle = '#0f172a';
-                                ctx.font = 'bold 30px "Times New Roman", Times, serif';
-                                ctx.textAlign = 'left';
-                                var cleanSub = String(it.title || '').replace(/^[^\p{L}\p{N}]+/gu, '').replace(/^Câu\s*\d+\s*[:.]\s*/i, '').trim();
-                                ctx.fillText('Câu ' + it.num + ': ' + cleanSub, 84, it.y + 32);
-                                if (!it.dataUrl) { drawFailed++; resItem(); return; }
-                                if (typeof Image === 'undefined') { resItem(); return; }
-                                var img = new Image();
-                                img.onload = function () {
-                                    ctx.drawImage(img, it.x, it.y + 48, it.drawW, it.drawH);
-                                    resItem();
-                                };
-                                img.onerror = function () { drawFailed++; resItem(); };
-                                img.src = it.dataUrl;
-                            });
-                        })).then(function () {
-                            var jpgUrl = cv.toDataURL ? cv.toDataURL('image/jpeg', 0.92) : '';
-                            var b64 = jpgUrl.split(',')[1] || '';
-                            var bin = typeof atob === 'function' ? atob(b64) : '';
-                            var bytes = new Uint8Array(bin.length);
-                            for (var k = 0; k < bin.length; k++) bytes[k] = bin.charCodeAt(k);
-                            resolve({ w: 1654, h: 2339, bytes: bytes });
-                        });
-                    });
-                })).then(function (jpegPages) {
-                    if (drawFailed >= resolved.length) {
-                        showToast('Không vẽ được ảnh phiếu học tập lên PDF. Vui lòng thử lại!', 'error');
-                        return null;
-                    }
-                    return jpegPages;
-                });
-            }).then(function (jpegPages) {
-                if (!jpegPages) return null;
-                var pdfBytes = buildA4PdfBytesFromJpegs(jpegPages);
-                var cleanName = String(deckTitle || 'Phieu_HS').replace(/[\\/:*?"<>|]/g, '_') + '_HS_A4.pdf';
-                if (meta && meta.returnDataUrlOnly) {
-                    return { fileName: cleanName, pages: jpegPages.length, bytes: pdfBytes.length, dataUrl: uint8ToPdfDataUrl(pdfBytes) };
-                }
-                var blob = new Blob([pdfBytes], { type: 'application/pdf' });
-                if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
-                    var u = URL.createObjectURL(blob);
-                    var a = document.createElement('a');
-                    a.href = u; a.download = cleanName;
-                    document.body.appendChild(a); a.click(); a.remove();
-                    setTimeout(function () { try { URL.revokeObjectURL(u); } catch (e) {} }, 3000);
-                }
-                showToast('Đã xuất PDF A4 (' + jpegPages.length + ' trang tiết kiệm giấy): ' + cleanName, 'success');
-                setStatus('✓ Đã xuất PDF A4: ' + cleanName);
-                return { fileName: cleanName, pages: jpegPages.length, bytes: pdfBytes.length };
+            return sharedExportHsSlidesToPdf(slidesList, deckTitle, meta, {
+                notify: function (msg, type) { showToast(msg, type); },
+                setStatus: setStatus,
+                prefetch: prefetchHsSlidesBatch,
+                persistLocal: true
             });
         }
         function exportGvDeckZip() {
@@ -4269,215 +4479,20 @@
         var getSlideDataUrl = sharedGetSlideDataUrl;
         var putSlideDataUrl = sharedPutSlideDataUrl;
         var deleteSlideDataUrl = sharedDeleteSlideDataUrl;
-        function packSlidesIntoA4Pages(items, opts) {
-            opts = opts || {};
-            var pageW = opts.pageW || 1654;
-            var pageH = opts.pageH || 2339;
-            var marginX = opts.marginX || 84;
-            var marginTop = opts.marginTop || 88;
-            var marginBot = opts.marginBot || 88;
-            var usableW = pageW - marginX * 2;
-            var maxImgH = opts.maxImgH || 920;
-            var labelH = 48;
-            var gapY = 44;
-            var pages = [];
-            var curPage = { hasDocTitle: true, items: [] };
-            var curY = marginTop + 96;
-            items.forEach(function (it, idx) {
-                var iw = it.w || 794;
-                var ih = it.h || 500;
-                var scale = Math.min(usableW / iw, maxImgH / ih);
-                var drawW = Math.round(iw * scale);
-                var drawH = Math.round(ih * scale);
-                var blockH = labelH + drawH + gapY;
-                if (curPage.items.length > 0 && curY + blockH > pageH - marginBot) {
-                    pages.push(curPage);
-                    curPage = { hasDocTitle: false, items: [] };
-                    curY = marginTop;
-                }
-                curPage.items.push({
-                    num: idx + 1,
-                    title: it.title || ('Phiếu ' + (idx + 1)),
-                    dataUrl: it.dataUrl || '',
-                    x: Math.round((pageW - drawW) / 2),
-                    y: curY,
-                    drawW: drawW,
-                    drawH: drawH
-                });
-                curY += blockH;
-            });
-            if (curPage.items.length) pages.push(curPage);
-            pages.forEach(function (pg) {
-                if (pg.items.length < 2) return;
-                var topStart = pg.hasDocTitle ? (marginTop + 96) : marginTop;
-                var availH = (pageH - marginBot) - topStart;
-                var usedH = 0;
-                pg.items.forEach(function (it) { usedH += labelH + it.drawH; });
-                var extra = Math.max(0, availH - usedH);
-                var gap = extra / pg.items.length;
-                var cursor = topStart;
-                pg.items.forEach(function (it) {
-                    it.y = Math.round(cursor);
-                    cursor += labelH + it.drawH + gap;
-                });
-            });
-            return pages;
-        }
-        function uint8ToPdfDataUrl(bytes) {
-            if (!bytes || !bytes.length) return '';
-            var bin = '', chunk = 0x8000;
-            for (var i = 0; i < bytes.length; i += chunk) {
-                bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
-            }
-            var b64 = (typeof btoa === 'function')
-                ? btoa(bin)
-                : (typeof Buffer !== 'undefined' ? Buffer.from(bytes).toString('base64') : '');
-            return b64 ? ('data:application/pdf;base64,' + b64) : '';
-        }
-        function buildA4PdfBytesFromJpegs(jpegPages) {
-            var objs = [];
-            function addObj(bodyBytes) { objs.push(bodyBytes); return objs.length; }
-            function strBytes(s) { var a = new Uint8Array(s.length); for (var i = 0; i < s.length; i++) a[i] = s.charCodeAt(i) & 0xff; return a; }
-            function concatBytes(parts) {
-                var total = 0; parts.forEach(function (p) { total += p.length; });
-                var out = new Uint8Array(total), off = 0;
-                parts.forEach(function (p) { out.set(p, off); off += p.length; });
-                return out;
-            }
-            var catalogId = addObj(strBytes(''));
-            var pagesId = addObj(strBytes(''));
-            var pageIds = [];
-            jpegPages.forEach(function (pg, i) {
-                var imgId = addObj(concatBytes([
-                    strBytes('<< /Type /XObject /Subtype /Image /Width ' + pg.w + ' /Height ' + pg.h + ' /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ' + pg.bytes.length + ' >>\nstream\n'),
-                    pg.bytes,
-                    strBytes('\nendstream')
-                ]));
-                var streamStr = 'q\n595.28 0 0 841.89 0 0 cm\n/Im' + i + ' Do\nQ\n';
-                var contentId = addObj(strBytes('<< /Length ' + streamStr.length + ' >>\nstream\n' + streamStr + 'endstream'));
-                var pageId = addObj(strBytes('<< /Type /Page /Parent ' + pagesId + ' 0 R /MediaBox [0 0 595.28 841.89] /Resources << /XObject << /Im' + i + ' ' + imgId + ' 0 R >> >> /Contents ' + contentId + ' 0 R >>'));
-                pageIds.push(pageId);
-            });
-            objs[catalogId - 1] = strBytes('<< /Type /Catalog /Pages ' + pagesId + ' 0 R >>');
-            objs[pagesId - 1] = strBytes('<< /Type /Pages /Kids [' + pageIds.map(function (id) { return id + ' 0 R'; }).join(' ') + '] /Count ' + pageIds.length + ' >>');
-            var chunks = [strBytes('%PDF-1.4\n')];
-            var offsets = [0], pos = chunks[0].length;
-            objs.forEach(function (body, idx) {
-                offsets.push(pos);
-                var head = strBytes((idx + 1) + ' 0 obj\n');
-                var tail = strBytes('\nendobj\n');
-                chunks.push(head, body, tail);
-                pos += head.length + body.length + tail.length;
-            });
-            var xrefPos = pos;
-            var xref = 'xref\n0 ' + (objs.length + 1) + '\n0000000000 65535 f \n';
-            for (var j = 1; j <= objs.length; j++) xref += String(offsets[j]).padStart(10, '0') + ' 00000 n \n';
-            var trailer = 'trailer\n<< /Size ' + (objs.length + 1) + ' /Root ' + catalogId + ' 0 R >>\nstartxref\n' + xrefPos + '\n%%EOF';
-            chunks.push(strBytes(xref + trailer));
-            return concatBytes(chunks);
-        }
+        var packSlidesIntoA4Pages = sharedPackSlidesIntoA4Pages;
+        var uint8ToPdfDataUrl = sharedUint8ToPdfDataUrl;
+        var buildA4PdfBytesFromJpegs = sharedBuildA4PdfBytesFromJpegs;
+        var stripHsSuffix = sharedStripHsSuffix;
         function exportHsSlidesToPdf(slidesList, deckTitle, meta) {
-            meta = meta || {};
-            if (!slidesList || !slidesList.length) {
-                if (global.LTDLibBridge && typeof global.LTDLibBridge.notify === 'function') global.LTDLibBridge.notify('Chưa có phiếu', 'Bài này chưa có Phiếu học tập nào để tải.', 'warning');
-                return Promise.resolve(null);
-            }
-            deckTitle = stripHsSuffix(deckTitle) || 'BÀI GIẢNG';
-            function resolveOneHsSlideFallback(sl) {
-                return getSlideDataUrl(sl.id).then(function (url) {
-                    var found = url || sl.dataUrl || '';
-                    if (found) return found;
-                    var tryZone2F = function () {
-                        if (meta.deckId && global.GasBridge && typeof global.GasBridge.fetchMinMapImageWithRetry === 'function') {
-                            return global.GasBridge.fetchMinMapImageWithRetry(sl.id, meta.deckId, 1).then(function (r2) {
-                                var u2 = (r2 && r2.ok && r2.dataUrl) || '';
-                                if (u2) sl.dataUrl = u2;
-                                return u2;
-                            }).catch(function () { return ''; });
-                        }
-                        return Promise.resolve('');
-                    };
-                    if (global.GasBridge && typeof global.GasBridge.loadImageFromDrive === 'function' && sl.id) {
-                        return global.GasBridge.loadImageFromDrive(sl.id, meta).then(function (r) {
-                            var remoteUrl = (r && r.ok && ((r.data && r.data.dataUrl) || r.dataUrl)) || '';
-                            if (remoteUrl) { sl.dataUrl = remoteUrl; return remoteUrl; }
-                            return tryZone2F();
-                        }).catch(tryZone2F);
+            return sharedExportHsSlidesToPdf(slidesList, deckTitle, meta, {
+                notify: function (msg, type) {
+                    if (global.LTDLibBridge && typeof global.LTDLibBridge.notify === 'function') {
+                        var title = type === 'error' ? 'Lỗi tải ảnh' : (type === 'warning' ? 'Chưa có phiếu' : 'Phiếu học tập');
+                        global.LTDLibBridge.notify(title, msg, type || 'info');
                     }
-                    return tryZone2F();
-                    return '';
-                }).then(function (finalUrl) {
-                    return { id: sl.id, title: sl.title, w: sl.w || 794, h: sl.h || 500, dataUrl: finalUrl || '' };
-                });
-            }
-            return prefetchHsSlidesBatch(slidesList, meta).then(function () {
-                return Promise.all(slidesList.map(resolveOneHsSlideFallback));
-            }).then(function (resolved) {
-                if (resolved.every(function (x) { return !x.dataUrl; })) {
-                    if (global.LTDLibBridge && typeof global.LTDLibBridge.notify === 'function') global.LTDLibBridge.notify('Lỗi tải ảnh', 'Không tải được ảnh phiếu học tập từ Drive. Vui lòng thử lại.', 'error');
-                    return null;
-                }
-                var pages = packSlidesIntoA4Pages(resolved);
-                var drawFailed = 0;
-                return Promise.all(pages.map(function (pg) {
-                    return new Promise(function (resolve) {
-                        var cv = document.createElement('canvas');
-                        cv.width = 1654; cv.height = 2339;
-                        var ctx = cv.getContext('2d');
-                        ctx.fillStyle = '#ffffff';
-                        ctx.fillRect(0, 0, 1654, 2339);
-                        if (pg.hasDocTitle) {
-                            ctx.fillStyle = '#0f172a';
-                            ctx.font = 'bold 44px "Times New Roman", Times, serif';
-                            ctx.textAlign = 'center';
-                            ctx.fillText(String(deckTitle || 'BÀI GIẢNG').toUpperCase(), 827, 132);
-                        }
-                        Promise.all(pg.items.map(function (it) {
-                            return new Promise(function (resItem) {
-                                ctx.fillStyle = '#0f172a';
-                                ctx.font = 'bold 30px "Times New Roman", Times, serif';
-                                ctx.textAlign = 'left';
-                                var cleanSub = String(it.title || '').replace(/^[^\p{L}\p{N}]+/gu, '').replace(/^Câu\s*\d+\s*[:.]\s*/i, '').trim();
-                                ctx.fillText('Câu ' + it.num + ': ' + cleanSub, 84, it.y + 32);
-                                if (!it.dataUrl) { drawFailed++; resItem(); return; }
-                                if (typeof Image === 'undefined') { resItem(); return; }
-                                var img = new Image();
-                                img.onload = function () { ctx.drawImage(img, it.x, it.y + 48, it.drawW, it.drawH); resItem(); };
-                                img.onerror = function () { drawFailed++; resItem(); };
-                                img.src = it.dataUrl;
-                            });
-                        })).then(function () {
-                            var jpgUrl = cv.toDataURL ? cv.toDataURL('image/jpeg', 0.92) : '';
-                            var b64 = jpgUrl.split(',')[1] || '';
-                            var bin = typeof atob === 'function' ? atob(b64) : '';
-                            var bytes = new Uint8Array(bin.length);
-                            for (var k = 0; k < bin.length; k++) bytes[k] = bin.charCodeAt(k);
-                            resolve({ w: 1654, h: 2339, bytes: bytes });
-                        });
-                    });
-                })).then(function (jpegPages) {
-                    if (drawFailed >= resolved.length) {
-                        if (global.LTDLibBridge && typeof global.LTDLibBridge.notify === 'function') global.LTDLibBridge.notify('Lỗi tải ảnh', 'Không vẽ được ảnh phiếu học tập lên PDF.', 'error');
-                        return null;
-                    }
-                    return jpegPages;
-                });
-            }).then(function (jpegPages) {
-                if (!jpegPages) return null;
-                var pdfBytes = buildA4PdfBytesFromJpegs(jpegPages);
-                var cleanName = String(deckTitle || 'Phieu_HS').replace(/[\\/:*?"<>|]/g, '_') + '_HS_A4.pdf';
-                if (meta && meta.returnDataUrlOnly) {
-                    return { fileName: cleanName, pages: jpegPages.length, bytes: pdfBytes.length, dataUrl: uint8ToPdfDataUrl(pdfBytes) };
-                }
-                var blob = new Blob([pdfBytes], { type: 'application/pdf' });
-                if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
-                    var u = URL.createObjectURL(blob);
-                    var a = document.createElement('a');
-                    a.href = u; a.download = cleanName;
-                    document.body.appendChild(a); a.click(); a.remove();
-                    setTimeout(function () { try { URL.revokeObjectURL(u); } catch (e) {} }, 3000);
-                }
-                return { fileName: cleanName, pages: jpegPages.length, bytes: pdfBytes.length };
+                },
+                prefetch: prefetchHsSlidesBatch,
+                persistLocal: false
             });
         }
         function triggerDirectPdfDownload(urlOrData, fileName) {
