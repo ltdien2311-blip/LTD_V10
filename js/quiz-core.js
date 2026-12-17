@@ -16394,7 +16394,7 @@ const COLS = 24;
             if (cmView === 'class' && cmGetClass(cmClassId)) { cmBackToList(); return; }
             closeClassManager();
         }
-        function cmOpenClass(id) { cmClassId = id; cmView = 'class'; cmTab = 'students'; cmStatsAssignId = null; cmAssignSubj = null; cmRender(); }
+        function cmOpenClass(id) { cmClassId = id; cmView = 'class'; cmTab = 'students'; cmStatsAssignId = null; cmAssignSubj = null; if (typeof cmGradeResetFilters === 'function') cmGradeResetFilters(true); cmRender(); }
         function cmSetTab(t) { cmTab = (t === 'import') ? 'students' : t; cmRender(); }
 
         function cmRender() {
@@ -16876,37 +16876,188 @@ const COLS = 24;
         }
         let cmModeFilter = 'all';
         function cmSetModeFilter(m) { cmModeFilter = m || 'all'; cmRender(); }
+
+        // ---------- [MT-101a] Thanh lọc Bảng điểm 1 dòng thông minh ----------
+        let cmGradeHideDeleted = true;
+        let cmGradeOnlySubmitted = null;   // null = tự bật khi lớp đã có bài nộp; true/false = thầy gạt thủ công
+        let cmGradeOnlyWeak = false;
+        let cmGradePickedIds = null;       // null = hiện tất cả đề hợp lệ; object { [aid]: true } = chỉ hiện đề đã tích
+        let cmGradePickOpen = false;
+        let cmGradePickSearch = '';
+        let cmGradeStuSearch = '';
+
+        function cmGradeResetFilters(skipRender) {
+            cmGradeHideDeleted = true;
+            cmGradeOnlySubmitted = null;
+            cmGradeOnlyWeak = false;
+            cmGradePickedIds = null;
+            cmGradePickOpen = false;
+            cmGradePickSearch = '';
+            cmGradeStuSearch = '';
+            if (!skipRender) cmRender();
+        }
+        function cmGradeToggleHideDeleted() { cmGradeHideDeleted = !cmGradeHideDeleted; cmGradePickedIds = null; cmRender(); }
+        function cmGradeToggleOnlySubmitted(curVal) { cmGradeOnlySubmitted = !curVal; cmGradePickedIds = null; cmRender(); }
+        function cmGradeToggleOnlyWeak() { cmGradeOnlyWeak = !cmGradeOnlyWeak; cmRender(); }
+        function cmGradeTogglePickOpen() { cmGradePickOpen = !cmGradePickOpen; cmRender(); }
+        function cmGradeSetStuSearch(v) {
+            cmGradeStuSearch = String(v == null ? '' : v);
+            const inp = document.getElementById('cm-grade-stu-search');
+            const pos = (inp && typeof inp.selectionStart === 'number') ? inp.selectionStart : cmGradeStuSearch.length;
+            cmRender();
+            const n = document.getElementById('cm-grade-stu-search');
+            if (n) { n.focus(); try { n.setSelectionRange(pos, pos); } catch (e) {} }
+        }
+        function cmGradeSetPickSearch(v) {
+            cmGradePickSearch = String(v == null ? '' : v);
+            const inp = document.getElementById('cm-grade-pick-search');
+            const pos = (inp && typeof inp.selectionStart === 'number') ? inp.selectionStart : cmGradePickSearch.length;
+            cmRender();
+            const n = document.getElementById('cm-grade-pick-search');
+            if (n) { n.focus(); try { n.setSelectionRange(pos, pos); } catch (e) {} }
+        }
+        function cmGradePickToggle(aid, checked) {
+            const cls = cmGetClass(cmClassId); if (!cls) return;
+            const st = cmGradeFilterState(cls);
+            if (!cmGradePickedIds) {
+                cmGradePickedIds = {};
+                st.eligibleAsg.forEach(x => { cmGradePickedIds[String(x.id)] = true; });
+            }
+            if (checked) cmGradePickedIds[String(aid)] = true;
+            else delete cmGradePickedIds[String(aid)];
+            cmRender();
+        }
+        function cmGradePickAll(selectAll) {
+            const cls = cmGetClass(cmClassId); if (!cls) return;
+            if (selectAll) {
+                cmGradePickedIds = null;
+            } else {
+                cmGradePickedIds = {};
+            }
+            cmRender();
+        }
+        function cmGradeFilterState(cls) {
+            const rawAsg = cmSortedAssignments(cls).reverse();
+            const allStu = cmSortedStudents(cls);
+            const afterHideDel = cmGradeHideDeleted ? rawAsg.filter(a => Boolean(cmTopicOf(a))) : rawAsg;
+            const deletedCount = rawAsg.filter(a => !cmTopicOf(a)).length;
+
+            const hasSubMap = {};
+            let anyHasSub = false;
+            afterHideDel.forEach(a => {
+                const ok = allStu.some(s => Boolean(cmBestResult(cls, s, a)));
+                hasSubMap[String(a.id)] = ok;
+                if (ok) anyHasSub = true;
+            });
+
+            const effectiveOnlySub = (cmGradeOnlySubmitted === null) ? anyHasSub : Boolean(cmGradeOnlySubmitted);
+            const eligibleAsg = effectiveOnlySub ? afterHideDel.filter(a => hasSubMap[String(a.id)]) : afterHideDel;
+            const visibleAsg = cmGradePickedIds ? eligibleAsg.filter(a => Boolean(cmGradePickedIds[String(a.id)])) : eligibleAsg;
+
+            const qStu = cmNormLoose(cmGradeStuSearch);
+            const colSums = visibleAsg.map(() => ({ n: 0, sum: 0 }));
+            const rowObjs = [];
+            allStu.forEach(s => {
+                if (qStu && cmNormLoose(s.name).indexOf(qStu) < 0) return;
+                let rn = 0, rsum = 0, rsub = 0;
+                const cells = visibleAsg.map(a => {
+                    const b = cmBestResult(cls, s, a);
+                    if (b) { rsub++; if (b.val !== null) { rn++; rsum += b.val; } }
+                    return b;
+                });
+                const avg = rn ? rsum / rn : null;
+                if (cmGradeOnlyWeak && !(avg !== null && avg < 5)) return;
+                cells.forEach((b, k) => { if (b && b.val !== null) { colSums[k].n++; colSums[k].sum += b.val; } });
+                rowObjs.push({ s, cells, avg, submitted: rsub });
+            });
+            let cN = 0, cSum = 0;
+            rowObjs.forEach(r => { if (r.avg !== null) { cN++; cSum += r.avg; } });
+            const overallAvg = cN ? cSum / cN : null;
+            const isDirty = !cmGradeHideDeleted || cmGradeOnlySubmitted !== null || cmGradeOnlyWeak || cmGradePickedIds !== null || Boolean(cmGradeStuSearch.trim());
+            return {
+                rawAsg, afterHideDel, deletedCount, anyHasSub,
+                effectiveOnlySub, eligibleAsg, visibleAsg,
+                rows: rowObjs, colSums, overallAvg, isDirty,
+                totalStudents: allStu.length
+            };
+        }
+
         function cmGradesHtml(cls) {
             const effAsg = cmSortedAssignments(cls);
             if (!effAsg.length) return '<div class="cm-card p-8 text-center text-sm font-bold text-slate-500">Chưa có bài làm hay đề giao nào cho lớp này. Học sinh làm bài bằng <b>Chọn làm bài này</b> hoặc <b>Chơi trực tiếp</b> sẽ tự hiện tại đây.</div>';
             if (!cls.students.length) return '<div class="cm-card p-8 text-center text-sm font-bold text-slate-500">Lớp chưa có học sinh. Hãy thêm ở thẻ <b>👥 Học sinh</b>.</div>';
-            const asg = cmSortedAssignments(cls).reverse();
-            const head = asg.map(a => `<th class="text-center" style="min-width:110px" title="${_escHtml(cmTopicTitle(a))}"><div class="truncate" style="max-width:150px">${_escHtml(cmTopicTitle(a))}</div><div class="normal-case font-bold text-slate-400" style="font-size:10px">${a.dueAt ? 'Hạn ' + cmFmtDate(a.dueAt) : ''}</div></th>`).join('');
-            const sums = asg.map(() => ({ n: 0, sum: 0 }));
-            const rows = cmSortedStudents(cls).map((s, i) => {
-                const cells = asg.map((a, k) => {
-                    const b = cmBestResult(cls, s, a);
-                    if (!b) {
-                        const over = a.dueAt && Date.now() > a.dueAt;
-                        return `<td class="text-center"><span class="cm-chip ${over ? 'bg-red-50 text-red-500' : 'bg-slate-100 text-slate-400'}">${over ? 'Chưa nộp' : '—'}</span></td>`;
-                    }
-                    if (b.val !== null) { sums[k].n++; sums[k].sum += b.val; }
-                    return `<td class="text-center" style="cursor:pointer" onclick="cmShowAttempts('${_escHtml(s.id)}','${_escHtml(a.id)}')" title="Bấm để xem tất cả các lần làm"><span class="cm-chip ${cmScoreColor(b.val)}">${cmFmt(b.val)}</span>${b.late ? ' <span title="Nộp trễ hạn">⏰</span>' : ''}${b.n > 1 ? ` <span class="cm-chip bg-indigo-100 text-indigo-700" style="padding:0 6px">${b.n} lần</span>` : ''}</td>`;
-                }).join('');
-                const stt = cmStudentStats(cls, s);
-                return `<tr><td class="text-center text-slate-500">${i + 1}</td><td class="whitespace-nowrap">${_escHtml(s.name)}</td>${cells}<td class="text-center"><span class="cm-chip ${cmScoreColor(stt.avg)}">${cmFmt(stt.avg)}</span></td></tr>`;
-            }).join('');
-            const foot = `<tr style="background:#f1f5f9"><td></td><td class="font-black uppercase text-xs">Trung bình đề</td>${sums.map(x => `<td class="text-center font-black">${cmFmt(x.n ? x.sum / x.n : null)}</td>`).join('')}<td class="text-center font-black">${cmFmt(cmClassAvg(cls))}</td></tr>`;
+
+            const st = cmGradeFilterState(cls);
+            const chipCls = on => on
+                ? 'cm-btn bg-teal-600 text-white border-teal-600'
+                : 'cm-btn bg-white text-slate-600 border-slate-300';
+
+            const qPick = cmNormLoose(cmGradePickSearch);
+            const pickItems = st.eligibleAsg.filter(a => !qPick || cmNormLoose(cmTopicTitle(a)).indexOf(qPick) >= 0);
+            const popoverHtml = cmGradePickOpen ? `<div class="absolute left-0 mt-1.5 w-80 max-w-[90vw] bg-white border border-slate-200 rounded-xl shadow-xl p-3 z-40">
+                    <div class="flex items-center gap-1.5 mb-2">
+                        <input id="cm-grade-pick-search" type="text" class="cm-inp flex-1 text-xs" placeholder="Tìm nhanh tên đề..." value="${_escHtml(cmGradePickSearch)}" oninput="cmGradeSetPickSearch(this.value)">
+                        <button type="button" class="text-slate-400 hover:text-slate-700 font-black px-1.5" onclick="cmGradeTogglePickOpen()" title="Đóng">✕</button>
+                    </div>
+                    <div class="flex items-center justify-between text-xs font-bold mb-2 pb-1.5 border-b border-slate-100">
+                        <button type="button" class="text-teal-700 hover:underline" onclick="cmGradePickAll(true)">Chọn hết</button>
+                        <span class="text-slate-400">${st.visibleAsg.length}/${st.eligibleAsg.length} đề</span>
+                        <button type="button" class="text-rose-600 hover:underline" onclick="cmGradePickAll(false)">Bỏ hết</button>
+                    </div>
+                    <div class="max-h-56 overflow-y-auto space-y-1">
+                        ${pickItems.length ? pickItems.map(a => {
+                            const chk = !cmGradePickedIds || Boolean(cmGradePickedIds[String(a.id)]);
+                            const delTag = !cmTopicOf(a) ? ' <span class="text-[10px] text-amber-600">(đã xóa)</span>' : '';
+                            return `<label class="flex items-start gap-2 px-1.5 py-1 rounded hover:bg-slate-50 cursor-pointer text-xs font-bold text-slate-700"><input type="checkbox" class="mt-0.5 cursor-pointer" ${chk ? 'checked' : ''} onchange="cmGradePickToggle('${_escHtml(String(a.id).replace(/'/g, "\\'"))}', this.checked)"><span class="leading-snug">${_escHtml(cmTopicTitle(a))}${delTag}</span></label>`;
+                        }).join('') : '<div class="text-xs text-slate-400 font-bold py-2 text-center">Không tìm thấy đề phù hợp.</div>'}
+                    </div>
+                </div>` : '';
+
+            const filterBar = `<div class="flex flex-wrap items-center gap-2 mb-3 bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-2">
+                <button type="button" class="${chipCls(cmGradeHideDeleted)}" style="font-size:12px;padding:5px 10px" onclick="cmGradeToggleHideDeleted()" title="Ẩn các đề không còn trong Thư viện">${cmGradeHideDeleted ? '✓ ' : ''}Ẩn đề đã xóa${st.deletedCount ? ` (${st.deletedCount})` : ''}</button>
+                <button type="button" class="${chipCls(st.effectiveOnlySub)}" style="font-size:12px;padding:5px 10px" onclick="cmGradeToggleOnlySubmitted(${st.effectiveOnlySub ? 'true' : 'false'})" title="Chỉ hiện các đề có ít nhất 1 bài nộp">${st.effectiveOnlySub ? '✓ ' : ''}Có bài nộp</button>
+                <button type="button" class="${chipCls(cmGradeOnlyWeak)}" style="font-size:12px;padding:5px 10px" onclick="cmGradeToggleOnlyWeak()" title="Chỉ hiện học sinh có điểm TB dưới 5 theo bộ đề đang lọc">${cmGradeOnlyWeak ? '✓ ' : ''}Cần kèm (&lt;5)</button>
+                <div class="relative">
+                    <button type="button" class="cm-btn bg-white text-slate-700 border-slate-300" style="font-size:12px;padding:5px 10px" onclick="cmGradeTogglePickOpen()">📋 Chọn đề (${st.visibleAsg.length}/${st.eligibleAsg.length})</button>
+                    ${popoverHtml}
+                </div>
+                <input id="cm-grade-stu-search" type="text" class="cm-inp" style="font-size:12px;padding:5px 10px;min-width:170px;flex:1;max-width:240px" placeholder="🔍 Tìm học sinh..." value="${_escHtml(cmGradeStuSearch)}" oninput="cmGradeSetStuSearch(this.value)">
+                ${st.isDirty ? `<button type="button" class="cm-btn bg-amber-50 text-amber-700 border-amber-300" style="font-size:12px;padding:5px 10px" onclick="cmGradeResetFilters()">↺ Mặc định</button>` : ''}
+            </div>`;
+
+            let tableHtml = '';
+            if (st.afterHideDel.length === 0 && st.deletedCount > 0) {
+                tableHtml = `<div class="cm-card p-8 text-center text-sm font-bold text-amber-700 bg-amber-50 border border-amber-200">Đang ẩn ${st.deletedCount} đề đã xóa khỏi Thư viện — bấm tắt nút <b>Ẩn đề đã xóa</b> ở thanh lọc phía trên để xem lại lịch sử điểm cũ.</div>`;
+            } else if (!st.visibleAsg.length) {
+                tableHtml = `<div class="cm-card p-8 text-center text-sm font-bold text-slate-500">Không có cột đề nào đang được chọn hiển thị. Bấm <b>📋 Chọn đề</b> hoặc <b>↺ Mặc định</b> để hiện lại.</div>`;
+            } else {
+                const asg = st.visibleAsg;
+                const head = asg.map(a => `<th class="text-center" style="min-width:110px" title="${_escHtml(cmTopicTitle(a))}"><div class="truncate" style="max-width:150px">${_escHtml(cmTopicTitle(a))}</div><div class="normal-case font-bold text-slate-400" style="font-size:10px">${a.dueAt ? 'Hạn ' + cmFmtDate(a.dueAt) : ''}</div></th>`).join('');
+                const rows = st.rows.length ? st.rows.map((row, i) => {
+                    const s = row.s;
+                    const cells = row.cells.map((b, k) => {
+                        const a = asg[k];
+                        if (!b) {
+                            const over = a.dueAt && Date.now() > a.dueAt;
+                            return `<td class="text-center"><span class="cm-chip ${over ? 'bg-red-50 text-red-500' : 'bg-slate-100 text-slate-400'}">${over ? 'Chưa nộp' : '—'}</span></td>`;
+                        }
+                        return `<td class="text-center" style="cursor:pointer" onclick="cmShowAttempts('${_escHtml(s.id)}','${_escHtml(a.id)}')" title="Bấm để xem tất cả các lần làm"><span class="cm-chip ${cmScoreColor(b.val)}">${cmFmt(b.val)}</span>${b.late ? ' <span title="Nộp trễ hạn">⏰</span>' : ''}${b.n > 1 ? ` <span class="cm-chip bg-indigo-100 text-indigo-700" style="padding:0 6px">${b.n} lần</span>` : ''}</td>`;
+                    }).join('');
+                    return `<tr><td class="text-center text-slate-500">${i + 1}</td><td class="whitespace-nowrap">${_escHtml(s.name)}</td>${cells}<td class="text-center"><span class="cm-chip ${cmScoreColor(row.avg)}">${cmFmt(row.avg)}</span></td></tr>`;
+                }).join('') : `<tr><td colspan="${asg.length + 3}" class="text-center py-6 text-sm font-bold text-slate-400">Không có học sinh nào khớp bộ lọc hiện tại.</td></tr>`;
+                const foot = `<tr style="background:#f1f5f9"><td></td><td class="font-black uppercase text-xs">Trung bình đề</td>${st.colSums.map(x => `<td class="text-center font-black">${cmFmt(x.n ? x.sum / x.n : null)}</td>`).join('')}<td class="text-center font-black">${cmFmt(st.overallAvg)}</td></tr>`;
+                tableHtml = `<div class="cm-card overflow-x-auto"><table class="cm-table"><thead><tr><th class="text-center">STT</th><th>Họ và tên</th>${head}<th class="text-center">TB</th></tr></thead><tbody>${rows}${foot}</tbody></table></div>`;
+            }
+
             const un = cmUnmatched(cls);
             const unHtml = un.length ? `<div class="cm-card p-4 mt-4">
                     <div class="text-sm font-black text-amber-700 uppercase mb-2">⚠ Bài nộp chưa khớp danh sách lớp (${un.length})</div>
-                    <div class="space-y-1.5">${un.slice(0, 30).map(({ a, r }) => `<div class="flex flex-wrap items-center gap-2 text-sm font-bold"><span>${_escHtml(r.studentName)}</span><span class="text-slate-400">•</span><span class="text-slate-600">${_escHtml(cmTopicTitle(a))}</span><span class="cm-chip ${cmScoreColor(cmScoreNum(r.score10))}">${_escHtml(String(r.score10 == null ? '' : r.score10))}</span><button type="button" class="cm-btn bg-teal-50 text-teal-700 border-teal-300" style="padding:2px 10px" onclick="cmAddUnmatched('${_escHtml(String(r.studentName).replace(/'/g, "\\'"))}')">+ Thêm vào lớp</button></div>`).join('')}</div>
+                    <div class="space-y-1.5">${un.slice(0, 30).map(({ a, r }) => `<div class="flex flex-wrap items-center gap-2 text-sm font-bold"><span>${_escHtml(r.studentName)}</span><span class="text-slate-400">•</span><span class="text-slate-600">${_escHtml(cmTopicTitle(a))}</span><span class="cm-chip ${cmScoreColor(cmScoreNum(r.score10))}">${_escHtml(String(r.score10 == null ? '' : r.score10))}</span><button type="button" class="cm-btn bg-teal-50 text-teal-700 border-teal-300" style="padding:2px 10px" onclick="cmAddUnmatched('${_escHtml(String(r.studentName).replace(/'/g, "\'"))}')">+ Thêm vào lớp</button></div>`).join('')}</div>
                 </div>` : '';
-            return `<div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+            return `<div class="flex flex-wrap items-center justify-between gap-2 mb-2">
                     <div class="text-xs font-bold text-slate-500"><label class="mr-1">Điểm tính theo:</label><select class="cm-inp cursor-pointer" onchange="cmSetScoreMode(this.value)"><option value="latest" ${cmScoreMode === 'latest' ? 'selected' : ''}>Lần làm mới nhất</option><option value="best" ${cmScoreMode === 'best' ? 'selected' : ''}>Điểm cao nhất</option><option value="first" ${cmScoreMode === 'first' ? 'selected' : ''}>Lần đầu tiên</option></select> <label class="ml-2 mr-1">Hình thức:</label><select class="cm-inp cursor-pointer" onchange="cmSetModeFilter(this.value)"><option value="all" ${cmModeFilter === 'all' ? 'selected' : ''}>Tất cả (Làm bài + Live)</option><option value="exam" ${cmModeFilter === 'exam' ? 'selected' : ''}>📝 Chọn làm bài</option><option value="live" ${cmModeFilter === 'live' ? 'selected' : ''}>🎮 Chơi trực tiếp</option></select> • Bấm vào ô điểm để xem từng lần làm</div>
                     <div class="flex gap-2 flex-wrap"><button type="button" onclick="cmSyncLatestResults(false)" class="cm-btn bg-sky-600 text-white" style="font-size:14px;padding:8px 14px">🔄 Cập nhật kết quả mới</button><button type="button" onclick="cmExportGrades()" class="cm-btn bg-emerald-600 text-white" style="font-size:14px;padding:8px 18px">⬇️ Xuất Excel</button></div>
-                </div>
-                <div class="cm-card overflow-x-auto"><table class="cm-table"><thead><tr><th class="text-center">STT</th><th>Họ và tên</th>${head}<th class="text-center">TB</th></tr></thead><tbody>${rows}${foot}</tbody></table></div>${unHtml}`;
+                </div>${filterBar}${tableHtml}${unHtml}`;
         }
         function cmAddUnmatched(name) {
             const cls = cmGetClass(cmClassId); if (!cls) return;
@@ -16915,13 +17066,15 @@ const COLS = 24;
         }
         function cmExportGrades() {
             const cls = cmGetClass(cmClassId); if (!cls) return;
-            const asg = cmSortedAssignments(cls).reverse();
+            const st = cmGradeFilterState(cls);
+            const asg = st.visibleAsg;
             const esc = x => String(x == null ? '' : x).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
             let h = `<tr><th>STT</th><th>Họ và tên</th>${asg.map(a => `<th>${esc(cmTopicTitle(a))}</th>`).join('')}<th>Điểm TB</th><th>Ghi chú</th></tr>`;
-            cmSortedStudents(cls).forEach((s, i) => {
-                const cells = asg.map(a => { const b = cmBestResult(cls, s, a); return `<td>${b ? cmFmt(b.val) + (b.late ? ' (trễ)' : '') + (b.n > 1 ? ' (' + b.n + ' lần)' : '') : ''}</td>`; }).join('');
-                h += `<tr><td>${i + 1}</td><td>${esc(s.name)}</td>${cells}<td>${cmFmt(cmStudentStats(cls, s).avg).replace('—', '')}</td><td>${esc(s.note || '')}</td></tr>`;
+            st.rows.forEach((row, i) => {
+                const cells = row.cells.map(b => `<td>${b ? cmFmt(b.val) + (b.late ? ' (trễ)' : '') + (b.n > 1 ? ' (' + b.n + ' lần)' : '') : ''}</td>`).join('');
+                h += `<tr><td>${i + 1}</td><td>${esc(row.s.name)}</td>${cells}<td>${cmFmt(row.avg).replace('—', '')}</td><td>${esc(row.s.note || '')}</td></tr>`;
             });
+            h += `<tr><td></td><td><b>Trung bình đề</b></td>${st.colSums.map(x => `<td><b>${cmFmt(x.n ? x.sum / x.n : null).replace('—', '')}</b></td>`).join('')}<td><b>${cmFmt(st.overallAvg).replace('—', '')}</b></td><td></td></tr>`;
             const doc = `<html xmlns:x="urn:schemas-microsoft-com:office:excel"><head><meta charset="UTF-8"></head><body><h3>Bảng điểm lớp ${esc(cls.name)}</h3><table border="1">${h}</table></body></html>`;
             const blob = new Blob(['\ufeff' + doc], { type: 'application/vnd.ms-excel;charset=utf-8' });
             const url = URL.createObjectURL(blob);
