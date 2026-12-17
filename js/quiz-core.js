@@ -13493,7 +13493,11 @@ const COLS = 24;
             return '🌐 Tất cả';
         }
 
+        const _pendingPublishIds = new Set();
+        window._pendingPublishIds = _pendingPublishIds;
         function commitPublishTopic(id, newStatus, scopeObj, pdfMeta) {
+            const tid = String(id || '');
+            if (tid && _pendingPublishIds.has(tid)) return;
             const idx = savedTopics.findIndex(t => t.id === id);
             if (idx === -1) return;
             savedTopics[idx].isPublished = newStatus;
@@ -13531,24 +13535,44 @@ const COLS = 24;
                 openPublishLinkModal(id, true);
             }
             if (useGasPub) {
+                if (tid) {
+                    _pendingPublishIds.add(tid);
+                    renderLibraryList();
+                }
+                const topicTitleSafe = (savedTopics[idx] && savedTopics[idx].subtitle) || id;
                 if (newStatus) _plSet('publink-server', '⏳ Đang đẩy bài & PUB_INDEX.json lên Google Drive...', 'text-amber-700');
                 Promise.resolve(window.GasBridge.publishTopicToDrive(savedTopics[idx])).then(res => {
                     if (newStatus) {
-                        if (res && res.ok && res.fbOk !== false) {
+                        if (res && res.ok && res.libOk !== false && res.fbOk !== false) {
                             _plSet('publink-server', '✅ Đã xuất bản lên Google Drive & Firebase — học sinh mở app là thấy ngay.', 'text-emerald-700');
-                        } else if (res && res.ok && res.fbOk === false) {
-                            _plSet('publink-server', '⚠️ Đã lưu Drive nhưng đồng bộ nhanh Firebase bị lỗi (' + (res.fbError || 'mạng/timeout') + '). Hãy bấm Xuất bản lại để học sinh thấy ngay.', 'text-amber-700');
+                        } else if (res && res.ok && (res.fbOk === false || res.libOk === false)) {
+                            const detailErr = [res.fbError, res.libError].filter(Boolean).join('; ') || 'mạng/timeout';
+                            _plSet('publink-server', '⚠️ Đã lưu PUB_INDEX trên Drive nhưng đồng bộ chưa đủ (' + detailErr + '). Hãy bấm Xuất bản lại để học sinh thấy ngay.', 'text-amber-700');
                         } else {
                             _plSet('publink-server', '⚠️ Lỗi đẩy Drive: ' + ((res && res.error) || 'Không rõ lỗi. Hãy kiểm tra kết nối GAS #1.'), 'text-red-600');
                         }
                     } else {
-                        const msg = (res && res.ok)
-                            ? `Chủ đề "${savedTopics[idx].subtitle}" đã được hủy xuất bản trên Google Drive (PUB_INDEX.json).`
-                            : `Đã hủy xuất bản trên máy nhưng đồng bộ Drive gặp lỗi: ${(res && res.error) || 'Không rõ'}`;
-                        showModal('Đã hủy xuất bản', msg, (res && res.ok) ? 'info' : 'warning');
+                        if (res && res.ok && res.libOk !== false && res.fbOk !== false) {
+                            showModal('Đã hủy xuất bản', `Chủ đề "${topicTitleSafe}" đã được hủy xuất bản đồng bộ trên cả Google Drive (PUB_INDEX.json & LIB_INDEX_V2.json) và Firebase.`, 'info');
+                        } else if (res && res.ok) {
+                            const detailErr = [res.fbError, res.libError].filter(Boolean).join('; ') || 'mạng/timeout';
+                            showModal('Cảnh báo đồng bộ khi hủy xuất bản', `Đã gỡ "${topicTitleSafe}" khỏi PUB_INDEX trên Drive nhưng đồng bộ phụ chưa đủ (${detailErr}). Trạng thái tạm được khóa an toàn trên máy, thầy/cô nên bấm thử lại khi mạng ổn định.`, 'warning');
+                        } else {
+                            showModal('Lỗi hủy xuất bản', `Đã tạm ẩn "${topicTitleSafe}" trên máy nhưng đồng bộ Google Drive gặp lỗi: ${(res && res.error) || 'Không rõ lỗi'}.`, 'warning');
+                        }
                     }
                 }).catch(err => {
-                    if (newStatus) _plSet('publink-server', '⚠️ Lỗi đẩy Drive: ' + (err && err.message ? err.message : String(err)), 'text-red-600');
+                    const errMsg = (err && err.message) ? err.message : String(err);
+                    if (newStatus) {
+                        _plSet('publink-server', '⚠️ Lỗi đẩy Drive: ' + errMsg, 'text-red-600');
+                    } else {
+                        showModal('Lỗi hủy xuất bản', `Không thể đồng bộ hủy xuất bản chủ đề "${topicTitleSafe}" lên Google Drive: ${errMsg}.`, 'warning');
+                    }
+                }).finally(() => {
+                    if (tid) {
+                        _pendingPublishIds.delete(tid);
+                        renderLibraryList();
+                    }
                 });
                 return;
             }
@@ -13799,6 +13823,7 @@ const COLS = 24;
         }
         function togglePublishTopic(id) {
             if (isStudentMode) return;
+            if (_pendingPublishIds.has(String(id || ''))) return;
             const idx = savedTopics.findIndex(t => t && t.id === id);
             if (idx === -1) return;
             const newStatus = !Boolean(savedTopics[idx].isPublished);
@@ -15436,13 +15461,18 @@ const COLS = 24;
                         ? `<span class="px-2.5 py-0.5 rounded-full text-[13px] font-extrabold bg-emerald-100 text-emerald-800 border border-emerald-300">${_escHtml(formatPublishScopeLabel(topic.publishScope))}</span>`
                         : `<span class="px-2.5 py-0.5 rounded-full text-[15px] font-extrabold bg-amber-100 text-amber-800 border border-amber-300">⏳ Chưa xuất bản</span>`);
 
-                const publishBtnHtml = isPub
-                    ? `<button type="button" onclick="togglePublishTopic('${topic.id}')" class="px-3.5 py-2.5 rounded-xl font-black text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-300 text-[15px] transition-transform active:scale-95" title="Nhấn để ẩn bài này khỏi Thư viện của Học sinh">
-                        🔒 Hủy xuất bản
+                const isPubPending = _pendingPublishIds.has(String(topic.id || ''));
+                const publishBtnHtml = isPubPending
+                    ? `<button type="button" disabled class="px-3.5 py-2.5 rounded-xl font-black text-slate-600 bg-slate-100 border border-slate-300 text-[15px] opacity-80 cursor-wait" title="Đang đồng bộ trạng thái xuất bản lên Drive & Firebase...">
+                        ⏳ Đang đồng bộ...
                     </button>`
-                    : `<button type="button" onclick="togglePublishTopic('${topic.id}')" class="px-4 py-2.5 rounded-xl font-black text-white bg-gradient-to-r from-amber-500 to-orange-600 hover:from-amber-600 hover:to-orange-700 shadow-sm text-[15px] uppercase transition-transform active:scale-95" title="Nhấn để xuất bản bài này sang Thư viện của Học sinh">
-                        🚀 Xuất bản
-                    </button>`;
+                    : (isPub
+                        ? `<button type="button" onclick="togglePublishTopic('${topic.id}')" class="px-3.5 py-2.5 rounded-xl font-black text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-300 text-[15px] transition-transform active:scale-95" title="Nhấn để ẩn bài này khỏi Thư viện của Học sinh">
+                            🔒 Hủy xuất bản
+                        </button>`
+                        : `<button type="button" onclick="togglePublishTopic('${topic.id}')" class="px-4 py-2.5 rounded-xl font-black text-white bg-gradient-to-r from-amber-500 to-orange-600 hover:from-amber-600 hover:to-orange-700 shadow-sm text-[15px] uppercase transition-transform active:scale-95" title="Nhấn để xuất bản bài này sang Thư viện của Học sinh">
+                            🚀 Xuất bản
+                        </button>`);
 
                 const resultCount = Array.isArray(studentResultsByTopic[topic.id]) ? studentResultsByTopic[topic.id].length : 0;
 
