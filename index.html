@@ -500,7 +500,8 @@ body, button, input, select, textarea { font-family: 'UTM HelvetIns', 'Roboto', 
             white-space: normal !important;
             vertical-align: baseline !important;
         }
-        .mt99c-a4-page .katex.mt93b6-wrapped {
+        .mt99c-a4-page .katex.mt93b6-wrapped,
+        .obs-blk-content .katex.mt93b6-wrapped {
             vertical-align: text-top !important;
         }
         .katex.mt93b6-wrapped > .katex-html {
@@ -601,8 +602,19 @@ body, button, input, select, textarea { font-family: 'UTM HelvetIns', 'Roboto', 
         function getLayoutModeKey() {
             return (isMobileView() ? 'M' : 'D') + '|' + (isPrintingA4() ? 'P' : 'N');
         }
+        function getObsStageScale(kEl) {
+            var st = (kEl && kEl.closest) ? kEl.closest('#obs-stage-1080p') : null;
+            if (!st || !st.offsetWidth || !st.getBoundingClientRect) return 1;
+            var rw = st.getBoundingClientRect().width;
+            return (rw > 20) ? (rw / st.offsetWidth) : 1;
+        }
         function getAvailWidth(kEl) {
+            var obsScale = getObsStageScale(kEl);
             var host = kEl.closest ? (
+                kEl.closest('.obs-opt-txt') ||
+                kEl.closest('.obs-q-stem') ||
+                kEl.closest('.obs-blk-content') ||
+                kEl.closest('.obs-col') ||
                 kEl.closest('.q-option-text') ||
                 kEl.closest('.q-tf-text') ||
                 kEl.closest('.q-tf-btn') ||
@@ -621,7 +633,7 @@ body, button, input, select, textarea { font-family: 'UTM HelvetIns', 'Roboto', 
                 kEl.parentElement
             ) : kEl.parentElement;
             if (!host) return 0;
-            var hw = host.clientWidth || (host.getBoundingClientRect ? host.getBoundingClientRect().width : 0);
+            var hw = host.clientWidth || (host.getBoundingClientRect ? (host.getBoundingClientRect().width / obsScale) : 0);
             if (kEl.closest && kEl.closest('.mt99c-a4-page')) {
                 var prevSib = kEl.previousElementSibling;
                 if (prevSib && prevSib.tagName === 'B') {
@@ -652,14 +664,15 @@ body, button, input, select, textarea { font-family: 'UTM HelvetIns', 'Roboto', 
             }
             return cap > 40 ? (cap - 6) : 0;
         }
-        function measureNaturalWidth(kEl, htmlEl) {
+        function measureNaturalWidth(kEl, htmlEl, obsScale) {
+            var sc = (obsScale && obsScale > 0) ? obsScale : 1;
             var prevMax = kEl.style.maxWidth;
             var prevDisp = kEl.style.display;
             kEl.style.maxWidth = 'none';
             var w1 = kEl.scrollWidth || 0;
-            var w2 = kEl.getBoundingClientRect ? kEl.getBoundingClientRect().width : 0;
+            var w2 = kEl.getBoundingClientRect ? (kEl.getBoundingClientRect().width / sc) : 0;
             var w3 = htmlEl ? (htmlEl.scrollWidth || 0) : 0;
-            var w4 = (htmlEl && htmlEl.getBoundingClientRect) ? htmlEl.getBoundingClientRect().width : 0;
+            var w4 = (htmlEl && htmlEl.getBoundingClientRect) ? (htmlEl.getBoundingClientRect().width / sc) : 0;
             kEl.style.maxWidth = prevMax;
             kEl.style.display = prevDisp;
             return Math.max(w1, w2, w3, w4);
@@ -816,7 +829,8 @@ body, button, input, select, textarea { font-family: 'UTM HelvetIns', 'Roboto', 
             }
             return true;
         }
-        function collectBaseItems(htmlEl) {
+        function collectBaseItems(htmlEl, obsScale) {
+            var sc = (obsScale && obsScale > 0) ? obsScale : 1;
             var bases = htmlEl ? htmlEl.querySelectorAll(':scope > .base') : [];
             var items = [];
             var parenDepth = 0;
@@ -825,7 +839,7 @@ body, button, input, select, textarea { font-family: 'UTM HelvetIns', 'Roboto', 
                 var children = Array.from(bases[bi].children || []);
                 for (var ci = 0; ci < children.length; ci++) {
                     var ch = children[ci];
-                    var cw = ch.getBoundingClientRect ? ch.getBoundingClientRect().width : 0;
+                    var cw = ch.getBoundingClientRect ? (ch.getBoundingClientRect().width / sc) : 0;
                     if (!cw && ch.offsetWidth) cw = ch.offsetWidth;
                     var tier = classifyNode(ch, parenDepth);
                     items.push({ base: bases[bi], node: ch, w: cw, tier: tier });
@@ -837,8 +851,10 @@ body, button, input, select, textarea { font-family: 'UTM HelvetIns', 'Roboto', 
         function fitOneKatex(kEl, force) {
             if (!kEl || !kEl.querySelector) return;
             var inStudioA4 = !!(kEl.closest && kEl.closest('.mt99c-a4-page'));
+            var inObsStage = !!(kEl.closest && kEl.closest('#obs-stage-1080p'));
+            var smartStage = inStudioA4 || inObsStage;
             var mobile = isMobileView();
-            if (!mobile && !inStudioA4) {
+            if (!mobile && !smartStage) {
                 if (kEl.getAttribute('data-kx-fitted')) {
                     kEl.style.fontSize = '';
                     resetKatexBreaks(kEl);
@@ -846,6 +862,7 @@ body, button, input, select, textarea { font-family: 'UTM HelvetIns', 'Roboto', 
                 }
                 return;
             }
+            var obsScale = inObsStage ? getObsStageScale(kEl) : 1;
             var avail = getAvailWidth(kEl);
             if (!avail) return;
             var key = String(Math.round(avail));
@@ -855,13 +872,13 @@ body, button, input, select, textarea { font-family: 'UTM HelvetIns', 'Roboto', 
             resetKatexBreaks(kEl);
 
             var htmlEl = kEl.querySelector('.katex-html');
-            var fullW = measureNaturalWidth(kEl, htmlEl);
+            var fullW = measureNaturalWidth(kEl, htmlEl, obsScale);
             if (!fullW || fullW <= avail) {
                 kEl.setAttribute('data-kx-fitted', key);
                 return;
             }
 
-            if (inStudioA4 && htmlEl && htmlEl.querySelectorAll) {
+            if (smartStage && htmlEl && htmlEl.querySelectorAll) {
                 var rawBases = htmlEl.querySelectorAll(':scope > .base');
                 if (rawBases && rawBases.length > 1) {
                     var firstB = rawBases[0];
@@ -872,9 +889,9 @@ body, button, input, select, textarea { font-family: 'UTM HelvetIns', 'Roboto', 
                     }
                 }
             }
-            var items = collectBaseItems(htmlEl);
+            var items = collectBaseItems(htmlEl, obsScale);
             var didSplit = false;
-            if (inStudioA4 && items.length) {
+            if (smartStage && items.length) {
                 var totalItemsW = 0;
                 for (var twi = 0; twi < items.length; twi++) totalItemsW += items[twi].w;
                 var arrowSplitDone = false;
@@ -965,7 +982,7 @@ body, button, input, select, textarea { font-family: 'UTM HelvetIns', 'Roboto', 
                 kEl.classList.add('mt93b6-wrapped');
                 attachTrailingPunct(kEl, htmlEl);
             }
-            var afterW = measureNaturalWidth(kEl, htmlEl);
+            var afterW = measureNaturalWidth(kEl, htmlEl, obsScale);
             if (afterW > avail) {
                 var ratio = Math.max(0.68, (avail - 2) / afterW);
                 kEl.style.fontSize = (ratio * 100).toFixed(1) + '%';
@@ -2410,7 +2427,7 @@ body, button, input, select, textarea { font-family: 'UTM HelvetIns', 'Roboto', 
     </main>
 </div>
 
-<script src="js/obs-stage.js?v=mt102"></script>
+<script src="js/obs-stage.js?v=mt102b"></script>
 <script src="js/video-lecture.js?v=mt82"></script>
 <script src="js/minmap.js?v=mt98b"></script>
 <script id="code191-script">

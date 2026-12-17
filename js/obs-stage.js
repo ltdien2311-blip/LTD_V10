@@ -303,14 +303,20 @@
     }
 
     function fitOverflowKatex() {
+        const hasSmartWrap = (typeof window !== 'undefined' && typeof window.__MT93C4_FIT_KATEX === 'function');
         ['obs-col-left', 'obs-col-right'].forEach(cid => {
             const col = document.getElementById(cid);
             if (!col || typeof col.querySelectorAll !== 'function' || !col.clientWidth) return;
-            const maxW = Math.max(120, col.clientWidth - 28);
             col.querySelectorAll('.katex').forEach(kx => {
                 kx.style.transform = '';
                 kx.style.transformOrigin = '';
                 kx.style.display = '';
+            });
+            if (hasSmartWrap) {
+                try { window.__MT93C4_FIT_KATEX(true, col); return; } catch (e) {}
+            }
+            const maxW = Math.max(120, col.clientWidth - 28);
+            col.querySelectorAll('.katex').forEach(kx => {
                 const kw = kx.scrollWidth || kx.offsetWidth || 0;
                 if (kw > maxW) {
                     const ratio = Math.max(0.62, maxW / kw);
@@ -807,7 +813,7 @@
                     const rules = ss.cssRules || [];
                     for (let i = 0; i < rules.length; i++) {
                         const t = rules[i].cssText || '';
-                        if ((t.includes('katex') || t.includes('.obs-') || t.includes('#obs-')) && !/^@font-face/i.test(t.trim())) css += t + '\n';
+                        if ((t.includes('katex') || t.includes('.obs-') || t.includes('#obs-') || t.includes('mt93')) && !/^@font-face/i.test(t.trim())) css += t + '\n';
                     }
                 } catch (e) {}
             });
