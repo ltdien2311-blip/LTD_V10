@@ -659,42 +659,398 @@
     LV.toggleFocusQ = function () { LV.focusQ = !LV.focusQ; const g = document.querySelector('#lv-run .lv-3col'); if (g) g.classList.toggle('focus-question', LV.focusQ); const b = $('lv-focus-btn'); if (b) b.textContent = LV.focusQ ? '↩ Hiện cột phải' : '🔍 Mở rộng câu hỏi'; };
     LV.tab = m => { if (LV.phase === 'setup') { LV.tabSel = m; LV.mode = m === 'pace' ? 'pace' : 'sync'; LV.team = m === 'team'; LV.draw(); } };
 
-    /* ===== [CODE197] BƯỚC ① CHỌN CÂU HỎI (trước khi chọn chế độ chơi) ===== */
+    /* ===== [CODE197 / MT-100a] BƯỚC ① CHỌN CÂU HỎI KIỂU THIẾT LẬP IN ===== */
     const PK = [['mc', 'Phần I', 'Trắc nghiệm nhiều lựa chọn'], ['tf', 'Phần II', 'Trắc nghiệm đúng/sai'], ['sa', 'Phần III', 'Trả lời ngắn']];
+    const PK_LS_KEY = 'lvPickCfgV1';
+    const PK_LS_MAX = 50;
+
+    function pkTopicKey() {
+        const tp = LV.topic || {};
+        return String(tp.id || tp.subtitle || tp.title || 'default');
+    }
+    function pkPartQs(k) {
+        return (LV.all0 || []).filter(q => qType(q) === k);
+    }
+    function pkAllIdx(maxN) {
+        const a = [];
+        for (let i = 1; i <= maxN; i++) a.push(i);
+        return a;
+    }
+    function pkFormatRange(arr) {
+        const nums = Array.from(new Set(arr || [])).filter(x => x >= 1).sort((a, b) => a - b);
+        if (!nums.length) return '';
+        const out = [];
+        let s = nums[0], e = nums[0];
+        for (let i = 1; i < nums.length; i++) {
+            if (nums[i] === e + 1) e = nums[i];
+            else { out.push(s === e ? String(s) : (s + '-' + e)); s = e = nums[i]; }
+        }
+        out.push(s === e ? String(s) : (s + '-' + e));
+        return out.join(', ');
+    }
+    function pkParseRange(raw, maxN) {
+        if (maxN <= 0) return [];
+        const txt = String(raw == null ? '' : raw).trim();
+        if (!txt) return [];
+        const tokens = txt.split(/[,;\s]+/).filter(Boolean);
+        const set = {};
+        tokens.forEach(tok => {
+            const m = tok.match(/^(\d+)\s*[-–—]\s*(\d+)$/);
+            if (m) {
+                let a = parseInt(m[1], 10), b = parseInt(m[2], 10);
+                if (isNaN(a) || isNaN(b)) return;
+                if (a > b) { const tmp = a; a = b; b = tmp; }
+                a = Math.max(1, a); b = Math.min(maxN, b);
+                for (let x = a; x <= b; x++) set[x] = true;
+            } else if (/^\d+$/.test(tok)) {
+                const v = parseInt(tok, 10);
+                if (v >= 1 && v <= maxN) set[v] = true;
+            }
+        });
+        return Object.keys(set).map(Number).sort((a, b) => a - b);
+    }
+    function pkExpandGroups(qs, idxs) {
+        const maxN = qs.length;
+        const set = {};
+        (idxs || []).forEach(idx => {
+            const v = Math.floor(Number(idx));
+            if (v >= 1 && v <= maxN) set[v] = true;
+        });
+        const gidSet = {};
+        Object.keys(set).forEach(k => {
+            const q = qs[Number(k) - 1];
+            if (q && q.gid) gidSet[q.gid] = true;
+        });
+        if (Object.keys(gidSet).length) {
+            qs.forEach((q, i) => {
+                if (q && q.gid && gidSet[q.gid]) set[i + 1] = true;
+            });
+        }
+        return Object.keys(set).map(Number).sort((a, b) => a - b);
+    }
+    function pkSnippet(q, maxLen) {
+        maxLen = maxLen || 90;
+        let s = String((q && q.text) || '');
+        s = s.replace(/\[IMG_[^\]]*\]/gi, ' [Hình] ');
+        s = s.replace(/<img\b[^>]*>/gi, ' [Hình] ');
+        s = s.replace(/data:image\/[^\s"')]+/gi, ' [Hình] ');
+        s = s.replace(/<[^>]+>/g, ' ');
+        s = s.replace(/\s+/g, ' ').trim();
+        if (s.length > maxLen) s = s.slice(0, maxLen - 1).trim() + '…';
+        return s;
+    }
+    function pkDefaultPartCfg(c) {
+        return { on: c > 0, mode: 'qty', n: c, auto: true, ord: 'first', sel: pkAllIdx(c), rangeText: c ? ('1-' + c) : '', preview: false };
+    }
+    function pkLoadAllCfg() {
+        try {
+            const raw = localStorage.getItem(PK_LS_KEY);
+            const obj = raw ? JSON.parse(raw) : {};
+            return (obj && typeof obj === 'object' && !Array.isArray(obj)) ? obj : {};
+        } catch (e) { return {}; }
+    }
+    function pkSaveCfg() {
+        try {
+            if (!LV.pk || !LV.pk.p) return;
+            const key = pkTopicKey();
+            const all = pkLoadAllCfg();
+            const slim = {};
+            PK.forEach(x => {
+                const k = x[0], pc = LV.pk.p[k];
+                if (!pc) return;
+                slim[k] = {
+                    on: !!pc.on,
+                    mode: pc.mode === 'pick' ? 'pick' : 'qty',
+                    n: Math.max(0, Math.floor(Number(pc.n) || 0)),
+                    auto: !!pc.auto,
+                    ord: pc.ord === 'rand' ? 'rand' : 'first',
+                    sel: Array.isArray(pc.sel) ? pc.sel.slice() : [],
+                    rangeText: String(pc.rangeText || '')
+                };
+            });
+            all[key] = { t: Date.now(), p: slim };
+            const keys = Object.keys(all);
+            if (keys.length > PK_LS_MAX) {
+                keys.sort((a, b) => ((all[b] && all[b].t) || 0) - ((all[a] && all[a].t) || 0));
+                const trimmed = {};
+                keys.slice(0, PK_LS_MAX).forEach(k => { trimmed[k] = all[k]; });
+                localStorage.setItem(PK_LS_KEY, JSON.stringify(trimmed));
+            } else {
+                localStorage.setItem(PK_LS_KEY, JSON.stringify(all));
+            }
+        } catch (e) { }
+    }
+    function pkLoadCfg() {
+        const all = pkLoadAllCfg();
+        const entry = all[pkTopicKey()];
+        return (entry && entry.p && typeof entry.p === 'object') ? entry.p : null;
+    }
+    function pkKeepScroll(fn) {
+        const host = $('lv-t');
+        const st = host ? host.scrollTop : 0;
+        fn();
+        const host2 = $('lv-t');
+        if (host2 && st > 0) host2.scrollTop = st;
+    }
+    function pkRenderPreviewMath(root) {
+        try {
+            if (!root || !window.katex || typeof window.katex.renderToString !== 'function') return;
+            root.querySelectorAll('.lv-pk-snip-txt').forEach(el => {
+                const raw = el.getAttribute('data-raw') || '';
+                if (!raw || raw.indexOf('$') === -1) return;
+                const re = /(\$\$[\s\S]+?\$\$|\$[^$]+?\$)/g;
+                const parts = raw.split(re);
+                el.innerHTML = parts.map(pt => {
+                    if (/^\$\$[\s\S]+\$\$$/.test(pt)) {
+                        try { return window.katex.renderToString(pt.slice(2, -2), { throwOnError: false, displayMode: false }); }
+                        catch (e) { return E(pt); }
+                    }
+                    if (/^\$[^$]+\$$/.test(pt)) {
+                        try { return window.katex.renderToString(pt.slice(1, -1), { throwOnError: false, displayMode: false }); }
+                        catch (e) { return E(pt); }
+                    }
+                    return E(pt);
+                }).join('');
+            });
+        } catch (e) { }
+    }
+
+    LV._pkParseRange = pkParseRange;
+    LV._pkFormatRange = pkFormatRange;
+    LV._pkExpandGroups = pkExpandGroups;
+    LV._pkSnippet = pkSnippet;
+    LV._pkSaveCfg = pkSaveCfg;
+    LV._pkLoadCfg = pkLoadCfg;
+
     LV.pkInit = function () {
-        const cnt = { mc: 0, tf: 0, sa: 0 };
-        (LV.all0 || []).forEach(q => { const t = qType(q); if (cnt[t] !== undefined) cnt[t]++; });
-        LV.pk = { parts: { mc: cnt.mc > 0, tf: cnt.tf > 0, sa: cnt.sa > 0 }, n: 0, auto: true, ord: 'first' };
+        const saved = pkLoadCfg();
+        const pCfg = {};
+        let hasAnyOn = false;
+        PK.forEach(x => {
+            const k = x[0], qs = pkPartQs(k), c = qs.length;
+            const d = pkDefaultPartCfg(c);
+            const sp = saved && saved[k];
+            if (c > 0 && sp && typeof sp === 'object') {
+                d.on = !!sp.on;
+                d.mode = sp.mode === 'pick' ? 'pick' : 'qty';
+                d.ord = sp.ord === 'rand' ? 'rand' : 'first';
+                const rawSel = Array.isArray(sp.sel) ? sp.sel.map(v => Math.floor(Number(v))).filter(v => v >= 1 && v <= c) : [];
+                const cleanSel = pkExpandGroups(qs, rawSel);
+                d.sel = cleanSel.length ? cleanSel : pkAllIdx(c);
+                d.rangeText = pkFormatRange(d.sel);
+                const sn = Math.floor(Number(sp.n));
+                if (sp.auto || !(sn >= 1) || sn >= c) { d.auto = true; d.n = c; }
+                else { d.auto = false; d.n = sn; }
+            }
+            if (d.on && c > 0) hasAnyOn = true;
+            pCfg[k] = d;
+        });
+        if (!hasAnyOn) {
+            PK.forEach(x => {
+                const k = x[0], c = pkPartQs(k).length;
+                if (c > 0) pCfg[k].on = true;
+            });
+        }
+        LV.pk = { p: pCfg, parts: { mc: pCfg.mc.on, tf: pCfg.tf.on, sa: pCfg.sa.on }, ord: 'first', auto: true, n: 0, hasSaved: !!saved };
+    };
+    LV.pkSyncLegacy = function () {
+        if (!LV.pk || !LV.pk.p) return;
+        LV.pk.parts = { mc: !!LV.pk.p.mc.on, tf: !!LV.pk.p.tf.on, sa: !!LV.pk.p.sa.on };
+        let anyRand = false, anyAuto = true, sumN = 0;
+        PK.forEach(x => {
+            const pc = LV.pk.p[x[0]], c = pkPartQs(x[0]).length;
+            if (!pc || !pc.on || !c) return;
+            if (pc.mode === 'qty') {
+                const n = pc.auto ? c : Math.max(1, Math.min(c, Math.floor(Number(pc.n)) || c));
+                sumN += n;
+                if (n < c) anyAuto = false;
+                if (n < c && pc.ord === 'rand') anyRand = true;
+            } else {
+                const sn = (pc.sel || []).length;
+                sumN += sn;
+                if (sn < c) anyAuto = false;
+            }
+        });
+        LV.pk.ord = anyRand ? 'rand' : 'first';
+        LV.pk.auto = anyAuto;
+        LV.pk.n = sumN;
+    };
+    LV.pkPartMeta = function (k) {
+        const qs = pkPartQs(k), avail = qs.length;
+        const pc = (LV.pk && LV.pk.p && LV.pk.p[k]) || pkDefaultPartCfg(avail);
+        const on = !!pc.on && avail > 0;
+        let selCount = 0;
+        if (on) {
+            if (pc.mode === 'pick') selCount = (pc.sel || []).length;
+            else selCount = pc.auto ? avail : Math.max(1, Math.min(avail, Math.floor(Number(pc.n)) || avail));
+        }
+        return { qs, avail, pc, on, selCount, hasGrp: qs.some(q => q.gid) };
     };
     LV.pkSel = function () {
-        const pk = LV.pk, el = (LV.all0 || []).filter(q => { const t = qType(q); return pk.parts[t] === true; });
-        const avail = el.length;
-        const n = pk.auto ? avail : Math.max(1, Math.min(avail, Math.floor(Number(pk.n)) || avail));
+        LV.pkSyncLegacy();
+        const el = [];
+        let avail = 0, n = 0;
+        PK.forEach(x => {
+            const m = LV.pkPartMeta(x[0]);
+            if (m.on) {
+                m.qs.forEach(q => el.push(q));
+                avail += m.avail;
+                n += m.selCount;
+            }
+        });
         return { el, avail, n };
     };
-    LV.pkPick = function () {
-        const s = LV.pkSel(); if (!s.avail) return [];
-        if (s.n >= s.avail) return s.el.slice();
+    LV.pkPickPart = function (k) {
+        const m = LV.pkPartMeta(k);
+        if (!m.on || !m.avail) return [];
+        const qs = m.qs, pc = m.pc;
+        if (pc.mode === 'pick') {
+            const idxs = pkExpandGroups(qs, pc.sel || []);
+            return idxs.map(i => qs[i - 1]).filter(Boolean);
+        }
+        const target = pc.auto ? m.avail : Math.max(1, Math.min(m.avail, Math.floor(Number(pc.n)) || m.avail));
+        if (target >= m.avail) return qs.slice();
         const units = [], gm = {};
-        s.el.forEach((q, i) => { if (q.gid) { if (!gm[q.gid]) { gm[q.gid] = { qs: [], i }; units.push(gm[q.gid]); } gm[q.gid].qs.push(q); } else units.push({ qs: [q], i }); });
-        if (LV.pk.ord === 'rand') for (let i = units.length - 1; i > 0; i--) { const j = Math.random() * (i + 1) | 0;[units[i], units[j]] = [units[j], units[i]]; }
+        qs.forEach((q, i) => {
+            if (q.gid) {
+                if (!gm[q.gid]) { gm[q.gid] = { qs: [], i }; units.push(gm[q.gid]); }
+                gm[q.gid].qs.push(q);
+            } else units.push({ qs: [q], i });
+        });
+        if (pc.ord === 'rand') {
+            for (let i = units.length - 1; i > 0; i--) {
+                const j = Math.random() * (i + 1) | 0;
+                [units[i], units[j]] = [units[j], units[i]];
+            }
+        }
         const chosen = []; let c = 0;
-        units.forEach(u => { if (c + u.qs.length <= s.n) { chosen.push(u); c += u.qs.length; } });
+        units.forEach(u => { if (c + u.qs.length <= target) { chosen.push(u); c += u.qs.length; } });
         if (!chosen.length) chosen.push(units.slice().sort((a, b) => a.qs.length - b.qs.length)[0]);
         chosen.sort((a, b) => a.i - b.i);
         return [].concat(...chosen.map(u => u.qs));
     };
-    LV.pkPart = function (k, on) { if (LV.phase !== 'pick') return; LV.pk.parts[k] = !!on; LV.draw(); };
-    LV.pkN = function (v) { if (LV.phase !== 'pick') return; const a = LV.pkSel().avail, x = Math.floor(Number(v)); if (!(x >= 1) || x >= a) { LV.pk.auto = true; } else { LV.pk.auto = false; LV.pk.n = x; } LV.draw(); };
-    LV.pkAll = function () { if (LV.phase !== 'pick') return; LV.pk.auto = true; LV.draw(); };
-    LV.pkOrd = function (v) { if (LV.phase !== 'pick') return; LV.pk.ord = v === 'rand' ? 'rand' : 'first'; LV.draw(); };
+    LV.pkPick = function () {
+        const out = [];
+        PK.forEach(x => {
+            LV.pkPickPart(x[0]).forEach(q => out.push(q));
+        });
+        return out;
+    };
+    LV.pkRedraw = function () {
+        LV.pkSyncLegacy();
+        pkSaveCfg();
+        pkKeepScroll(() => LV.draw());
+    };
+    LV.pkPart = function (k, on) {
+        if (LV.phase !== 'pick' || !LV.pk || !LV.pk.p[k]) return;
+        LV.pk.p[k].on = !!on;
+        LV.pkRedraw();
+    };
+    LV.pkMode = function (k, mode) {
+        if (LV.phase !== 'pick' || !LV.pk || !LV.pk.p[k]) return;
+        const pc = LV.pk.p[k], qs = pkPartQs(k);
+        pc.mode = mode === 'pick' ? 'pick' : 'qty';
+        if (pc.mode === 'pick') {
+            const valid = (pc.sel || []).filter(v => v >= 1 && v <= qs.length);
+            pc.sel = valid.length ? pkExpandGroups(qs, valid) : pkAllIdx(qs.length);
+            pc.rangeText = pkFormatRange(pc.sel);
+        }
+        LV.pkRedraw();
+    };
+    LV.pkPartN = function (k, v) {
+        if (LV.phase !== 'pick' || !LV.pk || !LV.pk.p[k]) return;
+        const a = pkPartQs(k).length, x = Math.floor(Number(v)), pc = LV.pk.p[k];
+        if (!(x >= 1) || x >= a) { pc.auto = true; pc.n = a; }
+        else { pc.auto = false; pc.n = x; }
+        LV.pkRedraw();
+    };
+    LV.pkPartOrd = function (k, v) {
+        if (LV.phase !== 'pick' || !LV.pk || !LV.pk.p[k]) return;
+        LV.pk.p[k].ord = v === 'rand' ? 'rand' : 'first';
+        LV.pkRedraw();
+    };
+    LV.pkRangeApply = function (k, rawVal) {
+        if (LV.phase !== 'pick' || !LV.pk || !LV.pk.p[k]) return;
+        const qs = pkPartQs(k), pc = LV.pk.p[k];
+        const parsed = pkParseRange(rawVal, qs.length);
+        const expanded = pkExpandGroups(qs, parsed);
+        pc.sel = expanded;
+        pc.rangeText = pkFormatRange(expanded);
+        LV.pkRedraw();
+    };
+    LV.pkToggle = function (k, idx) {
+        if (LV.phase !== 'pick' || !LV.pk || !LV.pk.p[k]) return;
+        const qs = pkPartQs(k), pc = LV.pk.p[k];
+        const i = Math.floor(Number(idx));
+        if (i < 1 || i > qs.length) return;
+        const cur = new Set(pc.sel || []);
+        const q = qs[i - 1];
+        const targetIdxs = (q && q.gid) ? qs.map((x, j) => (x.gid === q.gid ? j + 1 : -1)).filter(v => v > 0) : [i];
+        const removing = cur.has(i);
+        targetIdxs.forEach(ti => { if (removing) cur.delete(ti); else cur.add(ti); });
+        pc.sel = Array.from(cur).sort((a, b) => a - b);
+        pc.rangeText = pkFormatRange(pc.sel);
+        LV.pkRedraw();
+    };
+    LV.pkPartAll = function (k) {
+        if (LV.phase !== 'pick' || !LV.pk || !LV.pk.p[k]) return;
+        const c = pkPartQs(k).length, pc = LV.pk.p[k];
+        if (pc.mode === 'pick') { pc.sel = pkAllIdx(c); pc.rangeText = pkFormatRange(pc.sel); }
+        else { pc.auto = true; pc.n = c; }
+        LV.pkRedraw();
+    };
+    LV.pkPartNone = function (k) {
+        if (LV.phase !== 'pick' || !LV.pk || !LV.pk.p[k]) return;
+        const pc = LV.pk.p[k];
+        pc.sel = [];
+        pc.rangeText = '';
+        LV.pkRedraw();
+    };
+    LV.pkPartInvert = function (k) {
+        if (LV.phase !== 'pick' || !LV.pk || !LV.pk.p[k]) return;
+        const qs = pkPartQs(k), pc = LV.pk.p[k];
+        const cur = new Set(pc.sel || []);
+        const next = [];
+        for (let i = 1; i <= qs.length; i++) if (!cur.has(i)) next.push(i);
+        pc.sel = pkExpandGroups(qs, next);
+        pc.rangeText = pkFormatRange(pc.sel);
+        LV.pkRedraw();
+    };
+    LV.pkTogglePreview = function (k) {
+        if (LV.phase !== 'pick' || !LV.pk || !LV.pk.p[k]) return;
+        LV.pk.p[k].preview = !LV.pk.p[k].preview;
+        pkKeepScroll(() => LV.draw());
+    };
+    LV.pkReset = function () {
+        if (LV.phase !== 'pick') return;
+        try {
+            const all = pkLoadAllCfg();
+            delete all[pkTopicKey()];
+            localStorage.setItem(PK_LS_KEY, JSON.stringify(all));
+        } catch (e) { }
+        LV.pkInit();
+        pkKeepScroll(() => LV.draw());
+    };
+    // Backwards-compatible aliases
+    LV.pkN = function (v) {
+        const firstOn = PK.map(x => x[0]).find(k => LV.pk && LV.pk.p[k] && LV.pk.p[k].on);
+        if (firstOn) LV.pkPartN(firstOn, v);
+    };
+    LV.pkAll = function () { LV.pkReset(); };
+    LV.pkOrd = function (v) {
+        if (LV.phase !== 'pick' || !LV.pk) return;
+        PK.forEach(x => { if (LV.pk.p[x[0]] && LV.pk.p[x[0]].on) LV.pk.p[x[0]].ord = v === 'rand' ? 'rand' : 'first'; });
+        LV.pkRedraw();
+    };
     LV.pkGo = function () {
         if (LV.phase !== 'pick') return;
+        LV.pkSyncLegacy();
+        pkSaveCfg();
         const picked = LV.pkPick();
-        if (!picked.length) { showModal('Chưa chọn câu hỏi', 'Hãy tích chọn ít nhất một phần có câu hỏi (Phần I, II hoặc III).', 'info'); return; }
+        if (!picked.length) { showModal('Chưa chọn câu hỏi', 'Hãy chọn ít nhất 1 câu hỏi trong Phần I, II hoặc III trước khi tiếp tục.', 'info'); return; }
         const full = (LV.all0 || []).filter(q => qType(q) !== 'es').length, topic = LV.topic;
         Object.assign(LV, prep(Object.assign({}, topic, { questions: picked })));
-        LV.defMin = picked.length === full ? null : Math.max(1, Math.round((Number(topic.timeLimit) || 10) * picked.length / Math.max(1, full)));   // chọn ít câu hơn -> thời gian mặc định giảm tỉ lệ (vẫn sửa được)
+        LV.defMin = picked.length === full ? null : Math.max(1, Math.round((Number(topic.timeLimit) || 10) * picked.length / Math.max(1, full)));
         LV.phase = 'setup'; LV.draw();
     };
     LV.pkBack = function () { if (LV.phase !== 'setup' || LV.peer) return; LV.phase = 'pick'; LV.draw(); };
@@ -704,25 +1060,92 @@
         if (cur === 'setup') {
             const c = { mc: 0, tf: 0, sa: 0 }; (LV.qs || []).forEach(q => { const k = qType(q); if (c[k] !== undefined) c[k]++; });
             const parts = PK.filter(x => c[x[0]]).map(x => x[1] + ' (' + c[x[0]] + ')').join(' · ');
-            h += `<div style="margin:4px 2px 2px;padding:8px 12px;border-radius:12px;background:#ecfdf5;border:1.5px solid #6ee7b7;color:#065f46;font-weight:800;font-size:15px">✅ Đã chọn ${(LV.qs || []).length} câu: ${parts}${LV.pk && LV.pk.ord === 'rand' && (LV.qs || []).length < (LV.all0 || []).length ? ' • lấy ngẫu nhiên' : ''} <button class="lv-b s" style="padding:3px 12px;font-size:14px;margin-left:6px" onclick="LV.pkBack()">✎ Đổi</button></div>`;
+            let modeTag = '';
+            if (LV.pk && LV.pk.p) {
+                const anyCustom = PK.some(x => {
+                    const pc = LV.pk.p[x[0]], avail = pkPartQs(x[0]).length;
+                    return pc && pc.on && avail > 0 && pc.mode === 'pick' && (pc.sel || []).length < avail;
+                });
+                const anyRand = PK.some(x => {
+                    const pc = LV.pk.p[x[0]], avail = pkPartQs(x[0]).length;
+                    return pc && pc.on && avail > 0 && pc.mode === 'qty' && !pc.auto && pc.n < avail && pc.ord === 'rand';
+                });
+                if (anyCustom) modeTag += ' • chọn tùy chỉnh';
+                if (anyRand) modeTag += ' • lấy ngẫu nhiên';
+            }
+            h += `<div style="margin:4px 2px 2px;padding:8px 12px;border-radius:12px;background:#ecfdf5;border:1.5px solid #6ee7b7;color:#065f46;font-weight:800;font-size:15px">✅ Đã chọn ${(LV.qs || []).length} câu: ${parts}${modeTag} <button class="lv-b s" style="padding:3px 12px;font-size:14px;margin-left:6px" onclick="LV.pkBack()">✎ Đổi</button></div>`;
         }
         return h;
     };
     LV.pickHtml = function () {
-        const pk = LV.pk, cnt = { mc: 0, tf: 0, sa: 0 };
-        (LV.all0 || []).forEach(q => { const t = qType(q); if (cnt[t] !== undefined) cnt[t]++; });
-        const s = LV.pkSel(), hasGrp = s.el.some(q => q.gid);
+        LV.pkSyncLegacy();
+        const s = LV.pkSel();
         const rows = PK.map(x => {
-            const k = x[0], c = cnt[k], dis = !c, on = !!pk.parts[k] && !dis;
-            return `<label style="display:flex;align-items:center;gap:10px;padding:12px 14px;margin:8px 0;border:2px solid ${on ? '#7c3aed' : '#e2e8f0'};border-radius:14px;background:${dis ? '#f8fafc' : (on ? '#f5f3ff' : '#fff')};font-weight:900;cursor:${dis ? 'not-allowed' : 'pointer'};opacity:${dis ? .55 : 1}"><input type="checkbox" style="width:22px;height:22px" ${on ? 'checked' : ''} ${dis ? 'disabled' : ''} onchange="LV.pkPart('${k}',this.checked)"><span style="flex:1;font-size:17px">${x[1]} <span style="font-weight:700;color:#475569">– ${x[2]}</span></span><span class="lv-t" style="background:${dis ? '#e2e8f0' : '#ede9fe'};color:${dis ? '#64748b' : '#6d28d9'}">${dis ? 'Không có câu' : c + ' câu'}</span></label>`;
+            const k = x[0], m = LV.pkPartMeta(k), dis = !m.avail, on = m.on, pc = m.pc;
+            let cfgHtml = '';
+            if (on) {
+                const mBtn = (val, label) => `<button type="button" onclick="LV.pkMode('${k}','${val}')" style="padding:5px 12px;border-radius:10px;border:1.5px solid ${pc.mode === val ? '#7c3aed' : '#cbd5e1'};background:${pc.mode === val ? '#7c3aed' : '#fff'};color:${pc.mode === val ? '#fff' : '#334155'};font-weight:800;font-size:13px;cursor:pointer">${label}</button>`;
+                if (pc.mode === 'qty') {
+                    const curN = pc.auto ? m.avail : Math.max(1, Math.min(m.avail, Math.floor(Number(pc.n)) || m.avail));
+                    const ordHtml = curN < m.avail ? `<div style="display:flex;gap:14px;flex-wrap:wrap;margin-top:8px;font-size:14px;font-weight:700;color:#334155"><label style="cursor:pointer"><input type="radio" name="lv-ord-${k}" ${pc.ord !== 'rand' ? 'checked' : ''} onchange="LV.pkPartOrd('${k}','first')"> Theo thứ tự (từ câu đầu)</label><label style="cursor:pointer"><input type="radio" name="lv-ord-${k}" ${pc.ord === 'rand' ? 'checked' : ''} onchange="LV.pkPartOrd('${k}','rand')"> Lấy ngẫu nhiên</label></div>` : '';
+                    cfgHtml = `<div style="margin-top:10px;padding-top:10px;border-top:1px dashed #cbd5e1">
+                        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">${mBtn('qty', '🔢 Theo số lượng')}${mBtn('pick', '🎯 Tùy chọn từng câu')}</div>
+                        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                            <input type="number" min="1" max="${m.avail}" value="${curN}" class="lv-i" style="width:92px;padding:6px 10px" onchange="LV.pkPartN('${k}',this.value)">
+                            <b style="font-size:15px">/ ${m.avail} câu</b>
+                            <button type="button" class="lv-b s" style="padding:5px 12px;font-size:13px" onclick="LV.pkPartAll('${k}')">Tất cả</button>
+                        </div>${ordHtml}
+                        ${(m.hasGrp && curN < m.avail) ? '<div style="margin-top:6px;font-size:13px;font-weight:700;color:#92400e">ℹ Câu chùm (chung dữ kiện) được giữ nguyên cả nhóm.</div>' : ''}
+                    </div>`;
+                } else {
+                    const selSet = new Set(pc.sel || []);
+                    const gridBtns = m.qs.map((q, idx) => {
+                        const num = idx + 1, active = selSet.has(num);
+                        const tip = E('Câu ' + num + ': ' + pkSnippet(q, 90));
+                        const gDot = q.gid ? ' title="' + tip + ' [câu chùm]"' : ' title="' + tip + '"';
+                        return `<button type="button" onclick="LV.pkToggle('${k}',${num})"${gDot} style="min-width:36px;height:34px;padding:0 6px;border-radius:9px;border:1.5px solid ${active ? '#7c3aed' : '#cbd5e1'};background:${active ? '#7c3aed' : '#fff'};color:${active ? '#fff' : '#475569'};font-weight:800;font-size:13px;cursor:pointer">${num}${q.gid ? '•' : ''}</button>`;
+                    }).join('');
+                    const prevHtml = pc.preview ? `<div class="lv-pk-prev-list" style="margin-top:10px;max-height:240px;overflow-y:auto;border:1px solid #e2e8f0;border-radius:10px;background:#fff;padding:6px 8px">${m.qs.map((q, idx) => {
+                        const num = idx + 1, active = selSet.has(num), raw = pkSnippet(q, 140);
+                        return `<label style="display:flex;align-items:flex-start;gap:8px;padding:6px 4px;border-bottom:1px solid #f1f5f9;cursor:pointer;font-size:13.5px;color:${active ? '#0f172a' : '#64748b'};font-weight:${active ? '700' : '500'}"><input type="checkbox" style="margin-top:3px;width:16px;height:16px" ${active ? 'checked' : ''} onchange="LV.pkToggle('${k}',${num})"><span><b style="color:${active ? '#6d28d9' : '#64748b'}">Câu ${num}:</b> <span class="lv-pk-snip-txt" data-raw="${E(raw)}">${E(raw)}</span>${q.gid ? ' <span style="font-size:11px;color:#92400e">[chùm]</span>' : ''}</span></label>`;
+                    }).join('')}</div>` : '';
+                    cfgHtml = `<div style="margin-top:10px;padding-top:10px;border-top:1px dashed #cbd5e1">
+                        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">${mBtn('qty', '🔢 Theo số lượng')}${mBtn('pick', '🎯 Tùy chọn từng câu')}</div>
+                        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:8px">
+                            <input id="lv-rng-${k}" type="text" value="${E(pc.rangeText || '')}" placeholder="VD: 1-5, 8, 12-15" class="lv-i" style="flex:1;min-width:170px;padding:6px 10px;font-size:14px" onkeydown="if(event.key==='Enter'){event.preventDefault();LV.pkRangeApply('${k}',this.value);}" onchange="LV.pkRangeApply('${k}',this.value)">
+                            <button type="button" class="lv-b s" style="padding:6px 12px;font-size:13px" onclick="LV.pkRangeApply('${k}',(document.getElementById('lv-rng-${k}')||{}).value||'')">Áp dụng</button>
+                        </div>
+                        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px">
+                            <button type="button" class="lv-b s" style="padding:4px 10px;font-size:12.5px" onclick="LV.pkPartAll('${k}')">Chọn hết</button>
+                            <button type="button" class="lv-b s" style="padding:4px 10px;font-size:12.5px" onclick="LV.pkPartNone('${k}')">Bỏ hết</button>
+                            <button type="button" class="lv-b s" style="padding:4px 10px;font-size:12.5px" onclick="LV.pkPartInvert('${k}')">Đảo chọn</button>
+                            <button type="button" class="lv-b s" style="padding:4px 10px;font-size:12.5px;${pc.preview ? 'border-color:#7c3aed;color:#6d28d9;background:#f5f3ff' : ''}" onclick="LV.pkTogglePreview('${k}')">👁 ${pc.preview ? 'Ẩn nội dung câu' : 'Xem nội dung câu'}</button>
+                        </div>
+                        <div style="display:flex;flex-wrap:wrap;gap:5px">${gridBtns}</div>${prevHtml}
+                        ${m.hasGrp ? '<div style="margin-top:6px;font-size:12.5px;font-weight:700;color:#92400e">ℹ Nút có dấu • là câu chùm (tích/bỏ sẽ tự đồng bộ cả nhóm).</div>' : ''}
+                    </div>`;
+                }
+            }
+            const badge = dis ? 'Không có câu' : (on ? (m.selCount + '/' + m.avail + ' câu') : (m.avail + ' câu'));
+            return `<div style="padding:12px 14px;margin:10px 0;border:2px solid ${on ? '#7c3aed' : '#e2e8f0'};border-radius:14px;background:${dis ? '#f8fafc' : (on ? '#f5f3ff' : '#fff')};opacity:${dis ? .55 : 1}">
+                <label style="display:flex;align-items:center;gap:10px;font-weight:900;cursor:${dis ? 'not-allowed' : 'pointer'}">
+                    <input type="checkbox" style="width:22px;height:22px" ${on ? 'checked' : ''} ${dis ? 'disabled' : ''} onchange="LV.pkPart('${k}',this.checked)">
+                    <span style="flex:1;font-size:17px">${x[1]} <span style="font-weight:700;color:#475569">– ${x[2]}</span></span>
+                    <span class="lv-t" style="background:${dis ? '#e2e8f0' : '#ede9fe'};color:${dis ? '#64748b' : '#6d28d9'}">${badge}</span>
+                </label>${cfgHtml}
+            </div>`;
         }).join('');
-        const ord = s.n < s.avail ? `<div style="margin:12px 0 0;font-weight:800"><div style="margin-bottom:4px">🎲 Cách lấy câu hỏi:</div><label style="display:block;margin:4px 0;cursor:pointer"><input type="radio" name="lv-ord" ${pk.ord !== 'rand' ? 'checked' : ''} onchange="LV.pkOrd('first')"> Theo thứ tự trong đề (từ câu đầu)</label><label style="display:block;margin:4px 0;cursor:pointer"><input type="radio" name="lv-ord" ${pk.ord === 'rand' ? 'checked' : ''} onchange="LV.pkOrd('rand')"> Chọn ngẫu nhiên trong các phần đã chọn</label></div>` : '';
-        const note = (hasGrp && s.n < s.avail) ? '<div style="margin-top:8px;font-size:14px;font-weight:700;color:#92400e">ℹ Các câu chung một dữ kiện (câu chùm) được giữ nguyên cả nhóm nên số câu thực tế có thể ít hơn số đã nhập.</div>' : '';
-        return LV.stepsHtml('pick') + `<div class="lv-c"><div style="font-weight:900;font-size:19px">📚 Phần câu hỏi</div><div style="color:#475569;font-weight:600;margin-bottom:2px">Tích chọn các phần muốn đưa vào buổi chơi.</div>${rows}
-        <div style="font-weight:900;font-size:19px;margin:16px 0 6px">🔢 Số lượng câu hỏi</div>
-        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap"><input id="lv-nq" type="number" min="1" max="${s.avail}" value="${s.n}" class="lv-i" style="width:110px" ${s.avail ? '' : 'disabled'} onchange="LV.pkN(this.value)"><b style="font-size:17px">/ ${s.avail} câu</b><button class="lv-b s" onclick="LV.pkAll()">Tất cả</button></div>${ord}${note}
-        <div style="margin:14px 0;padding:10px 14px;border-radius:12px;background:#f1f5f9;font-weight:900;color:#334155">▶ Sẽ chơi: <span style="color:#6d28d9">${s.n} câu</span></div>
-        <button class="lv-b g" style="font-size:18px" onclick="LV.pkGo()">▶ TIẾP TỤC — CHỌN CHẾ ĐỘ CHƠI</button></div>`;
+        setTimeout(() => { try { pkRenderPreviewMath($('lv-t')); } catch (e) { } }, 0);
+        const totalPartsSummary = PK.filter(x => LV.pkPartMeta(x[0]).selCount > 0).map(x => x[1] + ': ' + LV.pkPartMeta(x[0]).selCount).join(' · ');
+        return LV.stepsHtml('pick') + `<div class="lv-c">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+                <div><div style="font-weight:900;font-size:19px">📚 Thiết kế câu hỏi buổi chơi</div><div style="color:#475569;font-weight:600;font-size:14.5px">Tích từng phần rồi chọn <b>Theo số lượng</b> hoặc <b>Tùy chọn từng câu</b> (giống chọn trang khi in).</div></div>
+                <button type="button" class="lv-b s" style="padding:6px 12px;font-size:13px" onclick="LV.pkReset()">↺ Đặt lại mặc định</button>
+            </div>
+            ${rows}
+            <div style="margin:14px 0;padding:10px 14px;border-radius:12px;background:#f1f5f9;font-weight:900;color:#334155">▶ Sẽ chơi: <span style="color:#6d28d9">${s.n} câu</span>${totalPartsSummary ? ' <span style="font-weight:700;color:#475569">(' + totalPartsSummary + ')</span>' : ''}</div>
+            <button class="lv-b g" style="font-size:18px${s.n > 0 ? '' : ';opacity:.5;cursor:not-allowed'}" ${s.n > 0 ? '' : 'disabled'} onclick="LV.pkGo()">▶ TIẾP TỤC — CHỌN CHẾ ĐỘ CHƠI</button>
+        </div>`;
     };
     LV.close = function () {
         if (LV.phase !== 'setup' && LV.phase !== 'pick' && LV.phase !== 'done' && !confirm('Đóng sẽ ngắt buổi chơi đang diễn ra. Đóng?')) return;
