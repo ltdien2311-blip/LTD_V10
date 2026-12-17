@@ -2083,6 +2083,7 @@ function enHeader(doc, cfg, ver, withAns, total) {
         var cols = vbaPickCols(opts), IND = 283;
         var tabs = cols === 4 ? [{ pos: 2509 }, { pos: 5017 }, { pos: 7526 }] : cols === 2 ? [{ pos: 5017 }] : [];
         var lfMap = (opt && opt.lineFitMap) || null;
+        var pbMap = (!withAns && opt && opt.pageBreakMap && typeof opt.pageBreakMap === 'object') ? opt.pageBreakMap : null;
         var one = function (k, lf) {
             var ok = withAns && q.correct === k;
             var fLab = Object.assign({ b: true, sz: 26 }, ok ? { u: true } : {});
@@ -2102,10 +2103,13 @@ function enHeader(doc, cfg, ver, withAns, total) {
             }
             var last = i + cols >= opts.length;
             var nRows = Math.ceil(opts.length / cols), rIdx = i / cols;
-            var kn = !last && (rIdx === 0 || rIdx === nRows - 2);
+            var rowPb = !!(pbMap && qKey && pbMap[qKey + '_opt_' + i]);
+            var nextHasPb = !!(pbMap && qKey && pbMap[qKey + '_opt_' + (i + cols)]);
+            // [MT-99s] Chống xung đột <w:keepNext/> và <w:pageBreakBefore/> (ECMA-376) khi ngắt trang trước B/D
+            var kn = !last && !nextHasPb && (rIdx === 0 || rIdx === nRows - 2);
             var rowXml = row.join('<w:r>' + C.rPr({ sz: 26 }) + '<w:tab/></w:r>');
             var rowJc = (cols === 1 && rowXml.indexOf('<w:br/>') === -1) ? 'both' : 'left';
-            out.push(P(rowXml, vbaParaOpts(doc, rowXml, { jc: rowJc, tabs: tabs.length ? tabs : null, keepNext: kn, before: 0, after: (!last && cols === 2) ? 80 : 120, left: IND })));
+            out.push(P(rowXml, vbaParaOpts(doc, rowXml, { jc: rowJc, tabs: tabs.length ? tabs : null, keepNext: kn, pageBreakBefore: rowPb, before: 0, after: (!last && cols === 2) ? 80 : 120, left: IND })));
         }
         return out;
     }
@@ -2185,7 +2189,8 @@ function enHeader(doc, cfg, ver, withAns, total) {
                         var on = withAns && q.tfKnown && q.tf && q.tf[oi];
                         var fLab = on ? { sz: 26, u: true } : { sz: 26 };
                         var fTxt = on ? { sz: 26, u: true } : { sz: 26 };
-                        richBlock(doc, o, C.textRun('abcd'[oi] + ') ', fLab), { jc: 'both', firstLine: 283, before: 0, after: 120, line: 240 }, fTxt, fitAt(qKey + '_tf_' + oi)).forEach(function (x) { doc.body.push(x); });
+                        var tfBreak = !!(pbMap && (pbMap[qKey + '_tf_' + oi + '_0'] || pbMap[qKey + '_tf_' + oi]));
+                        richBlock(doc, o, C.textRun('abcd'[oi] + ') ', fLab), { jc: 'both', firstLine: 283, before: 0, after: 120, line: 240, pageBreakBefore: tfBreak }, fTxt, fitAt(qKey + '_tf_' + oi)).forEach(function (x) { doc.body.push(x); });
                     });
                 } else if (q.type === 'sa' && withAns) {
                     var saXml = C.textRun('A. ' + (q.sa != null ? String(q.sa).trim() : '?'), { b: true, sz: 26 });

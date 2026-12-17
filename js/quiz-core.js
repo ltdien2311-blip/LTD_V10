@@ -6503,8 +6503,9 @@ const COLS = 24;
 
                 page = newPage();
                 var pageH = page.clientHeight || 0;
-                var maxBottomPx = (pageH > 400) ? Math.round(pageH * (280 / 297)) : 0;
-                var maxPageContentPx = (pageH > 400) ? Math.round(pageH * (270 / 297)) : 1020;
+                // [MT-99s] Đồng bộ ngưỡng chiều cao vùng nội dung (nâng +3mm giảm khoảng trống chân trang)
+                var maxBottomPx = (pageH > 400) ? Math.round(pageH * (283 / 297)) : 0;
+                var maxPageContentPx = (pageH > 400) ? Math.round(pageH * (273 / 297)) : 1031;
                 function isBlockOverflow(blk) {
                     if (contentWrap.children.length <= 1) return false;
                     if (maxBottomPx > 0 && page.getBoundingClientRect && blk.getBoundingClientRect) {
@@ -6589,7 +6590,17 @@ const COLS = 24;
                     applyBlockFits(blk);
                     if (isBlockOverflow(blk)) {
                         contentWrap.removeChild(blk);
+                        // [MT-99s] Kéo tiêu đề phần (mt99c-part-title) mồ côi ở cuối trang trước sang trang mới nếu không làm trống trang trước và không phải ngắt trang thủ công
+                        var orphanPart = null;
+                        if (!forcePb && contentWrap.children.length > 1) {
+                            var prevLast = contentWrap.lastElementChild;
+                            if (prevLast && String(prevLast.className || '').indexOf('mt99c-part-title') !== -1) {
+                                orphanPart = prevLast;
+                                contentWrap.removeChild(orphanPart);
+                            }
+                        }
                         page = newPage();
+                        if (orphanPart) contentWrap.appendChild(orphanPart);
                         contentWrap.appendChild(blk);
                         applyBlockFits(blk);
                     }
@@ -6616,6 +6627,9 @@ const COLS = 24;
                             } else if (qAnc) {
                                 var pbId = firstBlk.getAttribute('data-pb-id') || qAnc;
                                 autoPb[pbId] = true;
+                            } else if (lfPb && (/_tf_\d+_0$/.test(lfPb) || /_opt_\d+$/.test(lfPb))) {
+                                // [MT-99s] Đồng bộ ngắt trang giữa câu cho 2 khóa con Word hỗ trợ (_tf_X_0, _opt_X), bỏ qua khóa dòng phụ (_tf_X_1, _stem_1...)
+                                autoPb[lfPb] = true;
                             }
                         }
                     }
