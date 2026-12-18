@@ -298,16 +298,24 @@
             list.sort(function (x, y) { return (y.r.ts || 0) - (x.r.ts || 0); });
             var pend = list.filter(function (x) { return x.r.status === 'pending'; });
             var done = list.filter(function (x) { return x.r.status !== 'pending'; });
-            var h = '<div class="flex justify-between items-center mb-3"><div class="font-black text-slate-700">Yêu cầu chờ duyệt (' + pend.length + ')</div><button type="button" class="cm-btn bg-slate-200" onclick="ClassNet.refreshT()">↻ Làm mới</button></div>';
-            h += pend.length ? pend.map(function (x) {
+            var mainH = '<div class="flex justify-between items-center mb-2.5"><div class="text-xs font-black text-slate-700 uppercase">Yêu cầu chờ duyệt (' + pend.length + ')</div><button type="button" class="cm-btn bg-slate-200" onclick="ClassNet.refreshT()">↻ Làm mới</button></div>';
+            mainH += pend.length ? pend.map(function (x) {
                 return '<div class="cm-card p-3 mb-2 flex items-center justify-between gap-3"><div><b>' + E(x.r.name) + '</b> <span class="text-slate-500 font-bold">· Lớp ' + E(x.r.cls) + '</span><div class="text-xs text-slate-400">' + E(cmFmtDate(x.r.ts)) + '</div></div><div>' +
                     '<button type="button" class="cm-btn bg-green-600 text-white" onclick="ClassNet.approve(\'' + cls.id + '\',\'' + E(x.k) + '\',true)">✓ Duyệt</button> ' +
                     '<button type="button" class="cm-btn bg-red-100 text-red-700" onclick="ClassNet.approve(\'' + cls.id + '\',\'' + E(x.k) + '\',false)">✕ Từ chối</button></div></div>';
             }).join('') : '<div class="cm-card p-6 text-center font-bold text-slate-400">Không có yêu cầu nào đang chờ.</div>';
-            if (done.length) h += '<div class="font-black text-slate-600 mt-5 mb-2">Đã xử lý</div>' + done.map(function (x) {
+            if (done.length) mainH += '<div class="text-xs font-black text-slate-600 uppercase mt-5 mb-2">Đã xử lý (' + done.length + ')</div>' + done.map(function (x) {
                 return '<div class="cm-card p-2 mb-1 text-sm font-bold">' + E(x.r.name) + ' · ' + E(x.r.cls) + ' — ' + (x.r.status === 'approved' ? '<span class="text-green-700">Đã duyệt</span>' : (x.r.status === 'left' ? '<span class="text-slate-500">Đã rời lớp</span>' : (x.r.status === 'removed' ? '<span class="text-slate-500">Đã bị xóa khỏi lớp</span>' : '<span class="text-red-600">Đã từ chối</span>'))) + '</div>';
             }).join('');
-            return h;
+            var sideH = '<div class="cm-card p-3.5 space-y-2.5">' +
+                '<div class="cm2-kpi-grid2">' +
+                    '<div class="cm2-kpi-card"><div class="cm2-kpi-label">Chờ duyệt</div><div class="cm2-kpi-val cm2-num text-amber-600">' + pend.length + '</div></div>' +
+                    '<div class="cm2-kpi-card"><div class="cm2-kpi-label">Đã xử lý</div><div class="cm2-kpi-val cm2-num text-slate-700">' + done.length + '</div></div>' +
+                '</div>' +
+                '<div class="text-xs font-bold text-slate-600 leading-relaxed bg-slate-50 border border-slate-100 rounded-lg p-2.5">Lớp: <b>' + E(cls.name) + '</b><br>Học sinh có sẵn tên trong danh sách lớp sẽ tự được duyệt khi đăng nhập đúng Họ tên &amp; lớp.</div>' +
+                '<button type="button" class="cm-btn bg-teal-600 text-white w-full" onclick="ClassNet.refreshT()">↻ Làm mới yêu cầu</button>' +
+            '</div>';
+            return (typeof window._cmWrapSplit === 'function') ? window._cmWrapSplit('requests', mainH, 'Thông tin duyệt', sideH) : mainH;
         };
 
         /* ================= HỌC SINH ================= */

@@ -2710,3 +2710,163 @@ details.obs-acc.obs-grp-rose[open] > summary { border-bottom-color: rgba(251,113
         }
         .cm2-rem-gbtn:hover { border-color: #0f766e; color: #0f766e; }
         .cm2-rem-gbtn.on { background: #0f766e; border-color: #0f766e; color: #ffffff; }
+
+
+/* === MT-114: Unified 2-Column SaaS Layout for Class Management === */
+.cm2-split {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 330px;
+    gap: 14px;
+    align-items: start;
+}
+.cm2-split.collapsed {
+    grid-template-columns: minmax(0, 1fr);
+}
+.cm2-split.collapsed .cm2-side {
+    display: none;
+}
+.cm2-main {
+    min-width: 0;
+}
+.cm2-side {
+    min-width: 0;
+    position: sticky;
+    top: 8px;
+    max-height: calc(100vh - 135px);
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+.cm2-side-hd {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 12px;
+    background: #f8fafc;
+    border: 1px solid #e2e8f0;
+    border-radius: 12px;
+}
+.cm2-side-title {
+    font-size: 11.5px;
+    font-weight: 800;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: #334155;
+}
+.cm2-side-collapse {
+    font-size: 11.5px;
+    font-weight: 700;
+    color: #475569;
+    background: #ffffff;
+    border: 1px solid #cbd5e1;
+    border-radius: 8px;
+    padding: 3px 8px;
+    cursor: pointer;
+    white-space: nowrap;
+}
+.cm2-side-collapse:hover {
+    background: #f1f5f9;
+    color: #0f172a;
+}
+.cm2-reopen-row {
+    display: flex;
+    justify-content: flex-end;
+    margin-bottom: 8px;
+}
+.cm2-side-tabs {
+    display: flex;
+    gap: 4px;
+    background: #f1f5f9;
+    padding: 4px;
+    border-radius: 10px;
+    margin-bottom: 10px;
+}
+.cm2-side-tab {
+    flex: 1;
+    text-align: center;
+    font-size: 11.5px;
+    font-weight: 800;
+    padding: 5px 6px;
+    border-radius: 7px;
+    border: none;
+    background: transparent;
+    color: #64748b;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: all 0.15s ease;
+}
+.cm2-side-tab.on {
+    background: #ffffff;
+    color: #0f766e;
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+}
+.cm2-kpi-grid2 {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+}
+.cm2-kpi-grid2 .cm2-kpi-card {
+    padding: 9px 11px;
+}
+.cm2-kpi-grid2 .cm2-kpi-val {
+    font-size: 19px;
+}
+/* Compact single-row KPI strip for full-width Gradebook */
+.cm2-kpi-strip {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 12px;
+    background: #ffffff;
+    border: 1px solid #e2e8f0;
+    border-radius: 12px;
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+}
+.cm2-kpi-pill {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 6px;
+    padding: 4px 10px;
+    border-radius: 999px;
+    background: #f8fafc;
+    border: 1px solid #e2e8f0;
+    font-size: 12px;
+    font-weight: 700;
+    color: #475569;
+}
+.cm2-kpi-pill strong {
+    font-size: 14px;
+    font-weight: 900;
+    font-variant-numeric: tabular-nums;
+    color: #0f172a;
+}
+.cm2-kpi-pill.btn {
+    cursor: pointer;
+    transition: all 0.15s ease;
+}
+.cm2-kpi-pill.btn:hover {
+    border-color: #fda4af;
+    background: #fff1f2;
+}
+.cm2-kpi-pill.btn.on {
+    border-color: #e11d48;
+    background: #ffe4e6;
+    color: #9f1239;
+}
+@media (max-width: 1024px) {
+    .cm2-split {
+        grid-template-columns: minmax(0, 1fr);
+    }
+    .cm2-side {
+        position: static;
+        max-height: none;
+        overflow-y: visible;
+    }
+    .cm2-side-collapse, .cm2-reopen-row {
+        display: none;
+    }
+}
+/* === End MT-114 === */

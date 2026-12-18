@@ -16390,7 +16390,7 @@ const COLS = 24;
                 fp = (info && info.fp) ? String(info.fp) : '';
             } catch (e) {}
             const parts = fp.split('›').map(x => x.trim()).filter(Boolean);
-            while (parts.length && _CM_MT59_BUCKETS[_cmNormNoAccent(parts[parts.length - 1])]) {
+            while (parts.length && _CM_MT59_BUCKETS[_cmNormNoAccent(String(parts[parts.length - 1]).replace(/^\d+[\.\-\)]\s*/, ''))]) {
                 parts.pop();
             }
             if (!parts.length) {
@@ -16399,6 +16399,67 @@ const COLS = 24;
             }
             return parts[parts.length - 1];
         }
+        // === MT-114: Unified 2-Column SaaS Layout Helpers & Safe KaTeX Truncate ===
+        function _cmSafeTruncate(raw, maxLen) {
+            const s = String(raw == null ? '' : raw).replace(/\s+/g, ' ').trim();
+            if (!s || s.length <= maxLen) return s;
+            let cut = s.slice(0, Math.max(1, maxLen - 3));
+            const dollars = (cut.match(/\$/g) || []).length;
+            if (dollars % 2 === 1) {
+                const lastD = cut.lastIndexOf('$');
+                if (lastD >= 18) {
+                    cut = cut.slice(0, lastD).replace(/[,;:\s]+$/, '');
+                } else {
+                    return cut.replace(/[,;:\s]+$/, '') + '...$';
+                }
+            }
+            return cut.trimEnd() + '...';
+        }
+        function _cmSideCollapsed(tab) {
+            try { return localStorage.getItem('cm_side_collapsed_' + tab) === '1'; } catch (e) { return false; }
+        }
+        function cmToggleSide(tab) {
+            try {
+                const cur = localStorage.getItem('cm_side_collapsed_' + tab) === '1';
+                localStorage.setItem('cm_side_collapsed_' + tab, cur ? '0' : '1');
+            } catch (e) {}
+            cmRender();
+        }
+        function _cmGetSideSubTab(tab, def) {
+            try { return localStorage.getItem('cm_side_subtab_' + tab) || def; } catch (e) { return def; }
+        }
+        function cmSetSideSubTab(tab, key) {
+            try { localStorage.setItem('cm_side_subtab_' + tab, String(key)); } catch (e) {}
+            cmRender();
+        }
+        function cmFilterStudentRows(q) {
+            const norm = _cmNormNoAccent(q || '');
+            const rows = document.querySelectorAll('#cm-body tr[data-stu-name]');
+            rows.forEach(tr => {
+                const nm = tr.getAttribute('data-stu-name') || '';
+                tr.style.display = (!norm || nm.indexOf(norm) >= 0) ? '' : 'none';
+            });
+        }
+        function _cmWrapSplit(tab, mainHtml, sideTitle, sideHtml) {
+            const collapsed = _cmSideCollapsed(tab);
+            const reopen = collapsed
+                ? `<div class="cm2-reopen-row"><button type="button" class="cm2-side-collapse" onclick="cmToggleSide('${tab}')">◂ Mở ${_escHtml(sideTitle)}</button></div>`
+                : '';
+            const side = `<aside class="cm2-side">
+                <div class="cm2-side-hd">
+                    <span class="cm2-side-title">${_escHtml(sideTitle)}</span>
+                    <button type="button" class="cm2-side-collapse" onclick="cmToggleSide('${tab}')" title="Thu gọn bảng phụ để mở rộng vùng làm việc chính">Thu gọn ▸</button>
+                </div>
+                ${sideHtml}
+            </aside>`;
+            return `<div class="cm2-split${collapsed ? ' collapsed' : ''}"><div class="cm2-main">${reopen}${mainHtml}</div>${side}</div>`;
+        }
+        window._cmWrapSplit = _cmWrapSplit;
+        window.cmToggleSide = cmToggleSide;
+        window.cmSetSideSubTab = cmSetSideSubTab;
+        window.cmFilterStudentRows = cmFilterStudentRows;
+        window._cmSafeTruncate = _cmSafeTruncate;
+
         function _cmFilterAssignments(list, opts) {
             const o = opts || {};
             const ch = (o.chapter != null ? String(o.chapter) : cmSharedChapter) || 'all';
@@ -16866,9 +16927,10 @@ const COLS = 24;
 
         // ---------- Tab: Học sinh ----------
         function cmStudentsHtml(cls) {
+            const sub = _cmGetSideSubTab('students', 'add');
             const rows = cmSortedStudents(cls).map((s, i) => {
                 const stt = cmStudentStats(cls, s);
-                return `<tr>
+                return `<tr data-stu-name="${_escHtml(_cmNormNoAccent(s.name))}">
                     <td class="text-center text-slate-500" style="width:52px">${i + 1}</td>
                     <td><input type="text" value="${_escHtml(s.name)}" onchange="cmRenameStudent('${s.id}', this.value)" class="cm-inp w-full" style="border-color:transparent;background:transparent"></td>
                     <td class="text-center whitespace-nowrap">${stt.submitted}/${cls.assignments.length}</td>
@@ -16877,40 +16939,53 @@ const COLS = 24;
                     <td class="text-center" style="width:60px"><button type="button" onclick="cmRemoveStudent('${s.id}')" title="Xóa học sinh" class="cm-btn bg-red-50 text-red-600 border-red-200" style="padding:3px 9px">🗑</button></td>
                 </tr>`;
             }).join('');
-            return `<div class="grid grid-cols-1 lg:grid-cols-3 gap-4 mb-4">
-                    <div class="cm-card p-4" style="border-color:#5eead4;background:#f0fdfa">
-                        <div class="text-sm font-black text-teal-800 uppercase mb-2">📥 Nhập từ file Excel (.xlsx, .xls, .csv)</div>
-                        <div class="flex flex-wrap gap-2 items-center">
-                            <label class="cm-btn bg-teal-600 text-white" style="cursor:pointer">Chọn file Excel<input id="cm-excel-input" type="file" accept=".xlsx,.xls,.csv" class="hidden" onchange="cmImportExcel(this)"></label>
-                            <button type="button" onclick="cmDownloadExcelTemplate()" class="cm-btn bg-white text-teal-700 border-teal-300">⬇ Tải file mẫu</button>
-                        </div>
-                        <p class="text-[11px] font-bold text-slate-500 mt-2 leading-snug">Cột “Họ và tên” (hoặc “Họ đệm” + “Tên”), cột “Ghi chú” tùy chọn. Tên trùng sẽ được bỏ qua. Không có dòng tiêu đề vẫn nhập được.</p>
+            const safeCls = _escHtml(String(cls.name).replace(/'/g, "\\'"));
+            const sideTabs = `<div class="cm2-side-tabs">
+                <button type="button" class="cm2-side-tab ${sub === 'add' ? 'on' : ''}" onclick="cmSetSideSubTab('students','add')">➕ Thêm lẻ</button>
+                <button type="button" class="cm2-side-tab ${sub === 'bulk' ? 'on' : ''}" onclick="cmSetSideSubTab('students','bulk')">📋 Dán DS</button>
+                <button type="button" class="cm2-side-tab ${sub === 'excel' ? 'on' : ''}" onclick="cmSetSideSubTab('students','excel')">📥 Excel / TK</button>
+            </div>`;
+            const sidePanel = `<div class="cm-card p-3.5">
+                ${sideTabs}
+                <div style="${sub === 'add' ? '' : 'display:none'}">
+                    <div class="text-xs font-black text-teal-800 uppercase mb-2">Thêm từng học sinh</div>
+                    <div class="flex gap-2">
+                        <input id="cm-new-student" type="text" placeholder="Họ và tên học sinh" class="cm-inp flex-1" onkeydown="if(event.key==='Enter'){event.preventDefault();cmAddStudent();}">
+                        <button type="button" onclick="cmAddStudent()" class="cm-btn bg-teal-600 text-white">Thêm</button>
                     </div>
-                    <div class="cm-card p-4">
-                        <div class="text-sm font-black text-teal-800 uppercase mb-2">🔑 Tài khoản &amp; Mật khẩu lớp ${_escHtml(cls.name)}</div>
-                        <div class="flex flex-wrap gap-2 mb-3">
-                            <button type="button" onclick="if(window.HSAuth){if(!HSAuth.exportAccountsExcel(null,'${_escHtml(String(cls.name).replace(/'/g, "\\'"))}'))HSAuth.openManager('${_escHtml(String(cls.name).replace(/'/g, "\\'"))}');}" class="cm-btn bg-emerald-600 text-white">📥 Xuất TK &amp; MK lớp này</button>
-                            <button type="button" onclick="if(window.HSAuth)HSAuth.openManager('${_escHtml(String(cls.name).replace(/'/g, "\\'"))}')" class="cm-btn bg-indigo-600 text-white">👥 Quản lý TK lớp</button>
-                        </div>
-                        <div class="text-sm font-black text-teal-800 uppercase mb-2">➕ Thêm từng học sinh</div>
-                        <div class="flex gap-2">
-                            <input id="cm-new-student" type="text" placeholder="Họ và tên học sinh" class="cm-inp flex-1" onkeydown="if(event.key==='Enter'){event.preventDefault();cmAddStudent();}">
-                            <button type="button" onclick="cmAddStudent()" class="cm-btn bg-teal-600 text-white">Thêm</button>
-                        </div>
+                    <p class="text-[11px] font-bold text-slate-500 mt-2 leading-snug">Nhấn Enter để thêm nhanh. Sĩ số hiện tại: <b>${cls.students.length} HS</b>.</p>
+                </div>
+                <div style="${sub === 'bulk' ? '' : 'display:none'}">
+                    <div class="text-xs font-black text-teal-800 uppercase mb-2">Dán danh sách (mỗi dòng 1 HS)</div>
+                    <textarea id="cm-bulk-students" rows="5" placeholder="1. Nguyễn Văn An&#10;2. Trần Thị Bình&#10;..." class="cm-inp w-full mb-2"></textarea>
+                    <button type="button" onclick="cmBulkAdd()" class="cm-btn bg-teal-600 text-white w-full">Nhập danh sách</button>
+                </div>
+                <div style="${sub === 'excel' ? '' : 'display:none'}">
+                    <div class="text-xs font-black text-teal-800 uppercase mb-2">Nhập từ file Excel (.xlsx, .xls, .csv)</div>
+                    <div class="flex flex-wrap gap-2 items-center mb-2">
+                        <label class="cm-btn bg-teal-600 text-white" style="cursor:pointer">Chọn file Excel<input id="cm-excel-input" type="file" accept=".xlsx,.xls,.csv" class="hidden" onchange="cmImportExcel(this)"></label>
+                        <button type="button" onclick="cmDownloadExcelTemplate()" class="cm-btn bg-white text-teal-700 border-teal-300">⬇ Tải file mẫu</button>
                     </div>
-                    <div class="cm-card p-4">
-                        <div class="text-sm font-black text-teal-800 uppercase mb-2">📋 Dán danh sách (mỗi dòng 1 học sinh, có thể dán từ Excel)</div>
-                        <div class="flex gap-2 items-start">
-                            <textarea id="cm-bulk-students" rows="3" placeholder="1. Nguyễn Văn An&#10;2. Trần Thị Bình&#10;..." class="cm-inp flex-1"></textarea>
-                            <button type="button" onclick="cmBulkAdd()" class="cm-btn bg-teal-600 text-white">Nhập</button>
+                    <p class="text-[11px] font-bold text-slate-500 mb-3 leading-snug">Cột “Họ và tên” (hoặc “Họ đệm” + “Tên”), “Ghi chú” tùy chọn.</p>
+                    <div class="border-t border-slate-200 pt-3">
+                        <div class="text-xs font-black text-teal-800 uppercase mb-2">🔑 Tài khoản &amp; Mật khẩu lớp ${_escHtml(cls.name)}</div>
+                        <div class="flex flex-col gap-2">
+                            <button type="button" onclick="if(window.HSAuth){if(!HSAuth.exportAccountsExcel(null,'${safeCls}'))HSAuth.openManager('${safeCls}');}" class="cm-btn bg-emerald-600 text-white w-full">📥 Xuất TK &amp; MK lớp này</button>
+                            <button type="button" onclick="if(window.HSAuth)HSAuth.openManager('${safeCls}')" class="cm-btn bg-indigo-600 text-white w-full">👥 Quản lý TK lớp</button>
                         </div>
                     </div>
                 </div>
-                <div class="cm-card overflow-x-auto">
-                    ${cls.students.length ? `<table class="cm-table"><thead><tr><th class="text-center">STT</th><th>Họ và tên</th><th class="text-center">Đã nộp</th><th class="text-center">Điểm TB</th><th>Ghi chú</th><th></th></tr></thead><tbody>${rows}</tbody></table>`
-                        : '<div class="p-8 text-center text-sm font-bold text-slate-500">Chưa có học sinh. Hãy thêm từng em hoặc dán cả danh sách lớp ở trên.</div>'}
+            </div>`;
+            const mainHtml = `<div class="cm-card overflow-x-auto">
+                <div class="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 border-b border-slate-100 bg-slate-50">
+                    <div class="text-xs font-black text-slate-700 uppercase">Danh sách lớp ${_escHtml(cls.name)} (${cls.students.length} HS)</div>
+                    <input type="text" placeholder="🔍 Tìm nhanh học sinh..." class="cm-inp" style="font-size:12.5px;padding:4px 10px;min-width:190px" oninput="cmFilterStudentRows(this.value)">
                 </div>
-                <p class="text-xs font-bold text-slate-500 mt-2">Danh sách xếp theo tên (A → Z). Khi làm bài, học sinh cần nhập đúng <b>Họ tên</b> và lớp <b>${_escHtml(cls.name)}</b> để điểm tự ghép vào bảng điểm.</p>`;
+                ${cls.students.length ? `<table class="cm-table"><thead><tr><th class="text-center">STT</th><th>Họ và tên</th><th class="text-center">Đã nộp</th><th class="text-center">Điểm TB</th><th>Ghi chú</th><th></th></tr></thead><tbody>${rows}</tbody></table>`
+                    : '<div class="p-8 text-center text-sm font-bold text-slate-500">Chưa có học sinh. Hãy thêm từng em hoặc dán cả danh sách ở bảng bên phải.</div>'}
+            </div>
+            <p class="text-xs font-bold text-slate-500 mt-2">Danh sách xếp theo tên (A → Z). Khi làm bài, học sinh cần nhập đúng <b>Họ tên</b> và lớp <b>${_escHtml(cls.name)}</b> để điểm tự ghép vào bảng điểm.</p>`;
+            return _cmWrapSplit('students', mainHtml, 'Thêm & Quản lý HS', sidePanel);
         }
         function cmAddStudent() {
             const cls = cmGetClass(cmClassId); if (!cls) return;
@@ -17105,18 +17180,18 @@ const COLS = 24;
             if (rest.length) opts += `<optgroup label="Khác">${rest.map(optOf).join('')}</optgroup>`;
             const subjOpts = `<option value="">Tất cả môn</option>` + subjects.map(x => `<option value="${_escHtml(x)}"${x === filt ? ' selected' : ''}>${_escHtml(x)}</option>`).join('');
             const defDue = cmTsToInput(Date.now() + 7 * 86400000);
-            const form = savedTopics.length ? `<div class="cm-card p-4 mb-4">
-                    <div class="text-sm font-black text-teal-800 uppercase mb-2">📤 Giao đề thi cho lớp ${_escHtml(cls.name)}${cls.subject ? ' • ' + _escHtml(cls.subject) : ''}</div>
-                    <div class="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-end">
-                        <div class="md:col-span-3"><label class="block text-[11px] font-black text-slate-600 uppercase mb-1">Môn học</label><select class="cm-inp w-full cursor-pointer" onchange="cmSetAssignSubj(this.value)">${subjOpts}</select></div>
-                        <div class="md:col-span-9"><label class="block text-[11px] font-black text-slate-600 uppercase mb-1">Chọn đề trong Thư viện (theo thư mục)</label><select id="cm-assign-topic" class="cm-inp w-full cursor-pointer">${opts || '<option value="">(Không có đề trong môn này)</option>'}</select></div>
-                        <div class="md:col-span-3"><label class="block text-[11px] font-black text-slate-600 uppercase mb-1">Bắt đầu</label><input id="cm-assign-start" type="datetime-local" value="${cmTsToInput(Date.now())}" class="cm-inp w-full"></div>
-                        <div class="md:col-span-3"><label class="block text-[11px] font-black text-slate-600 uppercase mb-1">Kết thúc / hạn nộp</label><input id="cm-assign-due" type="datetime-local" value="${defDue}" class="cm-inp w-full"></div>
-                        <div class="md:col-span-4"><label class="block text-[11px] font-black text-slate-600 uppercase mb-1">Lời nhắn (tuỳ chọn)</label><input id="cm-assign-note" type="text" placeholder="VD: Làm trước tiết sau" class="cm-inp w-full"></div>
-                        <div class="md:col-span-2"><button type="button" onclick="cmAssignTopic()" class="cm-btn bg-teal-600 text-white w-full">Giao</button></div>
+            const form = savedTopics.length ? `<div class="cm-card p-3.5">
+                    <div class="text-xs font-black text-teal-800 uppercase mb-2.5">📤 Giao đề cho lớp ${_escHtml(cls.name)}</div>
+                    <div class="space-y-2.5">
+                        <div><label class="block text-[11px] font-black text-slate-600 uppercase mb-1">Môn học</label><select class="cm-inp w-full cursor-pointer" onchange="cmSetAssignSubj(this.value)">${subjOpts}</select></div>
+                        <div><label class="block text-[11px] font-black text-slate-600 uppercase mb-1">Chọn đề (theo thư mục)</label><select id="cm-assign-topic" class="cm-inp w-full cursor-pointer">${opts || '<option value="">(Không có đề trong môn này)</option>'}</select></div>
+                        <div><label class="block text-[11px] font-black text-slate-600 uppercase mb-1">Bắt đầu</label><input id="cm-assign-start" type="datetime-local" value="${cmTsToInput(Date.now())}" class="cm-inp w-full"></div>
+                        <div><label class="block text-[11px] font-black text-slate-600 uppercase mb-1">Kết thúc / hạn nộp</label><input id="cm-assign-due" type="datetime-local" value="${defDue}" class="cm-inp w-full"></div>
+                        <div><label class="block text-[11px] font-black text-slate-600 uppercase mb-1">Lời nhắn (tuỳ chọn)</label><input id="cm-assign-note" type="text" placeholder="VD: Làm trước tiết sau" class="cm-inp w-full"></div>
+                        <button type="button" onclick="cmAssignTopic()" class="cm-btn bg-teal-600 text-white w-full">📤 Giao đề ngay</button>
                     </div>
-                    <p class="text-xs font-bold text-slate-500 mt-2">Sau khi giao, bấm “🔗 Link / QR” để lấy đường dẫn gửi cho học sinh (Zalo, nhóm lớp...).</p>
-                </div>` : `<div class="cm-card p-6 text-center mb-4 text-sm font-bold text-slate-500">Thư viện chưa có đề thi. Hãy vào <b>THƯ VIỆN → + Tạo đề thi / Tạo chủ đề mới</b> để soạn đề trước.</div>`;
+                    <p class="text-[11px] font-bold text-slate-500 mt-2.5 leading-snug">Sau khi giao, bấm “🔗 Link / QR” để gửi đường dẫn cho học sinh.</p>
+                </div>` : `<div class="cm-card p-4 text-center text-xs font-bold text-slate-500">Thư viện chưa có đề thi. Hãy vào <b>THƯ VIỆN → + Tạo đề thi</b> để soạn đề trước.</div>`;
             const now = Date.now();
             const card = a => {
                 const t = cmTopicOf(a), mt = t ? cmTopicPath(t) : { sj: a.sj || '', g: a.g || '', fp: a.fp || '' };
@@ -17157,7 +17232,8 @@ const COLS = 24;
                 const items = grp[sj].slice().sort((x, y) => (x.fp || '').localeCompare(y.fp || '', 'vi', { numeric: true }));
                 return `<div><div class="flex items-center gap-2 mb-2 mt-1"><span class="text-sm font-black text-teal-800 uppercase">📚 ${_escHtml(sj)}</span><span class="cm-chip bg-teal-100 text-teal-800">${items.length} đề</span><div class="flex-1 border-t border-teal-200"></div></div><div class="space-y-3">${items.map(x => card(x.a)).join('')}</div></div>`;
             }).join('');
-            return form + (list ? `<div class="space-y-5">${list}</div>` : (savedTopics.length ? '<div class="text-center text-sm font-bold text-slate-500 py-6">Lớp chưa được giao đề nào.</div>' : ''));
+            const mainList = list ? `<div class="space-y-4">${list}</div>` : '<div class="cm-card p-8 text-center text-sm font-bold text-slate-500">Lớp chưa được giao đề nào. Hãy chọn đề ở bảng bên phải để giao ngay.</div>';
+            return _cmWrapSplit('assign', mainList, 'Giao đề mới', form);
         }
         function cmAssignTopic() {
             const cls = cmGetClass(cmClassId); if (!cls) return;
@@ -17501,24 +17577,12 @@ const COLS = 24;
                 ? 'cm-btn bg-teal-600 text-white border-teal-600'
                 : 'cm-btn bg-white text-slate-600 border-slate-300';
 
-            // 4 KPI Cards (tabular-nums)
-            const kpiHtml = `<div class="cm2-kpi-row mb-3">
-                <div class="cm2-kpi-card">
-                    <div class="cm2-kpi-label">Sĩ số lớp</div>
-                    <div class="cm2-kpi-val cm2-num">${st.totalStudents}</div>
-                </div>
-                <div class="cm2-kpi-card">
-                    <div class="cm2-kpi-label">Điểm TB chung</div>
-                    <div class="cm2-kpi-val cm2-num text-teal-700">${cmFmt(st.overallAvg)}</div>
-                </div>
-                <div class="cm2-kpi-card">
-                    <div class="cm2-kpi-label">Tỷ lệ nộp bài</div>
-                    <div class="cm2-kpi-val cm2-num">${st.submitRate}%</div>
-                </div>
-                <button type="button" class="cm2-kpi-card cm2-kpi-btn ${cmGradeOnlyWeak ? 'on' : ''}" onclick="cmGradeToggleOnlyWeak()" title="Bấm để lọc nhanh học sinh có điểm TB dưới 5">
-                    <div class="cm2-kpi-label">Cần kèm (&lt; 5)</div>
-                    <div class="cm2-kpi-val cm2-num ${st.weakCount > 0 ? 'text-rose-600' : 'text-slate-600'}">${st.weakCount}</div>
-                </button>
+            // Compact single-row KPI strip (keeps Gradebook full-width and shows more rows above the fold)
+            const kpiHtml = `<div class="cm2-kpi-strip mb-2.5">
+                <span class="cm2-kpi-pill">Sĩ số <strong>${st.totalStudents}</strong></span>
+                <span class="cm2-kpi-pill">Điểm TB <strong class="text-teal-700">${cmFmt(st.overallAvg)}</strong></span>
+                <span class="cm2-kpi-pill">Tỷ lệ nộp <strong>${st.submitRate}%</strong></span>
+                <button type="button" class="cm2-kpi-pill btn ${cmGradeOnlyWeak ? 'on' : ''}" onclick="cmGradeToggleOnlyWeak()" title="Bấm để lọc nhanh học sinh có điểm TB dưới 5">Cần kèm (&lt; 5) <strong class="${st.weakCount > 0 ? 'text-rose-600' : 'text-slate-600'}">${st.weakCount}</strong></button>
             </div>`;
 
             // Inherited Chapter Chips bar (synced with Thống kê via cmSharedChapter)
@@ -17711,11 +17775,28 @@ const COLS = 24;
             const nx = new Date(), nxt = nx.getTime() > D.opts[0].c ? cmCloseTs(nx.getFullYear(), nx.getMonth() + 1) : D.opts[0].c;
             const top = D.rows.filter(r => r.trend === 'up').sort((x, y) => y.delta - x.delta).slice(0, 3);
             const body = D.rows.map((r, i) => `<tr><td class="text-center text-slate-500">${i + 1}</td><td class="whitespace-nowrap">${_escHtml(r.st.name)}</td><td class="text-center"><span class="cm-chip ${cmScoreColor(r.prev)}">${cmFmt(r.prev)}</span></td><td class="text-center"><span class="cm-chip ${cmScoreColor(r.now)}">${cmFmt(r.now)}</span> <span class="text-[11px] text-slate-400">(${r.nNow} bài)</span></td><td class="text-center font-black ${r.delta > 0 ? 'text-green-700' : r.delta < 0 ? 'text-red-600' : 'text-slate-500'}">${r.delta === null ? '—' : (r.delta > 0 ? '+' : '') + cmFmt(r.delta)}</td><td class="text-center"><span class="cm-chip ${CM_TREND[r.trend][1]}">${CM_TREND[r.trend][0]}</span></td><td class="text-xs font-bold text-slate-700" style="min-width:260px">${_escHtml(r.remark)}</td></tr>`).join('');
-            return `<div class="flex flex-wrap items-center justify-between gap-2 mb-3"><div class="text-xs font-bold text-slate-500"><label class="mr-1">Kỳ đánh giá (chốt ngày 30):</label><select class="cm-inp cursor-pointer" onchange="cmProgSet(this.value)">${D.opts.map(x => `<option value="${x.v}" ${x.v === D.o.v ? 'selected' : ''}>Chốt ${String(Math.min(30, new Date(x.y, x.m + 1, 0).getDate())).padStart(2, '0')}/${String(x.m + 1).padStart(2, '0')}/${x.y}${x.open ? ' (đang diễn ra)' : ''}</option>`).join('')}</select></div><button type="button" onclick="cmExportProgress()" class="cm-btn bg-emerald-600 text-white" style="font-size:14px;padding:8px 18px">⬇️ Xuất Excel</button></div>
-                <div class="cm-card p-4 mb-3 text-sm font-bold text-slate-700">Kỳ này: <b>${dt(D.from)} → ${dt(D.to)}</b> • so với kỳ trước: <b>${dt(D.pFrom)} → ${dt(D.pTo)}</b> • điểm tính theo cách chọn ở thẻ Bảng điểm. Kỳ chốt tiếp theo: <b>${dt(nxt)}</b>.
-                    <div class="mt-2 flex flex-wrap gap-2"><span class="cm-chip bg-green-100 text-green-800">▲ Tiến bộ: ${c.up}</span><span class="cm-chip bg-red-100 text-red-700">▼ Giảm sút: ${c.down}</span><span class="cm-chip bg-sky-100 text-sky-800">● Ổn định: ${c.flat}</span><span class="cm-chip bg-violet-100 text-violet-800">★ Kỳ đầu: ${c.new}</span><span class="cm-chip bg-slate-100 text-slate-500">— Chưa có bài: ${c.none}</span></div>
-                    ${top.length ? `<div class="mt-2 text-green-800">🏆 Tiến bộ nhất: ${top.map(r => _escHtml(r.st.name) + ' (+' + cmFmt(r.delta) + ')').join(' • ')}</div>` : ''}</div>
-                <div class="cm-card overflow-x-auto"><table class="cm-table"><thead><tr><th class="text-center">STT</th><th>Họ và tên</th><th class="text-center">ĐTB kỳ trước</th><th class="text-center">ĐTB kỳ này</th><th class="text-center">Chênh lệch</th><th class="text-center">Xu hướng</th><th>Nhận xét động viên</th></tr></thead><tbody>${body}</tbody></table></div>`;
+            const progSide = `<div class="cm-card p-3.5 space-y-3">
+                <div>
+                    <label class="block text-[11px] font-black text-slate-600 uppercase mb-1">Kỳ đánh giá (chốt ngày 30)</label>
+                    <select class="cm-inp w-full cursor-pointer" onchange="cmProgSet(this.value)">${D.opts.map(x => `<option value="${x.v}" ${x.v === D.o.v ? 'selected' : ''}>Chốt ${String(Math.min(30, new Date(x.y, x.m + 1, 0).getDate())).padStart(2, '0')}/${String(x.m + 1).padStart(2, '0')}/${x.y}${x.open ? ' (đang diễn ra)' : ''}</option>`).join('')}</select>
+                </div>
+                <div class="text-xs font-bold text-slate-600 leading-relaxed bg-slate-50 border border-slate-100 rounded-lg p-2.5">
+                    <div>Kỳ này: <b>${dt(D.from)} → ${dt(D.to)}</b></div>
+                    <div>So với: <b>${dt(D.pFrom)} → ${dt(D.pTo)}</b></div>
+                    <div class="text-slate-400 mt-1">Chốt tiếp: ${dt(nxt)}</div>
+                </div>
+                <div class="flex flex-wrap gap-1.5">
+                    <span class="cm-chip bg-green-100 text-green-800">▲ Tiến bộ: ${c.up}</span>
+                    <span class="cm-chip bg-red-100 text-red-700">▼ Giảm sút: ${c.down}</span>
+                    <span class="cm-chip bg-sky-100 text-sky-800">● Ổn định: ${c.flat}</span>
+                    <span class="cm-chip bg-violet-100 text-violet-800">★ Kỳ đầu: ${c.new}</span>
+                    <span class="cm-chip bg-slate-100 text-slate-500">— Chưa bài: ${c.none}</span>
+                </div>
+                ${top.length ? `<div class="border-t border-slate-100 pt-2.5"><div class="text-[11px] font-black text-green-800 uppercase mb-1.5">🏆 Tiến bộ nhất</div>${top.map(r => `<div class="text-xs font-bold flex justify-between py-0.5"><span>${_escHtml(r.st.name)}</span><span class="text-green-700 cm2-num">+${cmFmt(r.delta)}</span></div>`).join('')}</div>` : ''}
+                <button type="button" onclick="cmExportProgress()" class="cm-btn bg-emerald-600 text-white w-full">⬇️ Xuất Excel tiến bộ</button>
+            </div>`;
+            const progMain = `<div class="cm-card overflow-x-auto"><table class="cm-table"><thead><tr><th class="text-center">STT</th><th>Họ và tên</th><th class="text-center">ĐTB kỳ trước</th><th class="text-center">ĐTB kỳ này</th><th class="text-center">Chênh lệch</th><th class="text-center">Xu hướng</th><th>Nhận xét động viên</th></tr></thead><tbody>${body}</tbody></table></div>`;
+            return _cmWrapSplit('progress', progMain, 'Kỳ chốt & Tóm tắt', progSide);
         }
         function cmExportProgress() {
             const cls = cmGetClass(cmClassId); if (!cls) return;
@@ -17767,7 +17848,7 @@ const COLS = 24;
                  .replace(/<[^>]*>/g, ' ')
                  .replace(/\s+/g, ' ')
                  .trim();
-            if (s.length > 140) s = s.slice(0, 137) + '...';
+            s = _cmSafeTruncate(s, 140);
             return s || '(Nội dung hình ảnh / bảng)';
         }
         function _cmActiveTfIdxs(q) {
@@ -17872,7 +17953,7 @@ const COLS = 24;
                                 bk.wrongStudents.push(s.name);
                                 const optObj = (q.options || []).find(o => o && String(o.letter || '').trim().toLowerCase() === sel);
                                 const optText = optObj && optObj.text ? String(optObj.text).replace(/@@IMG_[^@]*@@/g, '[ảnh]').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim() : sel.toUpperCase();
-                                const dKey = optText.length > 60 ? optText.slice(0, 57) + '...' : optText;
+                                const dKey = _cmSafeTruncate(optText, 60);
                                 bk.distractors[dKey] = (bk.distractors[dKey] || 0) + 1;
                             }
                         }
@@ -18489,34 +18570,40 @@ const COLS = 24;
             const done = rows.filter(x => x.b);
             const scored = done.filter(x => x.b.val !== null).map(x => x.b.val);
             const avg = scored.length ? scored.reduce((p, c) => p + c, 0) / scored.length : null;
-            const kpiHtml = `<div class="cm2-kpi-row mb-3">
+            const kpiHtml = `<div class="cm2-kpi-grid2">
                 <div class="cm2-kpi-card"><div class="cm2-kpi-label">${cmStatsChapterMode ? 'Số đề gộp' : 'Đã nộp'}</div><div class="cm2-kpi-val cm2-num text-teal-700">${cmStatsChapterMode ? (filteredList.length || rawList.length) : `${done.length}/${cls.students.length}`}</div></div>
                 <div class="cm2-kpi-card"><div class="cm2-kpi-label">Điểm TB</div><div class="cm2-kpi-val cm2-num text-indigo-700">${cmFmt(avg)}</div></div>
                 <div class="cm2-kpi-card"><div class="cm2-kpi-label">Cao nhất</div><div class="cm2-kpi-val cm2-num text-emerald-700">${cmFmt(scored.length ? Math.max(...scored) : null)}</div></div>
                 <div class="cm2-kpi-card"><div class="cm2-kpi-label">Câu sai ≥ 50%</div><div class="cm2-kpi-val cm2-num text-rose-600">${(wa.items || []).filter(it => (it.wrongRate || 0) >= 50).length}</div></div>
             </div>`;
 
-            // Phổ điểm, Top 5 & Chưa nộp (bảo toàn 100% tính năng hồi quy khi xem 1 đề)
+            // Phổ điểm, Top 5 & Chưa nộp — compact tabbed panel inside right column
             const dist = [
                 ['Giỏi (≥ 8)', scored.filter(v => v >= 8).length, '#16a34a'],
-                ['Khá (6,5 – < 8)', scored.filter(v => v >= 6.5 && v < 8).length, '#0284c7'],
-                ['Trung bình (5 – < 6,5)', scored.filter(v => v >= 5 && v < 6.5).length, '#d97706'],
+                ['Khá (6,5–<8)', scored.filter(v => v >= 6.5 && v < 8).length, '#0284c7'],
+                ['TB (5–<6,5)', scored.filter(v => v >= 5 && v < 6.5).length, '#d97706'],
                 ['Yếu (< 5)', scored.filter(v => v < 5).length, '#dc2626']
             ];
             const maxD = Math.max(1, ...dist.map(d => d[1]));
-            const bars = dist.map(d => `<div class="flex items-center gap-2 mb-1.5"><div class="text-xs font-bold text-slate-600" style="width:140px">${d[0]}</div><div class="flex-1 bg-slate-100 rounded-full h-4 overflow-hidden"><div style="width:${d[1] / maxD * 100}%;background:${d[2]};height:100%;min-width:${d[1] ? 6 : 0}px"></div></div><div class="text-xs font-black cm2-num w-7 text-right">${d[1]}</div></div>`).join('');
+            const bars = dist.map(d => `<div class="flex items-center gap-2 mb-1.5"><div class="text-[11px] font-bold text-slate-600" style="width:92px">${d[0]}</div><div class="flex-1 bg-slate-100 rounded-full h-3.5 overflow-hidden"><div style="width:${d[1] / maxD * 100}%;background:${d[2]};height:100%;min-width:${d[1] ? 6 : 0}px"></div></div><div class="text-xs font-black cm2-num w-6 text-right">${d[1]}</div></div>`).join('');
             const missing = rows.filter(x => !x.b).map(x => x.s.name);
             const top = done.filter(x => x.b.val !== null).sort((p, q) => q.b.val - p.b.val).slice(0, 5);
-            const distPanelHtml = !cmStatsChapterMode ? `<div class="grid grid-cols-1 lg:grid-cols-2 gap-3 mb-3">
-                <div class="cm-card p-3.5"><div class="text-xs font-black text-teal-800 uppercase mb-2.5">Phổ điểm</div>${bars}
-                    <div class="text-xs font-black text-teal-800 uppercase mt-3 mb-1.5">🏆 Điểm cao nhất</div>
+            const stSub = _cmGetSideSubTab('stats', 'dist');
+            const distPanelHtml = !cmStatsChapterMode ? `<div class="cm-card p-3.5">
+                <div class="cm2-side-tabs">
+                    <button type="button" class="cm2-side-tab ${stSub === 'dist' ? 'on' : ''}" onclick="cmSetSideSubTab('stats','dist')">Phổ điểm &amp; Top 5</button>
+                    <button type="button" class="cm2-side-tab ${stSub === 'miss' ? 'on' : ''}" onclick="cmSetSideSubTab('stats','miss')">Chưa nộp (${missing.length})</button>
+                </div>
+                <div style="${stSub === 'dist' ? '' : 'display:none'}">
+                    ${bars}
+                    <div class="text-[11px] font-black text-teal-800 uppercase mt-3 mb-1.5">🏆 Điểm cao nhất</div>
                     ${top.length ? top.map((x, i) => `<div class="text-xs font-bold flex justify-between border-b border-slate-100 py-1"><span>${i + 1}. ${_escHtml(x.s.name)}</span><span class="cm-chip cm2-num ${cmScoreColor(x.b.val)}">${cmFmt(x.b.val)}</span></div>`).join('') : '<div class="text-xs font-bold text-slate-400">Chưa có bài nộp.</div>'}
                 </div>
-                <div class="cm-card p-3.5"><div class="flex items-center justify-between gap-2 mb-2"><div class="text-xs font-black text-rose-600 uppercase">Chưa nộp (${missing.length})</div>
-                    ${missing.length ? `<button type="button" class="cm-btn bg-amber-50 text-amber-700 border-amber-300" style="font-size:11.5px;padding:3px 9px" onclick="cmCopyReminder()">📋 Sao chép lời nhắc</button>` : ''}</div>
-                    ${missing.length ? `<div class="flex flex-wrap gap-1.5">${missing.map(n => `<span class="cm-chip bg-rose-50 text-rose-600" style="font-size:12px">${_escHtml(n)}</span>`).join('')}</div>` : '<div class="text-xs font-black text-emerald-700">🎉 Cả lớp đã nộp bài!</div>'}
+                <div style="${stSub === 'miss' ? '' : 'display:none'}">
+                    ${missing.length ? `<button type="button" class="cm-btn bg-amber-50 text-amber-700 border-amber-300 w-full mb-2.5" style="font-size:12px;padding:5px 10px" onclick="cmCopyReminder()">📋 Sao chép lời nhắc (${missing.length} HS)</button>
+                    <div class="flex flex-wrap gap-1.5" style="max-height:260px;overflow-y:auto">${missing.map(n => `<span class="cm-chip bg-rose-50 text-rose-600" style="font-size:11.5px">${_escHtml(n)}</span>`).join('')}</div>` : '<div class="text-xs font-black text-emerald-700 text-center py-3">🎉 Cả lớp đã nộp bài!</div>'}
                 </div>
-            </div>` : '';
+            </div>` : `<div class="cm-card p-3 text-xs font-bold text-slate-500 leading-snug">Đang ở chế độ <b>Gộp cả chương</b>. Tắt nút gộp để xem Phổ điểm &amp; danh sách Chưa nộp từng đề.</div>`;
 
             const wrongRowsHtml = shownItems.map(it => {
                 const norm = _cmQNorm((it.sampleQ && it.sampleQ.text) || it.preview || '');
@@ -18555,7 +18642,7 @@ const COLS = 24;
                 `<button type="button" class="cm2-ch-chip ${cmStatsPartFilter === k ? 'on' : ''}" onclick="cmStatsSetPart('${k}')">${lbl}</button>`
             ).join('');
 
-            const wrongCardHtml = `<div class="cm-card p-4 mt-3">
+            const wrongCardHtml = `<div class="cm-card p-3.5">
                 <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
                     <div class="flex flex-wrap items-center gap-1.5">${partBtns}</div>
                     <div class="flex flex-wrap items-center gap-1.5">
@@ -18572,7 +18659,7 @@ const COLS = 24;
                 if (area) _cmRunKatexSafe(area);
             }, 0);
 
-            return `${pickerHtml}${kpiHtml}${distPanelHtml}${basketBar}${wrongCardHtml}`;
+            return `${pickerHtml}${_cmWrapSplit('stats', `${basketBar}${wrongCardHtml}`, 'KPI & Phổ điểm', `${kpiHtml}${distPanelHtml}`)}`;
         }
 
         function cmCopyReminder() {
