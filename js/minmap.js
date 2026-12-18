@@ -3065,20 +3065,45 @@
             if (!t) return Promise.resolve(null);
             var cleanTitle = stripHsSuffix(t.title || t.subtitle || '') || 'BÀI GIẢNG HÓA HỌC';
             var cleanName = String(cleanTitle || 'Phieu_HS').replace(/[\\/:*?"<>|]/g, '_') + '_HS_A4.pdf';
+            var showOv = (typeof global.showStudentLoadingOverlay === 'function') ? global.showStudentLoadingOverlay : function () {};
+            var updOv = (typeof global.updateStudentLoadingOverlay === 'function') ? global.updateStudentLoadingOverlay : function () {};
+            var hideOv = (typeof global.hideStudentLoadingOverlay === 'function') ? global.hideStudentLoadingOverlay : function () {};
+            showOv('Đang tải Phiếu học tập A4...', 'Em vui lòng chờ vài giây, không thoát trang nhé!');
+            var finishHide = function (res) { hideOv(); return res; };
             if (t.hsPdfUrl) {
+                updOv('Đang mở tải tệp PDF Phiếu học tập từ Google Drive...');
                 triggerDirectPdfDownload(t.hsPdfUrl, cleanName);
+                hideOv();
                 return Promise.resolve({ fileName: cleanName, source: 'drive_direct', url: String(t.hsPdfUrl) });
             }
             var runTier3 = function () {
-                if (!Array.isArray(t.hsSlideKeys) || !t.hsSlideKeys.length) return Promise.resolve(null);
+                if (!Array.isArray(t.hsSlideKeys) || !t.hsSlideKeys.length) {
+                    hideOv();
+                    return Promise.resolve(null);
+                }
                 var tidStr = String(t.id || '');
                 var deckId = tidStr.indexOf('mm_deck_') === 0 ? tidStr.slice(8) : '';
-                return exportHsSlidesToPdf(t.hsSlideKeys, cleanTitle, { topicId: tidStr, driveFolderId: t.driveFolderId || '', deckId: deckId });
+                updOv('Đang tải & ghép ' + t.hsSlideKeys.length + ' trang Phiếu học tập A4...');
+                return sharedExportHsSlidesToPdf(t.hsSlideKeys, cleanTitle, { topicId: tidStr, driveFolderId: t.driveFolderId || '', deckId: deckId }, {
+                    setStatus: function (msg) { if (msg) updOv(String(msg)); },
+                    notify: function (msg, tp) {
+                        if (tp === 'error' || tp === 'warning') hideOv();
+                        if (typeof global.showModal === 'function' && (tp === 'error' || tp === 'warning')) {
+                            global.showModal('Thông báo Phiếu học tập', String(msg || ''), tp);
+                        }
+                    },
+                    persistLocal: false
+                }).then(finishHide, function (err) {
+                    hideOv();
+                    return Promise.reject(err);
+                });
             };
             if (t.hsPdfKey && global.GasBridge && typeof global.GasBridge.loadFileFromDrive === 'function') {
+                updOv('Đang tải tệp PDF Phiếu học tập từ Google Drive...');
                 return global.GasBridge.loadFileFromDrive(t.hsPdfKey).then(function (r) {
                     if (r && r.ok && r.dataUrl) {
                         triggerDirectPdfDownload(r.dataUrl, cleanName);
+                        hideOv();
                         return { fileName: cleanName, source: 'attached' };
                     }
                     return runTier3();

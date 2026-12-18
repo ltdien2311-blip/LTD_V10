@@ -2228,7 +2228,7 @@ function enHeader(doc, cfg, ver, withAns, total) {
     var $ = C.$, esc = C.esc;
 
     var MIX = { src: [], fileName: '', versions: [], cfg: null, monTouched: false, active: false };
-    var DEFAULT_CFG = { fmt: 'mathtype', sgd: '', school: '', exam: '', subject: '', grade: '', year: '', time: '', mon: '', n: 4, mI: true, oI: true, mII: true, oII: true, mIII: true };
+    var DEFAULT_CFG = { fmt: 'mathtype', sgd: '', school: '', exam: '', subject: '', grade: '', year: '', time: '', mon: '', n: 4, codeMode: 'seq', startNum: 1, customCodes: '', mI: true, oI: true, mII: true, oII: true, mIII: true };
 
     var fold = function (s) { return String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/gi, 'd').toLowerCase().trim(); };
     var pad2 = function (n) { return (n < 10 ? '0' : '') + n; };
@@ -2255,26 +2255,113 @@ function enHeader(doc, cfg, ver, withAns, total) {
         return Object.assign({}, DEFAULT_CFG, c);
     }
     function saveCfg() { try { localStorage.setItem(C.LS_KEY, JSON.stringify(MIX.cfg)); } catch (e) {} }
+    function normCodeMode(v) {
+        return (v === 'odd' || v === 'even' || v === 'custom') ? v : 'seq';
+    }
     function readCfg() {
         var g = function (id) { var el = $(id); return el ? el.value : ''; };
         var k = function (id) { var el = $(id); return !!(el && el.checked); };
         var n = parseInt(g('mx-n'), 10);
+        var cm = normCodeMode(g('mx-code-mode'));
+        var stRaw = parseInt(g('mx-start'), 10);
+        var defStart = (cm === 'even') ? 2 : 1;
         MIX.cfg = {
             fmt: (g('mx-fmt') === 'omml' ? 'omml' : 'mathtype'), sgd: g('mx-sgd'), school: g('mx-school'), exam: g('mx-exam'), subject: g('mx-subject'), grade: g('mx-grade'), year: g('mx-year'), time: g('mx-time'),
-            mon: String(g('mx-mon')).replace(/\D/g, '').slice(0, 2), n: isFinite(n) ? n : 1, mI: k('mx-mI'), oI: k('mx-oI'), mII: k('mx-mII'), oII: k('mx-oII'), mIII: k('mx-mIII'), mIV: k('mx-mIV')
+            mon: String(g('mx-mon')).replace(/\D/g, '').slice(0, 2), n: isFinite(n) ? n : 1,
+            codeMode: cm,
+            startNum: isFinite(stRaw) ? Math.max(1, Math.min(99, stRaw)) : defStart,
+            customCodes: String(g('mx-custom') || ''),
+            mI: k('mx-mI'), oI: k('mx-oI'), mII: k('mx-mII'), oII: k('mx-oII'), mIII: k('mx-mIII'), mIV: k('mx-mIV')
         };
         return MIX.cfg;
     }
+    function syncCodeModeUi(cfg) {
+        var cm = normCodeMode(cfg && cfg.codeMode);
+        var isCustom = (cm === 'custom');
+        var wN = $('mx-n-wrap'), wMon = $('mx-mon-wrap'), wStart = $('mx-start-wrap'), wCustom = $('mx-custom-wrap');
+        if (wN) wN.style.display = isCustom ? 'none' : '';
+        if (wMon) wMon.style.display = isCustom ? 'none' : '';
+        if (wStart) wStart.style.display = isCustom ? 'none' : '';
+        if (wCustom) wCustom.style.display = isCustom ? '' : 'none';
+    }
     function writeCfg() {
         var c = MIX.cfg, set = function (id, v) { var el = $(id); if (el) el.value = v; }, chk = function (id, v) { var el = $(id); if (el) el.checked = !!v; };
+        var cm = normCodeMode(c.codeMode);
+        var st = parseInt(c.startNum, 10);
+        if (!isFinite(st) || st < 1 || st > 99) st = (cm === 'even') ? 2 : 1;
         set('mx-fmt', c.fmt === 'omml' ? 'omml' : 'mathtype'); set('mx-sgd', c.sgd); set('mx-school', c.school); set('mx-exam', c.exam); set('mx-subject', c.subject); set('mx-grade', c.grade); set('mx-year', c.year); set('mx-time', c.time);
-        set('mx-mon', c.mon); set('mx-n', c.n); chk('mx-mI', c.mI); chk('mx-oI', c.oI); chk('mx-mII', c.mII); chk('mx-oII', c.oII); chk('mx-mIII', c.mIII); chk('mx-mIV', c.mIV);
+        set('mx-mon', c.mon); set('mx-n', c.n); set('mx-code-mode', cm); set('mx-start', st); set('mx-custom', c.customCodes || '');
+        chk('mx-mI', c.mI); chk('mx-oI', c.oI); chk('mx-mII', c.mII); chk('mx-oII', c.oII); chk('mx-mIII', c.mIII); chk('mx-mIV', c.mIV);
+        syncCodeModeUi({ codeMode: cm });
     }
     function effMon(cfg) { return (cfg.mon && cfg.mon.length === 2) ? cfg.mon : (subjectCode(cfg.subject) || '00'); }
+    /* [MT-106] Sinh & kiểm tra danh sách mã đề chuẩn 4 chữ số (Liên tục / Lẻ / Chẵn / Tự nhập) */
+    function validateCodes(cfg) {
+        var c = cfg || {};
+        var mode = normCodeMode(c.codeMode);
+        var errors = [], notes = [], out = [];
+        var adjustedStart = false, cappedAt99 = false;
+        if (mode === 'custom') {
+            var raw = String(c.customCodes || '').trim();
+            if (!raw) {
+                errors.push('Hãy nhập ít nhất 1 mã đề gồm đúng 4 chữ số (ví dụ: 0401, 0403, 0405).');
+                return { ok: false, codes: [], errors: errors, notes: notes, adjustedStart: false, cappedAt99: false };
+            }
+            var parts = raw.split(/[\s,;]+/).filter(Boolean);
+            var seen = {}, invalid = [], dupes = [];
+            for (var p = 0; p < parts.length; p++) {
+                var tok = parts[p];
+                if (!/^\d{4}$/.test(tok)) {
+                    invalid.push(tok);
+                } else if (seen[tok]) {
+                    if (dupes.indexOf(tok) === -1) dupes.push(tok);
+                } else {
+                    seen[tok] = true;
+                    out.push(tok);
+                }
+            }
+            if (invalid.length) errors.push('Mã không đúng chuẩn 4 chữ số: ' + invalid.slice(0, 6).join(', ') + (invalid.length > 6 ? '…' : ''));
+            if (dupes.length) errors.push('Mã đề bị trùng lặp: ' + dupes.slice(0, 6).join(', ') + (dupes.length > 6 ? '…' : ''));
+            if (out.length > 99) errors.push('Tối đa 99 mã đề (đang nhập ' + out.length + ' mã).');
+            if (!out.length && !errors.length) errors.push('Chưa có mã đề hợp lệ (4 chữ số).');
+            return { ok: errors.length === 0, codes: errors.length ? [] : out, errors: errors, notes: notes, adjustedStart: false, cappedAt99: false };
+        }
+        var reqN = parseInt(c.n, 10);
+        if (!isFinite(reqN) || reqN < 1) {
+            return { ok: false, codes: [], errors: ['Hãy nhập số lượng mã đề cần tạo (từ 1 đến 99).'], notes: notes, adjustedStart: false, cappedAt99: false };
+        }
+        var n = Math.max(1, Math.min(99, reqN));
+        if (reqN > 99) notes.push('tối đa 99 mã đề');
+        var mon = effMon(c);
+        var step = (mode === 'odd' || mode === 'even') ? 2 : 1;
+        var st = parseInt(c.startNum, 10);
+        if (!isFinite(st) || st < 1) st = (mode === 'even') ? 2 : 1;
+        if (st > 99) st = 99;
+        var origSt = st;
+        if (mode === 'odd' && st % 2 === 0) {
+            st = (st < 99) ? (st + 1) : 99;
+            adjustedStart = true;
+            notes.push('chế độ Số lẻ tự nắn số bắt đầu ' + pad2(origSt) + ' → ' + pad2(st));
+        } else if (mode === 'even' && st % 2 === 1) {
+            if (st < 98) { st = st + 1; } else { st = 98; }
+            adjustedStart = true;
+            notes.push('chế độ Số chẵn tự nắn số bắt đầu ' + pad2(origSt) + ' → ' + pad2(st));
+        }
+        for (var i = 0; i < n; i++) {
+            var num = st + i * step;
+            if (num > 99) {
+                cappedAt99 = true;
+                break;
+            }
+            out.push(mon + pad2(num));
+        }
+        if (cappedAt99) {
+            notes.push('chạm trần đuôi 99 nên tạo tối đa ' + out.length + '/' + n + ' mã (khóa chuẩn 4 chữ số)');
+        }
+        return { ok: out.length > 0, codes: out, errors: errors, notes: notes, adjustedStart: adjustedStart, cappedAt99: cappedAt99 };
+    }
     function codesFor(cfg) {
-        var n = Math.max(0, Math.min(99, cfg.n | 0)), mon = effMon(cfg), out = [];
-        for (var i = 1; i <= n; i++) out.push(mon + pad2(i));
-        return out;
+        return validateCodes(cfg).codes;
     }
 
     /* ---------- chuẩn hóa câu hỏi nhập từ Word ---------- */
@@ -2498,11 +2585,14 @@ function enHeader(doc, cfg, ver, withAns, total) {
         '<div class="mx-f" style="margin-top:10px"><label>Định dạng công thức Toán – Lý – Hóa trong file Word</label><select id="mx-fmt" onchange="CODE93Mix.onCfg()"><option value="mathtype">MathType (đối tượng công thức MathType, bấm đúp để sửa)</option><option value="omml">Equation của Word (OMML – dự phòng)</option></select></div>' +
         '<div id="mx-lock-note"></div></div>' +
 
-        '<div class="mx-card"><h3>4. Số lượng mã đề cần tạo</h3><div class="mx-grid">' +
-        '<div class="mx-f"><label>Số lượng mã đề cần tạo (1 – 99)</label><input type="number" id="mx-n" min="1" max="99" oninput="CODE93Mix.onCfg()"></div>' +
-        '<div class="mx-f"><label>Mã môn (2 số đầu của mã đề)</label><input type="text" id="mx-mon" maxlength="2" inputmode="numeric" placeholder="tự nhận theo môn" oninput="CODE93Mix.onMon()"></div></div>' +
+        '<div class="mx-card"><h3>4. Số lượng &amp; Kiểu đánh số mã đề (chuẩn 4 chữ số)</h3><div class="mx-grid">' +
+        '<div class="mx-f"><label>Kiểu đánh số mã đề</label><select id="mx-code-mode" onchange="CODE93Mix.onCodeMode()"><option value="seq">Liên tục (0401, 0402, 0403…)</option><option value="odd">Chỉ số lẻ (0401, 0403, 0405…)</option><option value="even">Chỉ số chẵn (0402, 0404, 0406…)</option><option value="custom">Tự nhập danh sách (4 chữ số)</option></select></div>' +
+        '<div class="mx-f" id="mx-n-wrap"><label>Số lượng mã đề cần tạo (1 – 99)</label><input type="number" id="mx-n" min="1" max="99" oninput="CODE93Mix.onCfg()"></div>' +
+        '<div class="mx-f" id="mx-mon-wrap"><label>Mã môn (2 số đầu của mã đề)</label><input type="text" id="mx-mon" maxlength="2" inputmode="numeric" placeholder="tự nhận theo môn" oninput="CODE93Mix.onMon()"></div>' +
+        '<div class="mx-f" id="mx-start-wrap"><label>Bắt đầu từ số (01 – 99)</label><input type="number" id="mx-start" min="1" max="99" placeholder="vd: 05 → 0405, 0407..." oninput="CODE93Mix.onCfg()"></div></div>' +
+        '<div class="mx-f" id="mx-custom-wrap" style="display:none;margin-top:8px"><label>Danh sách mã đề 4 chữ số (cách nhau bằng dấu phẩy, khoảng trắng hoặc xuống dòng)</label><input type="text" id="mx-custom" placeholder="Ví dụ: 0401, 0403, 0405, 0407" oninput="CODE93Mix.onCfg()"></div>' +
         '<div id="mx-codes" class="mx-note" style="font-weight:800;color:#3730a3"></div>' +
-        '<p class="mx-note">Mã đề gồm 4 số: 2 số đầu là mã môn theo cách đánh mã đề của Bộ GD&ĐT, 2 số sau là số thứ tự. Đã đối chiếu mã đề thi tốt nghiệp THPT 2026: Toán 01 (0101…0124), Vật lí 02, Lịch sử 08, Tiếng Anh 11 (theo file mẫu: 1127). Các môn khác là mã gợi ý, thầy/cô sửa lại ở ô “Mã môn” nếu khác.</p></div>' +
+        '<p class="mx-note">Khóa chuẩn mã đề 4 chữ số theo Bộ GD&ĐT (2 số đầu là mã môn, 2 số sau là số thứ tự 01–99), tương thích 100% với Word, Excel QM, Excel TNMaker và Mã QR TNMaker. Đã đối chiếu mã đề thi tốt nghiệp THPT 2026: Toán 01 (0101…0124), Vật lí 02, Lịch sử 08, Tiếng Anh 11 (theo file mẫu: 1127).</p></div>' +
 
         '<div class="mx-card"><div class="mx-row">' +
         '<button type="button" class="mx-btn vio" id="mx-gen" onclick="CODE93Mix.generate()">🔀 Tạo đề</button>' +
@@ -2538,7 +2628,18 @@ function enHeader(doc, cfg, ver, withAns, total) {
         m.classList.add('opacity-0');
         setTimeout(function () { m.classList.add('hidden'); }, 300);
     }
-    function onCfg() { readCfg(); saveCfg(); renderCodes(); }
+    function onCfg() { readCfg(); syncCodeModeUi(MIX.cfg); saveCfg(); renderCodes(); }
+    function onCodeMode() {
+        var cmEl = $('mx-code-mode'), stEl = $('mx-start');
+        var cm = normCodeMode(cmEl ? cmEl.value : 'seq');
+        if (stEl) {
+            var curSt = parseInt(stEl.value, 10);
+            if (!isFinite(curSt) || curSt < 1 || curSt > 99 || (cm === 'even' && curSt === 1) || (cm === 'odd' && curSt === 2)) {
+                stEl.value = (cm === 'even') ? 2 : 1;
+            }
+        }
+        onCfg();
+    }
     function onSubject() {
         var c = readCfg();
         if (!MIX.monTouched) {
@@ -2551,10 +2652,19 @@ function enHeader(doc, cfg, ver, withAns, total) {
     function onMon() { MIX.monTouched = true; readCfg(); saveCfg(); renderCodes(); }
     function renderCodes() {
         var el = $('mx-codes'); if (!el) return;
-        var c = MIX.cfg || readCfg(), codes = codesFor(c);
-        if (!codes.length) { el.textContent = ''; return; }
-        el.textContent = 'Mã đề sẽ tạo (' + codes.length + '): ' + (codes.length > 12 ? codes.slice(0, 8).join(', ') + ', …, ' + codes[codes.length - 1] : codes.join(', '));
-        if (c.n > 99) el.textContent += ' — tối đa 99 mã đề.';
+        var c = MIX.cfg || readCfg();
+        syncCodeModeUi(c);
+        var vr = validateCodes(c);
+        if (!vr.ok) {
+            el.style.color = '#dc2626';
+            el.textContent = '⚠️ ' + vr.errors.join(' • ');
+            return;
+        }
+        var codes = vr.codes;
+        el.style.color = '#3730a3';
+        var txt = 'Mã đề sẽ tạo (' + codes.length + '): ' + (codes.length > 12 ? codes.slice(0, 8).join(', ') + ', …, ' + codes[codes.length - 1] : codes.join(', '));
+        if (vr.notes.length) txt += ' — Lưu ý: ' + vr.notes.join('; ') + '.';
+        el.textContent = txt;
     }
     function enNote() {   // [CODE123]
         var st = $('mx-src-status'); if (!st || !MIX.src.length) return;
@@ -2751,9 +2861,10 @@ function enHeader(doc, cfg, ver, withAns, total) {
     function generate() {
         var cfg = readCfg(); saveCfg();
         if (!MIX.src.length) { toast('Chưa có đề gốc', 'Hãy bấm “Nhập đề từ file Word” để nạp đề trước khi tạo mã đề.'); return; }
-        if (!cfg.n || cfg.n < 1) { toast('Số lượng mã đề', 'Hãy nhập số lượng mã đề cần tạo (từ 1 đến 99).'); return; }
-        if (cfg.n > 99) { cfg.n = 99; var el = $('mx-n'); if (el) el.value = 99; }
-        var codes = codesFor(cfg), rnd = seedRng(), seen = {}, vers = [];
+        var vr = validateCodes(cfg);
+        if (!vr.ok) { toast('Mã đề chưa hợp lệ', vr.errors.join('\n')); return; }
+        if (cfg.codeMode !== 'custom' && cfg.n > 99) { cfg.n = 99; var el = $('mx-n'); if (el) el.value = 99; }
+        var codes = vr.codes, rnd = seedRng(), seen = {}, vers = [];
         codes.forEach(function (code) {
             var v = null;
             for (var t = 0; t < 30; t++) { v = makeVersion(cfg, rnd, code); if (!seen[v.sig]) break; }
@@ -2985,7 +3096,7 @@ function enHeader(doc, cfg, ver, withAns, total) {
     window.CODE93Mix = {
         loadFromLibrary: loadFromLibrary,
         bankWord: bankWord, bankVbaWord: bankVbaWord,
-        open: open, close: close, onCfg: onCfg, onSubject: onSubject, onMon: onMon, importWord: importWord, importWordEN: importWordEN, receive: receive, leaveImport: leaveImport,
+        open: open, close: close, onCfg: onCfg, onCodeMode: onCodeMode, onSubject: onSubject, onMon: onMon, validateCodes: validateCodes, codesFor: codesFor, importWord: importWord, importWordEN: importWordEN, receive: receive, leaveImport: leaveImport,
         clearSrc: clearSrc, viewSrc: viewSrc, closePreview: closePreview, generate: generate, exportAll: exportAll, exportKey: exportKey,
         buildTNMakerQrPayloads: function (v) { return window.__CODE93_DOC.buildTNMakerQrPayloads(v); },
         renderTNMakerQrPng: function (t) { return window.__CODE93_DOC.renderTNMakerQrPng(t); },

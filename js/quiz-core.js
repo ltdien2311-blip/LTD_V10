@@ -15798,6 +15798,67 @@ const COLS = 24;
         }
 
         let _loadingTopicId = null;
+        /* [MT-107] Khung chờ phủ nhẹ giữa màn hình dùng chung cho Học sinh (Tải Phiếu học tập, Chọn làm bài, Tải đề PDF) */
+        function showStudentLoadingOverlay(title, subtitle) {
+            try {
+                let el = document.getElementById('ltd-student-loading-overlay');
+                if (!el) {
+                    el = document.createElement('div');
+                    el.id = 'ltd-student-loading-overlay';
+                    el.setAttribute('role', 'status');
+                    el.setAttribute('aria-live', 'polite');
+                    el.style.cssText = 'position:fixed;inset:0;z-index:99999;background:rgba(15,23,42,0.52);backdrop-filter:blur(2px);display:flex;align-items:center;justify-content:center;padding:16px;';
+                    el.innerHTML =
+                        '<div style="background:#ffffff;border-radius:20px;padding:24px 28px;max-width:390px;width:100%;text-align:center;box-shadow:0 20px 50px rgba(15,23,42,0.32);border:2px solid #e0e7ff;">' +
+                        '<div style="width:48px;height:48px;margin:0 auto 14px;border:5px solid #e2e8f0;border-top-color:#4f46e5;border-radius:50%;animation:ltdSpin 0.85s linear infinite;"></div>' +
+                        '<div id="ltd-slo-title" style="font-size:17px;font-weight:900;color:#1e1b4b;margin-bottom:6px;line-height:1.35;"></div>' +
+                        '<div id="ltd-slo-sub" style="font-size:14px;font-weight:600;color:#475569;line-height:1.45;"></div>' +
+                        '</div>';
+                    if (!document.getElementById('ltd-slo-style')) {
+                        const st = document.createElement('style');
+                        st.id = 'ltd-slo-style';
+                        st.textContent = '@keyframes ltdSpin{to{transform:rotate(360deg)}}';
+                        if (document.head && document.head.appendChild) document.head.appendChild(st);
+                    }
+                    if (document.body && document.body.appendChild) document.body.appendChild(el);
+                }
+                const tEl = el.querySelector ? el.querySelector('#ltd-slo-title') : document.getElementById('ltd-slo-title');
+                const sEl = el.querySelector ? el.querySelector('#ltd-slo-sub') : document.getElementById('ltd-slo-sub');
+                if (tEl) tEl.textContent = String(title || 'Đang tải nội dung...');
+                if (sEl) sEl.textContent = String(subtitle || 'Em vui lòng chờ vài giây, không thoát trang nhé!');
+                el.style.display = 'flex';
+                el.classList && el.classList.remove('hidden');
+            } catch (e) {}
+        }
+        function updateStudentLoadingOverlay(subtitle, title) {
+            try {
+                const el = document.getElementById('ltd-student-loading-overlay');
+                if (!el) {
+                    showStudentLoadingOverlay(title || 'Đang tải nội dung...', subtitle);
+                    return;
+                }
+                if (title !== undefined) {
+                    const tEl = el.querySelector ? el.querySelector('#ltd-slo-title') : document.getElementById('ltd-slo-title');
+                    if (tEl) tEl.textContent = String(title || '');
+                }
+                if (subtitle !== undefined) {
+                    const sEl = el.querySelector ? el.querySelector('#ltd-slo-sub') : document.getElementById('ltd-slo-sub');
+                    if (sEl) sEl.textContent = String(subtitle || '');
+                }
+            } catch (e) {}
+        }
+        function hideStudentLoadingOverlay() {
+            try {
+                const el = document.getElementById('ltd-student-loading-overlay');
+                if (!el) return;
+                el.style.display = 'none';
+                el.classList && el.classList.add('hidden');
+            } catch (e) {}
+        }
+        window.showStudentLoadingOverlay = showStudentLoadingOverlay;
+        window.updateStudentLoadingOverlay = updateStudentLoadingOverlay;
+        window.hideStudentLoadingOverlay = hideStudentLoadingOverlay;
+
         function _setTopicBtnLoading(id, loading) {
             try {
                 const btns = document.querySelectorAll(`button[onclick*="loadTopic('${id}')"]`);
@@ -15823,19 +15884,22 @@ const COLS = 24;
                 if (!syncDone || !preTopic) {
                     _loadingTopicId = id;
                     _setTopicBtnLoading(id, true);
+                    showStudentLoadingOverlay('Đang đồng bộ danh sách bài...', 'Em chờ vài giây nhé, đừng thoát trang!');
                     try { await window.GasBridge.waitForStudentSync(); } catch (eSync) {}
                     _loadingTopicId = null;
                     _setTopicBtnLoading(id, false);
+                    hideStudentLoadingOverlay();
                 }
             }
             const topic = savedTopics.find(t => t.id === id);
-            if (!topic) return;
+            if (!topic) { hideStudentLoadingOverlay(); return; }
             const isHsDeckReq = !!(topic.isMinMapDeck && (topic.minMapRole === 'hs' || (isStudentMode && topic.minMapRole === 'both')));
             const hasReadyHsPdf = !!(topic.hsPdfUrl || topic.hsPdfKey);
             const needsLazy = isHsDeckReq
                 ? (!hasReadyHsPdf && !(Array.isArray(topic.hsSlideKeys) && topic.hsSlideKeys.length && topic.hsSlideKeys.every(k => k && k.dataUrl)))
                 : !(Array.isArray(topic.questions) && topic.questions.length);
             const warnEmptyTopic = (errMsg) => {
+                hideStudentLoadingOverlay();
                 if (typeof showModal === 'function') {
                     showModal('Đề thi chưa có câu hỏi', errMsg || 'Đề này hiện có 0 câu hỏi trên máy và Drive (nếu vừa bị ghi đè rỗng, thầy có thể khôi phục trong Quản lý phiên bản của topic.json trên Google Drive).', 'warning');
                 }
@@ -15843,6 +15907,10 @@ const COLS = 24;
             if (needsLazy && window.GasBridge && ((window.GasBridge.isGasEnabled && window.GasBridge.isGasEnabled()) || (window.GasBridge.getFbPool && window.GasBridge.getFbPool().length)) && typeof window.GasBridge.ensureTopicLoadedFromDrive === 'function') {
                 _loadingTopicId = id;
                 _setTopicBtnLoading(id, true);
+                showStudentLoadingOverlay(
+                    isHsDeckReq ? 'Đang tải Phiếu học tập...' : 'Đang tải nội dung đề thi...',
+                    'Em vui lòng chờ vài giây, không thoát trang nhé!'
+                );
                 window.GasBridge.ensureTopicLoadedFromDrive(id).then(res => {
                     _loadingTopicId = null;
                     _setTopicBtnLoading(id, false);
@@ -15853,14 +15921,18 @@ const COLS = 24;
                     const loaded = res.data;
                     if (loaded.isMinMapDeck && (loaded.minMapRole === 'hs' || (isStudentMode && loaded.minMapRole === 'both')) && Array.isArray(loaded.hsSlideKeys) && loaded.hsSlideKeys.length) {
                         if (window.LTDMinMapObsStore && typeof window.LTDMinMapObsStore.exportTopicHsPdf === 'function') {
-                            window.LTDMinMapObsStore.exportTopicHsPdf(loaded.id);
+                            updateStudentLoadingOverlay('Đang chuẩn bị ghép Phiếu học tập A4 (' + loaded.hsSlideKeys.length + ' trang)...');
+                            Promise.resolve(window.LTDMinMapObsStore.exportTopicHsPdf(loaded.id)).finally(() => hideStudentLoadingOverlay());
+                            return;
                         }
+                        hideStudentLoadingOverlay();
                         return;
                     }
                     if (!Array.isArray(loaded.questions) || !loaded.questions.length) {
                         warnEmptyTopic();
                         return;
                     }
+                    hideStudentLoadingOverlay();
                     applyTopic(loaded);
                     closeLibrary();
                 }, () => {
@@ -15872,7 +15944,14 @@ const COLS = 24;
             }
             if (isHsDeckReq && (hasReadyHsPdf || (Array.isArray(topic.hsSlideKeys) && topic.hsSlideKeys.length))) {
                 if (window.LTDMinMapObsStore && typeof window.LTDMinMapObsStore.exportTopicHsPdf === 'function') {
-                    window.LTDMinMapObsStore.exportTopicHsPdf(topic.id);
+                    _loadingTopicId = id;
+                    _setTopicBtnLoading(id, true);
+                    showStudentLoadingOverlay('Đang chuẩn bị Phiếu học tập...', 'Em vui lòng chờ vài giây, không thoát trang nhé!');
+                    Promise.resolve(window.LTDMinMapObsStore.exportTopicHsPdf(topic.id)).finally(() => {
+                        _loadingTopicId = null;
+                        _setTopicBtnLoading(id, false);
+                        hideStudentLoadingOverlay();
+                    });
                 }
                 return;
             }
@@ -15880,6 +15959,7 @@ const COLS = 24;
                 warnEmptyTopic();
                 return;
             }
+            hideStudentLoadingOverlay();
             applyTopic(topic);
             closeLibrary();
         }
@@ -15912,104 +15992,127 @@ const COLS = 24;
                 `</div>${body}`;
         }
 
+        let _downloadingStudentPdfId = null;
         async function downloadStudentTopicPdf(topicId) {
-            if (isStudentMode && window.GasBridge && typeof window.GasBridge.waitForStudentSync === 'function') {
-                const syncDone = typeof window.GasBridge.isStudentSyncReady === 'function' ? window.GasBridge.isStudentSyncReady() : true;
-                if (!syncDone || !savedTopics.find(t => t && t.id === topicId)) {
-                    try { await window.GasBridge.waitForStudentSync(); } catch (eSync) {}
-                }
-            }
-            let topic = savedTopics.find(t => t && t.id === topicId);
-            if (!topic) return null;
-            const safeFn = String(topic.studentPdfName || ((topic.subtitle || topic.title || 'De_thi').replace(/[\\/:*?"<>|]/g, '_') + '.pdf'));
-            // Priority 1: Direct Google Drive download link (instant CDN, zero GAS bottleneck)
-            if (topic.studentPdfUrl && /^https?:\/\//i.test(String(topic.studentPdfUrl))) {
-                const a = document.createElement('a');
-                a.href = String(topic.studentPdfUrl);
-                a.target = '_blank';
-                a.rel = 'noopener noreferrer';
-                a.download = safeFn;
-                document.body.appendChild(a); a.click(); a.remove();
-                return { ok: true, source: 'drive_direct', url: String(topic.studentPdfUrl), filename: safeFn };
-            }
-            // Priority 2: Attached teacher PDF via GAS DriveApp
-            if (topic.studentPdfKey && window.GasBridge && typeof window.GasBridge.loadFileFromDrive === 'function') {
-                try {
-                    const r = await window.GasBridge.loadFileFromDrive(topic.studentPdfKey);
-                    if (r && r.ok && r.dataUrl) {
-                        const a = document.createElement('a');
-                        a.href = r.dataUrl;
-                        a.download = safeFn;
-                        document.body.appendChild(a); a.click(); a.remove();
-                        return { ok: true, source: 'attached', filename: safeFn };
-                    }
-                } catch (e) {}
-            }
-            // Fallback 3: Auto-build A4 PDF from questions (answers & explanations hidden)
-            if ((!Array.isArray(topic.questions) || !topic.questions.length) && window.GasBridge && typeof window.GasBridge.ensureTopicLoadedFromDrive === 'function') {
-                const res = await window.GasBridge.ensureTopicLoadedFromDrive(topicId);
-                if (res && res.ok && res.data) topic = res.data;
-            }
-            if (!Array.isArray(topic.questions) || !topic.questions.length) {
-                showModal('Chưa có dữ liệu đề', 'Đề thi này chưa có câu hỏi hoặc tệp PDF đính kèm.', 'warning');
-                return { ok: false, error: 'empty' };
-            }
-            const hasPrintableContent = topic.questions.some(q => {
-                if (!q) return false;
-                if (String(q.text || q.question || '').trim()) return true;
-                if (q.image || q.img || q.imageUrl) return true;
-                if (Array.isArray(q.options) && q.options.some(o => String(o || '').trim())) return true;
-                if (Array.isArray(q.statements) && q.statements.some(s => String((s && s.text) || s || '').trim())) return true;
-                return false;
-            });
-            if (!hasPrintableContent) {
-                showModal('Chưa có tệp PDF đính kèm', 'Đề thi này dùng tệp đề gốc nhưng giáo viên chưa đính kèm tệp PDF.', 'warning');
-                return { ok: false, error: 'no_printable_content' };
-            }
-            if (!window.modernScreenshot || typeof window.modernScreenshot.domToCanvas !== 'function' || !window.LTDMinMapObsStore || typeof window.LTDMinMapObsStore.buildA4PdfBytesFromJpegs !== 'function') {
-                showModal('Chưa sẵn sàng', 'Trình tạo PDF A4 chưa nạp xong, hãy thử tải lại trang.', 'warning');
-                return { ok: false, error: 'renderer_missing' };
-            }
-            const wrap = document.createElement('div');
-            wrap.style.cssText = 'position:fixed;left:0;top:0;width:794px;opacity:0;pointer-events:none;z-index:-9999;overflow:visible;';
-            const host = document.createElement('div');
-            host.style.cssText = 'position:static;width:794px;background:#fff;color:#111;padding:34px 40px;font-family:"Segoe UI",system-ui,sans-serif;font-size:14px;line-height:1.45';
-            host.innerHTML = buildStudentTopicPrintHtml(topic);
-            wrap.appendChild(host);
-            document.body.appendChild(wrap);
+            if (_downloadingStudentPdfId) return null;
+            _downloadingStudentPdfId = String(topicId || '');
+            showStudentLoadingOverlay('Đang chuẩn bị đề PDF...', 'Em vui lòng chờ vài giây, không thoát trang nhé!');
             try {
-                if (typeof window.renderMathInElement === 'function') {
-                    window.renderMathInElement(host, { delimiters: [{ left: '$$', right: '$$', display: true }, { left: '$', right: '$', display: false }], throwOnError: false });
+                if (isStudentMode && window.GasBridge && typeof window.GasBridge.waitForStudentSync === 'function') {
+                    const syncDone = typeof window.GasBridge.isStudentSyncReady === 'function' ? window.GasBridge.isStudentSyncReady() : true;
+                    if (!syncDone || !savedTopics.find(t => t && t.id === topicId)) {
+                        updateStudentLoadingOverlay('Đang đồng bộ thông tin đề thi...');
+                        try { await window.GasBridge.waitForStudentSync(); } catch (eSync) {}
+                    }
                 }
-                const fullCanvas = await window.modernScreenshot.domToCanvas(host, { scale: 2, backgroundColor: '#ffffff', style: { opacity: '1' } });
-                const pageW = 1654, pageH = 2339;
-                const scaleX = pageW / fullCanvas.width;
-                const srcSliceH = Math.floor(pageH / scaleX);
-                const jpegPages = [];
-                for (let sy = 0; sy < fullCanvas.height; sy += srcSliceH) {
-                    const sh = Math.min(srcSliceH, fullCanvas.height - sy);
-                    const pCv = document.createElement('canvas');
-                    pCv.width = pageW; pCv.height = pageH;
-                    const pCtx = pCv.getContext('2d');
-                    pCtx.fillStyle = '#ffffff';
-                    pCtx.fillRect(0, 0, pageW, pageH);
-                    pCtx.drawImage(fullCanvas, 0, sy, fullCanvas.width, sh, 0, 0, pageW, Math.round(sh * scaleX));
-                    const b64 = pCv.toDataURL('image/jpeg', 0.88).split(',')[1] || '';
-                    const bin = atob(b64);
-                    const bytes = new Uint8Array(bin.length);
-                    for (let bi = 0; bi < bin.length; bi++) bytes[bi] = bin.charCodeAt(bi);
-                    jpegPages.push({ w: pageW, h: pageH, bytes });
+                let topic = savedTopics.find(t => t && t.id === topicId);
+                if (!topic) return null;
+                const safeFn = String(topic.studentPdfName || ((topic.subtitle || topic.title || 'De_thi').replace(/[\\/:*?"<>|]/g, '_') + '.pdf'));
+                // Priority 1: Direct Google Drive download link (instant CDN, zero GAS bottleneck)
+                if (topic.studentPdfUrl && /^https?:\/\//i.test(String(topic.studentPdfUrl))) {
+                    updateStudentLoadingOverlay('Đang mở tải tệp PDF từ Google Drive...');
+                    const a = document.createElement('a');
+                    a.href = String(topic.studentPdfUrl);
+                    a.target = '_blank';
+                    a.rel = 'noopener noreferrer';
+                    a.download = safeFn;
+                    document.body.appendChild(a); a.click(); a.remove();
+                    return { ok: true, source: 'drive_direct', url: String(topic.studentPdfUrl), filename: safeFn };
                 }
-                const pdfBytes = window.LTDMinMapObsStore.buildA4PdfBytesFromJpegs(jpegPages);
-                const blob = new Blob([pdfBytes], { type: 'application/pdf' });
-                const u = URL.createObjectURL(blob);
-                const a = document.createElement('a');
-                a.href = u; a.download = safeFn.endsWith('.pdf') ? safeFn : (safeFn + '.pdf');
-                document.body.appendChild(a); a.click(); a.remove();
-                setTimeout(() => { try { URL.revokeObjectURL(u); } catch (e) {} }, 3000);
-                return { ok: true, source: 'generated', pages: jpegPages.length, filename: a.download };
+                // Priority 2: Attached teacher PDF via GAS DriveApp
+                if (topic.studentPdfKey && window.GasBridge && typeof window.GasBridge.loadFileFromDrive === 'function') {
+                    updateStudentLoadingOverlay('Đang tải tệp PDF đính kèm từ Google Drive...');
+                    try {
+                        const r = await window.GasBridge.loadFileFromDrive(topic.studentPdfKey);
+                        if (r && r.ok && r.dataUrl) {
+                            const a = document.createElement('a');
+                            a.href = r.dataUrl;
+                            a.download = safeFn;
+                            document.body.appendChild(a); a.click(); a.remove();
+                            return { ok: true, source: 'attached', filename: safeFn };
+                        }
+                    } catch (e) {}
+                }
+                // Fallback 3: Auto-build A4 PDF from questions (answers & explanations hidden)
+                if ((!Array.isArray(topic.questions) || !topic.questions.length) && window.GasBridge && typeof window.GasBridge.ensureTopicLoadedFromDrive === 'function') {
+                    updateStudentLoadingOverlay('Đang tải câu hỏi đề thi để xuất PDF A4...');
+                    const res = await window.GasBridge.ensureTopicLoadedFromDrive(topicId);
+                    if (res && res.ok && res.data) topic = res.data;
+                }
+                if (!Array.isArray(topic.questions) || !topic.questions.length) {
+                    hideStudentLoadingOverlay();
+                    showModal('Chưa có dữ liệu đề', 'Đề thi này chưa có câu hỏi hoặc tệp PDF đính kèm.', 'warning');
+                    return { ok: false, error: 'empty' };
+                }
+                const hasPrintableContent = topic.questions.some(q => {
+                    if (!q) return false;
+                    if (String(q.text || q.question || '').trim()) return true;
+                    if (q.image || q.img || q.imageUrl) return true;
+                    if (Array.isArray(q.options) && q.options.some(o => String(o || '').trim())) return true;
+                    if (Array.isArray(q.statements) && q.statements.some(s => String((s && s.text) || s || '').trim())) return true;
+                    return false;
+                });
+                if (!hasPrintableContent) {
+                    hideStudentLoadingOverlay();
+                    showModal('Chưa có tệp PDF đính kèm', 'Đề thi này dùng tệp đề gốc nhưng giáo viên chưa đính kèm tệp PDF.', 'warning');
+                    return { ok: false, error: 'no_printable_content' };
+                }
+                if (!window.modernScreenshot || typeof window.modernScreenshot.domToCanvas !== 'function' || !window.LTDMinMapObsStore || typeof window.LTDMinMapObsStore.buildA4PdfBytesFromJpegs !== 'function') {
+                    hideStudentLoadingOverlay();
+                    showModal('Chưa sẵn sàng', 'Trình tạo PDF A4 chưa nạp xong, hãy thử tải lại trang.', 'warning');
+                    return { ok: false, error: 'renderer_missing' };
+                }
+                updateStudentLoadingOverlay('Đang kết xuất đề thi thành tệp PDF A4...');
+                const wrap = document.createElement('div');
+                wrap.style.cssText = 'position:fixed;left:0;top:0;width:794px;opacity:0;pointer-events:none;z-index:-9999;overflow:visible;';
+                const host = document.createElement('div');
+                host.style.cssText = 'position:static;width:794px;background:#fff;color:#111;padding:34px 40px;font-family:"Segoe UI",system-ui,sans-serif;font-size:14px;line-height:1.45';
+                host.innerHTML = buildStudentTopicPrintHtml(topic);
+                wrap.appendChild(host);
+                document.body.appendChild(wrap);
+                try {
+                    if (typeof window.renderMathInElement === 'function') {
+                        window.renderMathInElement(host, { delimiters: [{ left: '$$', right: '$$', display: true }, { left: '$', right: '$', display: false }], throwOnError: false });
+                    }
+                    const fullCanvas = await window.modernScreenshot.domToCanvas(host, { scale: 2, backgroundColor: '#ffffff', style: { opacity: '1' } });
+                    const pageW = 1654, pageH = 2339;
+                    const scaleX = pageW / fullCanvas.width;
+                    const srcSliceH = Math.floor(pageH / scaleX);
+                    const jpegPages = [];
+                    for (let sy = 0; sy < fullCanvas.height; sy += srcSliceH) {
+                        const sh = Math.min(srcSliceH, fullCanvas.height - sy);
+                        const pCv = document.createElement('canvas');
+                        pCv.width = pageW; pCv.height = pageH;
+                        const pCtx = pCv.getContext('2d');
+                        pCtx.fillStyle = '#ffffff';
+                        pCtx.fillRect(0, 0, pageW, pageH);
+                        pCtx.drawImage(fullCanvas, 0, sy, fullCanvas.width, sh, 0, 0, pageW, Math.round(sh * scaleX));
+                        const b64 = pCv.toDataURL('image/jpeg', 0.88).split(',')[1] || '';
+                        const bin = atob(b64);
+                        const bytes = new Uint8Array(bin.length);
+                        for (let bi = 0; bi < bin.length; bi++) bytes[bi] = bin.charCodeAt(bi);
+                        jpegPages.push({ w: pageW, h: pageH, bytes });
+                    }
+                    const pdfBytes = window.LTDMinMapObsStore.buildA4PdfBytesFromJpegs(jpegPages);
+                    const blob = new Blob([pdfBytes], { type: 'application/pdf' });
+                    const u = URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = u; a.download = safeFn.endsWith('.pdf') ? safeFn : (safeFn + '.pdf');
+                    document.body.appendChild(a); a.click(); a.remove();
+                    setTimeout(() => { try { URL.revokeObjectURL(u); } catch (e) {} }, 3000);
+                    return { ok: true, source: 'generated', pages: jpegPages.length, filename: a.download };
+                } finally {
+                    try { wrap.remove(); } catch (e) {}
+                }
+            } catch (err) {
+                hideStudentLoadingOverlay();
+                if (typeof showModal === 'function') {
+                    showModal('Lỗi tải đề PDF', 'Không thể tạo hoặc tải tệp PDF lúc này: ' + ((err && err.message) ? err.message : String(err)), 'warning');
+                }
+                return { ok: false, error: (err && err.message) || String(err) };
             } finally {
-                try { wrap.remove(); } catch (e) {}
+                _downloadingStudentPdfId = null;
+                hideStudentLoadingOverlay();
             }
         }
         window.downloadStudentTopicPdf = downloadStudentTopicPdf;
