@@ -2941,3 +2941,152 @@ details.obs-acc.obs-grp-rose[open] > summary { border-bottom-color: rgba(251,113
     left: 50px !important;
 }
 /* === End MT-115 === */
+
+
+/* === MT-116: Single-Row Command Bar & Large Readable Tables === */
+#class-modal .cm2-onebar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 11px;
+    background: #ffffff;
+    border: 1px solid #e2e8f0;
+    border-radius: 12px;
+    margin-bottom: 10px;
+    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+    flex-wrap: nowrap;
+}
+#class-modal .cm2-onebar .cm-inp {
+    font-size: 13px;
+    padding: 5px 9px;
+    height: 34px;
+}
+#class-modal .cm2-onebar .cm-btn {
+    font-size: 13px;
+    padding: 5px 11px;
+    height: 34px;
+    white-space: nowrap;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+}
+#class-modal .cm2-stat-inline {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    padding: 0 8px;
+    font-size: 13px;
+    font-weight: 700;
+    color: #475569;
+    white-space: nowrap;
+    border-left: 1px solid #e2e8f0;
+    border-right: 1px solid #e2e8f0;
+}
+#class-modal .cm2-stat-inline strong {
+    font-size: 14px;
+    font-weight: 900;
+    font-variant-numeric: tabular-nums;
+    color: #0f172a;
+}
+#class-modal .cm2-weak-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 3px 9px;
+    border-radius: 999px;
+    border: 1px solid #fecdd3;
+    background: #fff1f2;
+    color: #be123c;
+    font-size: 12.5px;
+    font-weight: 800;
+    cursor: pointer;
+    white-space: nowrap;
+}
+#class-modal .cm2-weak-badge.on {
+    background: #e11d48;
+    border-color: #e11d48;
+    color: #ffffff;
+}
+#class-modal .cm2-pop-wrap {
+    position: relative;
+    flex-shrink: 0;
+}
+#class-modal .cm2-pop-panel {
+    position: absolute;
+    top: calc(100% + 6px);
+    left: 0;
+    z-index: 45;
+    width: 360px;
+    max-width: 92vw;
+    background: #ffffff;
+    border: 1px solid #cbd5e1;
+    border-radius: 14px;
+    box-shadow: 0 14px 34px rgba(15, 23, 42, 0.16);
+    padding: 12px 14px;
+}
+#class-modal .cm2-pop-panel.right {
+    left: auto;
+    right: 0;
+}
+/* Enlarge Gradebook Table (Image 3) with exact #class-modal specificity */
+#class-modal .cm2-grid-wrap {
+    max-height: calc(100vh - 185px) !important;
+}
+#class-modal table.cm2-grid {
+    font-size: 14.5px !important;
+}
+#class-modal table.cm2-grid thead th {
+    font-size: 13px !important;
+    padding: 10px 11px !important;
+}
+#class-modal table.cm2-grid tbody td {
+    font-size: 14.5px !important;
+    padding: 9px 11px !important;
+}
+#class-modal table.cm2-grid .cm-chip {
+    font-size: 14px !important;
+    padding: 3px 10px !important;
+}
+#class-modal .cm2-asg-title {
+    font-size: 13px !important;
+    line-height: 1.32 !important;
+}
+#class-modal .cm2-col-asg {
+    min-width: 155px !important;
+    max-width: 205px !important;
+}
+#class-modal .cm2-sticky-stt {
+    width: 52px !important;
+    min-width: 52px !important;
+    max-width: 52px !important;
+    left: 0 !important;
+}
+#class-modal .cm2-sticky-name {
+    left: 52px !important;
+    min-width: 195px !important;
+    max-width: 250px !important;
+}
+#class-modal .cm2-sticky-avg {
+    min-width: 82px !important;
+}
+/* Enlarge Wrong-Questions & other Class Manager tables */
+#cm-body .cm-table th {
+    font-size: 13px !important;
+    padding: 10px 11px !important;
+}
+#cm-body .cm-table td {
+    font-size: 14.5px !important;
+    padding: 10px 11px !important;
+    line-height: 1.48 !important;
+}
+@media (max-width: 1180px) {
+    #class-modal .cm2-onebar {
+        flex-wrap: wrap;
+    }
+    #class-modal .cm2-stat-inline {
+        border-left: 0;
+        border-right: 0;
+        padding: 2px 0;
+    }
+}
+/* === End MT-116 === */
