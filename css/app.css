@@ -3090,3 +3090,83 @@ details.obs-acc.obs-grp-rose[open] > summary { border-bottom-color: rgba(251,113
     }
 }
 /* === End MT-116 === */
+
+
+/* === MT-117: Full-Height Gradebook, Larger Statistics & Safe KaTeX Line-Clamp === */
+/* Image 2: Gradebook fills 100% remaining vertical height of #cm-body cleanly */
+#cm-body:has(> .cm2-grade-shell) {
+    display: flex !important;
+    flex-direction: column !important;
+    overflow: hidden !important;
+}
+#cm-body:has(> .cm2-grade-shell.has-unmatched) {
+    overflow-y: auto !important;
+}
+#class-modal .cm2-grade-shell {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 0;
+    min-height: 0;
+    width: 100%;
+}
+#class-modal .cm2-grade-shell .cm2-onebar {
+    flex-shrink: 0;
+}
+#class-modal .cm2-grade-shell .cm2-grid-wrap {
+    flex: 1 1 0 !important;
+    min-height: 360px !important;
+    max-height: none !important;
+    overflow: auto !important;
+}
+
+/* Image 1: Larger Statistics command bar, side column (355px), KPI (22px) & table (15px) */
+#class-modal .cm2-onebar .cm-inp,
+#class-modal .cm2-onebar .cm-btn {
+    height: 38px !important;
+    font-size: 14px !important;
+}
+#class-modal .cm2-split {
+    grid-template-columns: minmax(0, 1fr) 355px !important;
+}
+#class-modal .cm2-split.collapsed {
+    grid-template-columns: minmax(0, 1fr) !important;
+}
+#class-modal .cm2-kpi-grid2 .cm2-kpi-val {
+    font-size: 22px !important;
+}
+#class-modal .cm2-kpi-grid2 .cm2-kpi-label {
+    font-size: 12px !important;
+}
+#class-modal .cm2-side .cm-card {
+    font-size: 13.5px;
+}
+#class-modal .cm2-side-tab {
+    font-size: 13px !important;
+    padding: 6px 8px !important;
+}
+#cm-body .cm-table th {
+    font-size: 13.5px !important;
+    padding: 10px 12px !important;
+}
+#cm-body .cm-table td {
+    font-size: 15px !important;
+    padding: 10px 12px !important;
+    line-height: 1.5 !important;
+}
+/* Protect KaTeX reaction arrows (t°, p, xt) & subscripts inside 2-line clamp */
+.cm2-clamp2 {
+    line-height: 1.65 !important;
+    padding: 2px 0 !important;
+}
+.cm2-clamp2 .katex {
+    font-size: 1.02em;
+}
+@media (max-width: 1024px) {
+    #class-modal .cm2-split {
+        grid-template-columns: minmax(0, 1fr) !important;
+    }
+    #cm-body:has(> .cm2-grade-shell) {
+        overflow-y: auto !important;
+    }
+}
+/* === End MT-117 === */

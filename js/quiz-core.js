@@ -17915,7 +17915,7 @@ const COLS = 24;
                     <div class="text-sm font-black text-amber-700 uppercase mb-2">⚠ Bài nộp chưa khớp danh sách lớp (${un.length})</div>
                     <div class="space-y-1.5">${un.slice(0, 30).map(({ a, r }) => `<div class="flex flex-wrap items-center gap-2 text-sm font-bold"><span>${_escHtml(r.studentName)}</span><span class="text-slate-400">•</span><span class="text-slate-600">${_escHtml(cmTopicTitle(a))}</span><span class="cm-chip ${cmScoreColor(cmScoreNum(r.score10))}">${_escHtml(String(r.score10 == null ? '' : r.score10))}</span><button type="button" class="cm-btn bg-teal-50 text-teal-700 border-teal-300" style="padding:2px 10px" onclick="cmAddUnmatched('${_escHtml(String(r.studentName).replace(/'/g, "\'"))}')">+ Thêm vào lớp</button></div>`).join('')}</div>
                 </div>` : '';
-            return `${oneBarHtml}${tableHtml}${unHtml}`;
+            return `<div class="cm2-grade-shell${un.length ? ' has-unmatched' : ''}">${oneBarHtml}${tableHtml}${unHtml}</div>`;
         }
 
         function cmAddUnmatched(name) {
@@ -18288,6 +18288,18 @@ const COLS = 24;
         function cmStatsToggleChapterMode() { cmStatsChapterMode = !cmStatsChapterMode; cmRender(); }
         function cmStatsSetPart(p) { cmStatsPartFilter = (p === 'I' || p === 'II' || p === 'III') ? p : 'all'; cmRender(); }
 
+        // MT-117: Use app's native formatMathAndChemHTML() (index.html does not load KaTeX auto-render)
+        function _cmMathHtml(raw) {
+            const s = raw == null ? '' : String(raw);
+            if (!s) return '';
+            try {
+                if (typeof formatMathAndChemHTML === 'function') {
+                    return formatMathAndChemHTML(s);
+                }
+            } catch (e) {}
+            return _escHtml(s);
+        }
+        window._cmMathHtml = _cmMathHtml;
         function _cmRunKatexSafe(el) {
             if (!el || typeof renderMathInElement !== 'function') return;
             try {
@@ -18362,10 +18374,10 @@ const COLS = 24;
                 ? `<div class="space-y-1.5 mt-3">${q.options.map((op, i) => {
                     const ch = String.fromCharCode(65 + i);
                     const isAns = (q.correct === i || q.answer === ch || String(q.answer) === String(i));
-                    return `<div class="px-3 py-2 rounded-lg border text-sm ${isAns ? 'border-emerald-400 bg-emerald-50 font-bold text-emerald-900' : 'border-slate-200 bg-white text-slate-700'}"><b>${ch}.</b> ${_escHtml(typeof op === 'string' ? op : (op && op.text) || '')}</div>`;
+                    return `<div class="px-3 py-2 rounded-lg border text-[15px] leading-relaxed ${isAns ? 'border-emerald-400 bg-emerald-50 font-bold text-emerald-900' : 'border-slate-200 bg-white text-slate-700'}"><b>${ch}.</b> ${_cmMathHtml(typeof op === 'string' ? op : (op && op.text) || '')}</div>`;
                 }).join('')}</div>`
-                : (q.answer != null ? `<div class="mt-3 px-3 py-2 rounded-lg border border-emerald-400 bg-emerald-50 text-sm font-bold text-emerald-900">Đáp án: ${_escHtml(String(q.answer))}</div>` : '');
-            const expHtml = q.explanation ? `<div class="mt-3 p-3 rounded-lg bg-sky-50 border border-sky-200 text-xs text-slate-700"><div class="font-black text-sky-800 uppercase mb-1">Giải thích</div><div>${_escHtml(q.explanation)}</div></div>` : '';
+                : (q.answer != null ? `<div class="mt-3 px-3 py-2 rounded-lg border border-emerald-400 bg-emerald-50 text-sm font-bold text-emerald-900">Đáp án: ${_cmMathHtml(String(q.answer))}</div>` : '');
+            const expHtml = q.explanation ? `<div class="mt-3 p-3 rounded-lg bg-sky-50 border border-sky-200 text-xs text-slate-700"><div class="font-black text-sky-800 uppercase mb-1">Giải thích</div><div class="leading-relaxed text-sm">${_cmMathHtml(q.explanation)}</div></div>` : '';
             const stuHtml = (it.wrongStudents || []).length
                 ? `<div class="mt-3"><div class="text-xs font-black text-rose-700 uppercase mb-1.5">Học sinh làm sai (${it.wrongStudents.length})</div><div class="flex flex-wrap gap-1.5">${it.wrongStudents.map(n => `<span class="cm-chip bg-rose-50 text-rose-700">${_escHtml(n)}</span>`).join('')}</div></div>`
                 : '';
@@ -18378,12 +18390,11 @@ const COLS = 24;
                     <button type="button" class="cm2-icon-btn" onclick="cmCloseWrongQDrawer()">✕</button>
                 </div>
                 <div class="cm2-drawer-body">
-                    <div class="text-sm font-semibold text-slate-900 leading-relaxed whitespace-pre-line">${_escHtml(q.text || it.preview || '')}</div>
+                    <div class="text-[15.5px] font-semibold text-slate-900 leading-relaxed whitespace-pre-line">${_cmMathHtml(q.text || it.preview || '')}</div>
                     ${optsHtml}${expHtml}${stuHtml}
                 </div>
             </div>`;
             document.body.appendChild(root);
-            _cmRunKatexSafe(root);
         }
         function cmCloseWrongQDrawer() {
             const old = document.getElementById('cm2-q-drawer-root');
@@ -18809,7 +18820,7 @@ const COLS = 24;
 
             // Analyze wrong questions (single exam OR whole chapter aggregated)
             const wa = cmStatsChapterMode
-                ? _cmAggregateChapterWrong(cls, filteredList.length ? filteredList : rawList)
+                ? _cmAggregateChapterWrong(cls, filteredList)
                 : cmAnalyzeWrongQuestions(cls, a);
             const tObjCur = cmTopicOf(a);
             _cmLastWrongItems = {};
@@ -18881,12 +18892,12 @@ const COLS = 24;
                 const heatColor = rate >= 60 ? '#e11d48' : rate >= 35 ? '#d97706' : '#0d9488';
                 const detailTxt = it.type === 'tf'
                     ? (it.tfSummary ? _escHtml(it.tfSummary) : '<span class="text-slate-400">—</span>')
-                    : (it.topDistractor ? _escHtml(it.topDistractor) : '<span class="text-slate-400">—</span>');
+                    : (it.topDistractor ? _cmMathHtml(it.topDistractor) : '<span class="text-slate-400">—</span>');
                 const safeKey = _escHtml(String(it.key).replace(/'/g, "\'"));
                 return `<tr>
                     <td class="text-center"><input type="checkbox" class="cursor-pointer" ${inBasket ? 'checked' : ''} onchange="cmBasketToggle('${safeKey}', this.checked)"></td>
                     <td class="whitespace-nowrap text-xs font-black text-slate-700">Câu ${it.orderNum || '—'}<div class="text-[10px] font-bold text-slate-400">${_escHtml(it.part || '')}</div></td>
-                    <td class="font-semibold text-slate-800 cursor-pointer hover:text-teal-700" style="min-width:220px;max-width:360px" onclick="cmOpenWrongQDrawer('${safeKey}')" title="Bấm xem chi tiết câu hỏi & học sinh sai"><div class="cm2-clamp2">${_escHtml(it.preview || '')}</div></td>
+                    <td class="font-semibold text-slate-800 cursor-pointer hover:text-teal-700" style="min-width:220px;max-width:360px" onclick="cmOpenWrongQDrawer('${safeKey}')" title="Bấm xem chi tiết câu hỏi & học sinh sai"><div class="cm2-clamp2">${_cmMathHtml(it.preview || '')}</div></td>
                     <td class="text-center whitespace-nowrap" style="min-width:125px">
                         <div class="cm2-heat-row">
                             <span class="cm2-heat-track"><span class="cm2-heat-fill" style="width:${Math.min(100, rate)}%;background:${heatColor}"></span></span>
@@ -18922,11 +18933,6 @@ const COLS = 24;
                 </div>
                 ${shownItems.length ? `<div class="overflow-x-auto"><table class="cm-table"><thead><tr><th class="text-center" style="width:40px">Giỏ</th><th>Câu / Phần</th><th>Nội dung (bấm để xem chi tiết)</th><th class="text-center">Tỷ lệ sai</th><th>Nhiễu / Ý sai (a–d)</th><th class="text-center">HS sai</th></tr></thead><tbody class="cm2-katex-area">${wrongRowsHtml}</tbody></table></div>` : `<div class="text-sm font-bold text-slate-400 text-center py-6">Không có dữ liệu câu sai khớp bộ lọc hiện tại.</div>`}
             </div>`;
-
-            setTimeout(() => {
-                const area = document.querySelector('#cm-body .cm2-katex-area');
-                if (area) _cmRunKatexSafe(area);
-            }, 0);
 
             return `${pickerHtml}${_cmWrapSplit('stats', `${basketBar}${wrongCardHtml}`, 'KPI & Phổ điểm', `${kpiHtml}${distPanelHtml}`)}`;
         }
