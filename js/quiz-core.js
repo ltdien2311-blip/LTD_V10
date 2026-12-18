@@ -18090,6 +18090,53 @@ const COLS = 24;
             const old = document.getElementById('cm2-remedial-modal');
             if (old) old.remove();
         }
+        let _cmRemGradeFilter = 'all';
+        function _cmExtractGradeNum(str) {
+            const m = String(str == null ? '' : str).match(/\b(10|11|12)\b|(?:^|\D)(10|11|12)(?=\d{2}\b|\D|$)/);
+            if (!m) return '';
+            return m[1] || m[2] || '';
+        }
+        function _cmFolderFullPath(f) {
+            if (!f) return '';
+            const names = [];
+            let cur = f, guard = 0;
+            const metaKey = (typeof SUBJ_META_PARENT !== 'undefined') ? SUBJ_META_PARENT : '__subjmeta';
+            while (cur && guard++ < 30) {
+                if (cur.parentId === metaKey) break;
+                names.unshift(cur.name || cur.id);
+                const pid = cur.parentId;
+                cur = (pid && pid !== metaKey && typeof getFolderById === 'function') ? getFolderById(pid) : null;
+            }
+            return names.join(' › ');
+        }
+        function _cmGetRealFolders() {
+            const raw = (typeof libraryFolders !== 'undefined' && Array.isArray(libraryFolders)) ? libraryFolders : [];
+            const metaKey = (typeof SUBJ_META_PARENT !== 'undefined') ? SUBJ_META_PARENT : '__subjmeta';
+            return raw.filter(f => f && f.id && f.name && f.parentId !== metaKey).map(f => {
+                const path = _cmFolderFullPath(f) || f.name;
+                const gNum = _cmExtractGradeNum(f.grade || '') || _cmExtractGradeNum(path);
+                return { f, id: String(f.id), path, gradeNum: gNum, subject: f.subject || '' };
+            }).sort((a, b) => a.path.localeCompare(b.path, 'vi'));
+        }
+        function _cmRenderRemFolderOpts(gradeFilter, selectedId) {
+            const all = _cmGetRealFolders();
+            const gf = String(gradeFilter || 'all');
+            let shown = (gf === 'all') ? all : all.filter(x => x.gradeNum === gf);
+            // Fallback an toàn: nếu lọc khối không có thư mục nào thì tự hiện tất cả
+            if (gf !== 'all' && !shown.length) shown = all;
+            return `<option value="">— Thư mục gốc —</option>` + shown.map(x =>
+                `<option value="${_escHtml(x.id)}" ${String(x.id) === String(selectedId || '') ? 'selected' : ''}>${_escHtml(x.path)}</option>`
+            ).join('');
+        }
+        function cmRemSetGradeFilter(g) {
+            _cmRemGradeFilter = String(g || 'all');
+            const sel = document.getElementById('cm2-rem-folder');
+            const curVal = sel ? sel.value : '';
+            if (sel) sel.innerHTML = _cmRenderRemFolderOpts(_cmRemGradeFilter, curVal);
+            document.querySelectorAll('#cm2-rem-grade-bar .cm2-rem-gbtn').forEach(btn => {
+                btn.classList.toggle('on', btn.getAttribute('data-g') === _cmRemGradeFilter);
+            });
+        }
         function cmOpenRemedialStudio() {
             const cls = cmGetClass(cmClassId); if (!cls) return;
             const basket = _cmGetBasket(cls.id);
@@ -18102,8 +18149,38 @@ const COLS = 24;
             const chLabel = (cmSharedChapter && cmSharedChapter !== 'all') ? cmSharedChapter : 'Tổng hợp';
             const defTitle = '[Củng cố - ' + String(cls.name || 'Lớp') + '] ' + chLabel + ' (' + items.length + ' câu)';
             const defMin = Math.max(10, items.length * 2);
-            const fList = (typeof folders !== 'undefined' && Array.isArray(folders)) ? folders : [];
-            const fOpts = `<option value="">— Thư mục gốc —</option>` + fList.map(f => `<option value="${_escHtml(f.id)}">${_escHtml(f.name || f.id)}</option>`).join('');
+
+            // Tự xác định khối mặc định từ lớp (VD: Lớp 12 / 1201 -> '12')
+            const allFolders = _cmGetRealFolders();
+            const clsGradeNum = _cmExtractGradeNum(cls.grade || '') || _cmExtractGradeNum(cls.name || '');
+            _cmRemGradeFilter = (clsGradeNum && allFolders.some(x => x.gradeNum === clsGradeNum)) ? clsGradeNum : 'all';
+
+            // Tự chọn sẵn thư mục: ưu tiên thư mục đề gốc đang xem -> thư mục gần nhất của lớp -> gốc
+            let defFolderId = '';
+            try {
+                const curAsg = !cmStatsChapterMode && cmStatsAssignId
+                    ? cmEffectiveAssignments(cls).find(x => String(x.id) === String(cmStatsAssignId))
+                    : null;
+                const curTopic = curAsg ? cmTopicOf(curAsg) : null;
+                if (curTopic && curTopic.folderId && allFolders.some(x => x.id === String(curTopic.folderId))) {
+                    defFolderId = String(curTopic.folderId);
+                } else {
+                    const lastSaved = localStorage.getItem('cm_rem_last_folder_' + String(cls.id));
+                    if (lastSaved && allFolders.some(x => x.id === String(lastSaved))) defFolderId = String(lastSaved);
+                }
+            } catch (e) {}
+
+            // Nếu thư mục mặc định nằm ngoài khối đang lọc thì chuyển lọc sang 'all' để hiển thị đúng
+            if (defFolderId && _cmRemGradeFilter !== 'all') {
+                const hit = allFolders.find(x => x.id === defFolderId);
+                if (hit && hit.gradeNum !== _cmRemGradeFilter) _cmRemGradeFilter = 'all';
+            }
+
+            const fOpts = _cmRenderRemFolderOpts(_cmRemGradeFilter, defFolderId);
+            const gBtns = [['all', 'Tất cả'], ['12', 'Lớp 12'], ['11', 'Lớp 11'], ['10', 'Lớp 10']].map(([g, lbl]) =>
+                `<button type="button" data-g="${g}" class="cm2-rem-gbtn ${_cmRemGradeFilter === g ? 'on' : ''}" onclick="cmRemSetGradeFilter('${g}')">${lbl}</button>`
+            ).join('');
+
             const wrap = document.createElement('div');
             wrap.id = 'cm2-remedial-modal';
             wrap.className = 'cm2-modal-backdrop';
@@ -18121,15 +18198,16 @@ const COLS = 24;
                         <label class="block text-xs font-black text-slate-600 uppercase mb-1">Tên đề củng cố</label>
                         <input id="cm2-rem-title" type="text" class="cm-inp w-full" value="${_escHtml(defTitle)}">
                     </div>
-                    <div class="grid grid-cols-2 gap-3">
-                        <div>
-                            <label class="block text-xs font-black text-slate-600 uppercase mb-1">Thư mục lưu</label>
-                            <select id="cm2-rem-folder" class="cm-inp w-full">${fOpts}</select>
+                    <div>
+                        <div class="flex flex-wrap items-center justify-between gap-1.5 mb-1">
+                            <label class="block text-xs font-black text-slate-600 uppercase">Thư mục lưu</label>
+                            <div id="cm2-rem-grade-bar" class="flex items-center gap-1">${gBtns}</div>
                         </div>
-                        <div>
-                            <label class="block text-xs font-black text-slate-600 uppercase mb-1">Thời gian (phút)</label>
-                            <input id="cm2-rem-time" type="number" min="5" max="180" class="cm-inp w-full cm2-num" value="${defMin}">
-                        </div>
+                        <select id="cm2-rem-folder" class="cm-inp w-full cursor-pointer">${fOpts}</select>
+                    </div>
+                    <div>
+                        <label class="block text-xs font-black text-slate-600 uppercase mb-1">Thời gian làm bài (phút)</label>
+                        <input id="cm2-rem-time" type="number" min="5" max="180" class="cm-inp w-full cm2-num" value="${defMin}">
                     </div>
                     <div class="text-xs font-bold text-slate-500 bg-slate-50 border border-slate-200 rounded-lg p-2.5">Đã tự động khử trùng lặp câu hỏi theo nội dung (giữ bản tỷ lệ sai cao hơn) và bảo toàn nhóm câu chùm (<code>gid</code>).</div>
                     <div id="cm2-rem-actions" class="flex justify-end gap-2 pt-2">
@@ -18148,7 +18226,27 @@ const COLS = 24;
             const newSubtitle = (titleEl && titleEl.value.trim()) ? titleEl.value.trim() : ('[Củng cố - ' + cls.name + ']');
             const folderId = (folderEl && folderEl.value) ? folderEl.value : null;
             const timeLimit = Math.max(5, parseInt(timeEl && timeEl.value, 10) || 20);
-            const newTopic = cmCreateRemedialTopic(cls.id, cmStatsAssignId, { title: newSubtitle, folderId, timeLimit, fromBasket: true });
+
+            // Đồng bộ grade & subject khớp theo thư mục đã chọn (hoặc lớp)
+            let resolvedGrade = cls.grade || '';
+            let resolvedSubject = cls.subject || 'Hóa học';
+            if (folderId) {
+                const fObj = (typeof getFolderById === 'function') ? getFolderById(folderId) : null;
+                if (fObj) {
+                    if (fObj.subject) resolvedSubject = fObj.subject;
+                    const fg = _cmExtractGradeNum(fObj.grade || '') || _cmExtractGradeNum(_cmFolderFullPath(fObj));
+                    if (fg) resolvedGrade = 'Lớp ' + fg;
+                }
+                try { localStorage.setItem('cm_rem_last_folder_' + String(cls.id), String(folderId)); } catch (e) {}
+            } else if (_cmRemGradeFilter && _cmRemGradeFilter !== 'all') {
+                resolvedGrade = 'Lớp ' + _cmRemGradeFilter;
+            }
+
+            const newTopic = cmCreateRemedialTopic(cls.id, cmStatsAssignId, {
+                title: newSubtitle, folderId, timeLimit,
+                grade: resolvedGrade, subject: resolvedSubject,
+                fromBasket: true
+            });
             if (!newTopic) return;
             _cmLastCreatedTopicId = newTopic.id;
             const actBox = document.getElementById('cm2-rem-actions');
@@ -18161,6 +18259,7 @@ const COLS = 24;
                     <button type="button" class="cm-btn bg-amber-500 text-white border-amber-500" onclick="cmRemedialPostAction('live','${tidEsc}')">🎮 Chơi trực tiếp Live</button>`;
             }
         }
+
         function cmRemedialPostAction(action, topicId) {
             const cls = cmGetClass(cmClassId);
             cmCloseRemedialStudio();
@@ -18244,8 +18343,8 @@ const COLS = 24;
                 id: newId,
                 title: newSubtitle,
                 subtitle: newSubtitle,
-                subject: 'Hóa học',
-                grade: cls.grade || '',
+                subject: o.subject || cls.subject || 'Hóa học',
+                grade: o.grade || cls.grade || '',
                 secretMessage: '',
                 timeLimit: o.timeLimit || Math.max(10, picked.length * 2),
                 questions: picked,
