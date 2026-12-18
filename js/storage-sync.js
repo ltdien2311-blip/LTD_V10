@@ -3948,12 +3948,13 @@
         },
         pullLibraryIndexOnlyGas: function () {
             if (!window.GasBridge || !window.GasBridge.pullLibraryIndexOnly) return Promise.resolve();
-            if (typeof toast === 'function') toast('⏳ Đang kéo Mục lục Thư viện từ Drive...');
-            return window.GasBridge.pullLibraryIndexOnly({ silent: false }).then(function (res) {
+            if (typeof toast === 'function') toast('⏳ Đang kéo Mục lục Thư viện trực tiếp từ Drive...');
+            return window.GasBridge.pullLibraryIndexOnly({ silent: false, forceDrive: true, syncFirebaseIfNewer: true }).then(function (res) {
                 var ok = !!(res && res.ok);
                 if (typeof toast === 'function') {
+                    var syncNote = (ok && res.fbSynced) ? ' · Đã đồng bộ Firebase.' : '';
                     toast(ok
-                        ? ('✅ Đã kéo Mục lục Drive: ' + (res.folderCount || 0) + ' thư mục · ' + (res.total || 0) + ' đề (bấm đề nào tải đề đó).')
+                        ? ('✅ Đã kéo Mục lục Drive: ' + (res.folderCount || 0) + ' thư mục · ' + (res.total || 0) + ' đề (bấm đề nào tải đề đó).' + syncNote)
                         : ('❌ ' + ((res && res.error) || 'Lỗi kéo Mục lục Drive')));
                 }
                 return res;
@@ -6188,9 +6189,108 @@
         } catch (e) {}
     }
 
+    /* [MT-110] Đồng bộ thông minh Drive -> Firebase theo dấu thời gian updatedAt (Fail-Closed, 0 tốn băng thông khi bằng nhau) */
+    var __ltdDriveFbAutoChecked = false;
+
+    function syncDriveIndexesToFirebaseIfNewer(libIdxData, opts) {
+        opts = opts || {};
+        try {
+            if (!libIdxData || libIdxData.version !== 'LIB_INDEX_V2' || !Array.isArray(libIdxData.topics) || libIdxData.topics.length === 0) {
+                return Promise.resolve({ ok: false, skipped: true, reason: 'invalid_or_empty_drive_lib', libSynced: false, pubSynced: false });
+            }
+            var pool = getFbPool();
+            if (!pool.length) {
+                return Promise.resolve({ ok: true, skipped: true, reason: 'no_fb_pool', libSynced: false, pubSynced: false });
+            }
+            var forceCountDiff = !!opts.forceCountDiff;
+            var wantPubSync = opts.syncPub !== false;
+            var driveLibTs = Number(libIdxData.updatedAt || 0);
+            var driveLibCount = libIdxData.topics.length;
+
+            return readFromFbPoolFast('lib_index_v2.json', 2, function (d) {
+                return !!(d && d.version === 'LIB_INDEX_V2' && Array.isArray(d.topics));
+            }).catch(function () { return null; }).then(function (fbLibRes) {
+                var fbLibData = (fbLibRes && fbLibRes.ok && fbLibRes.data) ? fbLibRes.data : null;
+                var fbLibTs = fbLibData ? Number(fbLibData.updatedAt || 0) : 0;
+                var fbLibCount = fbLibData && Array.isArray(fbLibData.topics) ? fbLibData.topics.length : -1;
+                var needLibPush = !fbLibData || (driveLibTs > fbLibTs) || (forceCountDiff && driveLibCount !== fbLibCount);
+
+                var libPushP = needLibPush
+                    ? mirrorLibIndexToFbPool(libIdxData).then(function (mr) {
+                        return { libSynced: !!(mr && mr.ok), libSkipped: false };
+                    }).catch(function () { return { libSynced: false, libSkipped: false }; })
+                    : Promise.resolve({ libSynced: false, libSkipped: true });
+
+                return libPushP.then(function (libOut) {
+                    if (!wantPubSync) {
+                        return { ok: true, libSynced: libOut.libSynced, libSkipped: libOut.libSkipped, pubSynced: false, pubSkipped: true };
+                    }
+                    // Chỉ kiểm tra PUB_INDEX khi lib vừa cần đẩy HOẶC khi người dùng chủ động kéo tay (opts.checkPubAlways)
+                    if (!needLibPush && !opts.checkPubAlways) {
+                        return { ok: true, libSynced: libOut.libSynced, libSkipped: libOut.libSkipped, pubSynced: false, pubSkipped: true };
+                    }
+                    return readFromFbPoolFast('pub_index.json', 2, function (d) {
+                        return !!(d && Array.isArray(d.topics));
+                    }).catch(function () { return null; }).then(function (fbPubRes) {
+                        var fbPubData = (fbPubRes && fbPubRes.ok && fbPubRes.data) ? fbPubRes.data : null;
+                        var fbPubTs = fbPubData ? Number(fbPubData.updatedAt || 0) : 0;
+                        var fbPubCount = fbPubData && Array.isArray(fbPubData.topics) ? fbPubData.topics.length : -1;
+                        return getFromBalancedGas('getPubIndex').catch(function () { return null; }).then(function (drivePubRes) {
+                            var pubData = (drivePubRes && drivePubRes.ok && drivePubRes.data) ? drivePubRes.data : null;
+                            if (!pubData || !Array.isArray(pubData.topics) || pubData.topics.length === 0) {
+                                return { ok: true, libSynced: libOut.libSynced, libSkipped: libOut.libSkipped, pubSynced: false, pubSkipped: true, pubReason: 'invalid_or_empty_drive_pub' };
+                            }
+                            var drivePubTs = Number(pubData.updatedAt || 0);
+                            var needPubPush = !fbPubData || (drivePubTs > fbPubTs) || (forceCountDiff && pubData.topics.length !== fbPubCount);
+                            if (!needPubPush) {
+                                return { ok: true, libSynced: libOut.libSynced, libSkipped: libOut.libSkipped, pubSynced: false, pubSkipped: true };
+                            }
+                            return syncPubIndexToFbPool(pubData).then(function (pr) {
+                                return { ok: true, libSynced: libOut.libSynced, libSkipped: libOut.libSkipped, pubSynced: !!(pr && pr.ok), pubSkipped: false };
+                            }).catch(function () {
+                                return { ok: true, libSynced: libOut.libSynced, libSkipped: libOut.libSkipped, pubSynced: false, pubSkipped: false };
+                            });
+                        });
+                    });
+                });
+            });
+        } catch (e) {
+            return Promise.resolve({ ok: false, error: (e && e.message) || 'Lỗi syncDriveIndexesToFirebaseIfNewer', libSynced: false, pubSynced: false });
+        }
+    }
+
+    function autoCheckDriveVsFirebaseOnce(opts) {
+        opts = opts || {};
+        if (__ltdDriveFbAutoChecked && !opts.forceReset) {
+            return Promise.resolve({ ok: true, skipped: true, reason: 'already_checked_this_session' });
+        }
+        if (!isGasEnabled()) {
+            return Promise.resolve({ ok: false, skipped: true, reason: 'gas_disabled' });
+        }
+        __ltdDriveFbAutoChecked = true;
+        return loadLibIndexFromDrive({ forceDrive: true }).then(function (res) {
+            if (!res || !res.ok || !res.data || !Array.isArray(res.data.topics) || res.data.topics.length === 0) {
+                return { ok: false, skipped: true, reason: 'drive_empty_or_error' };
+            }
+            return syncDriveIndexesToFirebaseIfNewer(res.data, { syncPub: true, forceCountDiff: true, checkPubAlways: false }).then(function (sr) {
+                var didSync = !!(sr && (sr.libSynced || sr.pubSynced));
+                if (didSync) {
+                    return pullLibraryIndexOnly({ silent: true, _prefetchedRes: res }).then(function () {
+                        return { ok: true, synced: true, libSynced: !!sr.libSynced, pubSynced: !!sr.pubSynced, total: res.data.topics.length };
+                    });
+                }
+                return { ok: true, synced: false, libSynced: false, pubSynced: false, total: res.data.topics.length };
+            });
+        }).catch(function (err) {
+            return { ok: false, error: (err && err.message) || 'autoCheck_error' };
+        });
+    }
+
     function pullLibraryIndexOnly(opts) {
+        opts = opts || {};
         if (!isGasEnabled()) return Promise.resolve({ ok: false, error: 'Chưa gắn link Apps Script.' });
-        return loadLibIndexFromDrive().then(function (res) {
+        var idxPromise = opts._prefetchedRes ? Promise.resolve(opts._prefetchedRes) : loadLibIndexFromDrive(opts);
+        return idxPromise.then(function (res) {
             if (!res || !res.ok || !res.data) {
                 return { ok: false, error: (res && res.error) || 'Chưa có Mục lục LIB_INDEX_V2 trên Drive.' };
             }
@@ -6309,17 +6409,28 @@
             if (!(opts && opts.silent) && addedCount > 0 && typeof toast === 'function') {
                 toast('✅ Đã tự động đồng bộ ' + addedCount + ' đề & ' + remoteFolders.length + ' thư mục từ Drive (bấm đề nào tải đề đó).');
             }
-            return { ok: true, total: remoteList.length, addedCount: addedCount, folderCount: remoteFolders.length };
+            var outBase = { ok: true, total: remoteList.length, addedCount: addedCount, folderCount: remoteFolders.length, fromFirebase: !!res.fromFirebase, fbSynced: false };
+            if (opts && opts.syncFirebaseIfNewer && !res.fromFirebase && remoteList.length > 0) {
+                return syncDriveIndexesToFirebaseIfNewer(idxData, { syncPub: true, forceCountDiff: true, checkPubAlways: true }).then(function (sr) {
+                    outBase.fbSynced = !!(sr && (sr.libSynced || sr.pubSynced));
+                    outBase.fbSyncDetail = sr || null;
+                    return outBase;
+                }).catch(function () { return outBase; });
+            }
+            return outBase;
         });
     }
 
     function pullLibraryFromDrive(onProgress) {
         if (!isGasEnabled()) return Promise.resolve({ ok: false, error: 'Chưa gắn link Apps Script.' });
-        return loadLibIndexFromDrive().then(function (res) {
+        return loadLibIndexFromDrive({ forceDrive: true }).then(function (res) {
             if (!res || !res.ok || !res.data) {
                 return { ok: false, error: (res && res.error) || 'Chưa có Mục lục LIB_INDEX_V2 trên Drive.' };
             }
             var idxData = res.data;
+            if (!res.fromFirebase && Array.isArray(idxData.topics) && idxData.topics.length > 0) {
+                try { syncDriveIndexesToFirebaseIfNewer(idxData, { syncPub: true, forceCountDiff: true, checkPubAlways: true }); } catch (eFb) {}
+            }
             var remoteFolders = Array.isArray(idxData.folders) ? idxData.folders.slice() : [];
             var remoteDeleted = Array.isArray(idxData.deletedTopicIds) ? idxData.deletedTopicIds.slice() : [];
             var remoteList = Array.isArray(idxData.topics) ? idxData.topics : [];
@@ -7992,7 +8103,9 @@
                         var bootFolders = getGlobalVarSafe('libraryFolders', []);
                         var hasLocalF = Array.isArray(bootFolders) && bootFolders.length > 0;
                         // [MT-54B-Fix] Luôn tự động kéo nền LIB_INDEX_V2.json khi mở trang Giáo viên để khôi phục ngay cây thư mục nếu thiếu
-                        pullLibraryIndexOnly({ silent: hasLocalF });
+                        pullLibraryIndexOnly({ silent: hasLocalF }).then(function () {
+                            try { autoCheckDriveVsFirebaseOnce(); } catch (eAc) {}
+                        });
                         syncTeacherPubStatusFromDrive().then(function () {
                             try { pushAllPublishedToFbPool({ autoOnce: true }); } catch (e) {}
                         });
@@ -8149,6 +8262,8 @@
         pushLibraryToDrive: pushLibraryToDrive,
         pullLibraryIndexOnly: pullLibraryIndexOnly,
         pullLibraryFromDrive: pullLibraryFromDrive,
+        syncDriveIndexesToFirebaseIfNewer: syncDriveIndexesToFirebaseIfNewer,
+        autoCheckDriveVsFirebaseOnce: autoCheckDriveVsFirebaseOnce,
         savePubIndexToDrive: savePubIndexToDrive,
         loadPubIndexFromDrive: loadPubIndexFromDrive,
         migrateDriveTo3Zones: migrateDriveTo3Zones,
