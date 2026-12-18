@@ -2870,3 +2870,74 @@ details.obs-acc.obs-grp-rose[open] > summary { border-bottom-color: rgba(251,113
     }
 }
 /* === End MT-114 === */
+
+
+/* === MT-115: Readable Classroom Typography, 2-Row Toolbars & Safe KaTeX Line-Clamp === */
+#cm-body .cm-table {
+    font-size: 13.5px;
+}
+#cm-body .cm-table th {
+    font-size: 12px;
+    font-weight: 800;
+    padding: 9px 10px;
+}
+#cm-body .cm-table td {
+    font-size: 13.5px;
+    padding: 8px 10px;
+    line-height: 1.42;
+}
+#cm-body .cm-btn {
+    font-size: 12.5px;
+    padding: 5px 11px;
+}
+#cm-body .cm-inp {
+    font-size: 13px;
+}
+#cm-body .cm-chip {
+    font-size: 12px;
+}
+.cm2-ch-chip {
+    font-size: 12.5px !important;
+    padding: 4px 10px !important;
+}
+.cm2-recent-pill {
+    font-size: 12px !important;
+    padding: 3px 9px !important;
+}
+.cm2-kpi-label {
+    font-size: 11.5px !important;
+}
+.cm2-kpi-pill {
+    font-size: 12.5px;
+    padding: 3px 9px;
+}
+.cm2-kpi-pill strong {
+    font-size: 14.5px;
+}
+.cm2-clamp2 {
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    line-height: 1.45;
+    word-break: break-word;
+}
+.cm2-toolbar-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+}
+/* Keep Sticky Gradebook STT width and Name left offset strictly synced at 50px */
+.cm2-grade-table th.cm2-col-stt,
+.cm2-grade-table td.cm2-col-stt {
+    width: 50px !important;
+    min-width: 50px !important;
+    max-width: 50px !important;
+    left: 0 !important;
+}
+.cm2-grade-table th.cm2-col-name,
+.cm2-grade-table td.cm2-col-name {
+    left: 50px !important;
+}
+/* === End MT-115 === */

@@ -16460,6 +16460,166 @@ const COLS = 24;
         window.cmFilterStudentRows = cmFilterStudentRows;
         window._cmSafeTruncate = _cmSafeTruncate;
 
+        // === MT-115: Orphan (Deleted-from-Library) Exam Listing & CloudSync-Safe Cleanup ===
+        function _cmListOrphanTopics(cls) {
+            if (!cls) return [];
+            const seen = {};
+            const allAsg = (typeof cmEffectiveAssignments === 'function') ? cmEffectiveAssignments(cls) : (cls.assignments || []);
+            allAsg.forEach(a => {
+                if (!a || !a.topicId) return;
+                const tid = String(a.topicId);
+                if (seen[tid]) return;
+                // Strictly only topics NO LONGER in savedTopics
+                const live = (Array.isArray(savedTopics) ? savedTopics : []).some(t => t && String(t.id) === tid);
+                if (live) return;
+                const arr = (typeof studentResultsByTopic === 'object' && studentResultsByTopic && Array.isArray(studentResultsByTopic[tid]))
+                    ? studentResultsByTopic[tid] : [];
+                const totalCount = arr.length;
+                const stuSet = {};
+                (cls.students || []).forEach(st => { if (st && st.name) stuSet[cmNormLoose(st.name)] = st; });
+                const classCount = arr.filter(r => {
+                    if (!r) return false;
+                    const st = stuSet[cmNormLoose(r.studentName)];
+                    return st ? cmResultInClass(cls, r, st, { topicId: tid }) : false;
+                }).length;
+                const affectedClasses = (Array.isArray(classesData) ? classesData : []).filter(c => {
+                    if (!c) return false;
+                    const inAsg = (c.assignments || []).some(x => x && String(x.topicId) === tid);
+                    const cStu = {};
+                    (c.students || []).forEach(st => { if (st && st.name) cStu[cmNormLoose(st.name)] = st; });
+                    const inRes = arr.some(r => {
+                        if (!r) return false;
+                        const st = cStu[cmNormLoose(r.studentName)];
+                        return st ? cmResultInClass(c, r, st, { topicId: tid }) : false;
+                    });
+                    return inAsg || inRes;
+                }).map(c => c.name || c.id);
+                seen[tid] = {
+                    topicId: tid,
+                    title: (a.topicTitle || a.title || '(đề đã bị xóa khỏi Thư viện)'),
+                    classCount: classCount,
+                    totalCount: totalCount,
+                    affectedClasses: affectedClasses
+                };
+            });
+            return Object.keys(seen).map(k => seen[k]);
+        }
+        function cmCleanupOrphanTopics(topicIds) {
+            const ids = Array.isArray(topicIds) ? topicIds.map(String).filter(Boolean) : [];
+            if (!ids.length) return { removedTopics: 0, removedResults: 0 };
+            const idSet = {};
+            ids.forEach(id => {
+                // Double safety guard: never delete a topic that still exists in savedTopics
+                const live = (Array.isArray(savedTopics) ? savedTopics : []).some(t => t && String(t.id) === id);
+                if (!live) idSet[id] = true;
+            });
+            const safeIds = Object.keys(idSet);
+            if (!safeIds.length) return { removedTopics: 0, removedResults: 0 };
+            let removedResults = 0;
+            safeIds.forEach(tid => {
+                const arr = (typeof studentResultsByTopic === 'object' && studentResultsByTopic && Array.isArray(studentResultsByTopic[tid]))
+                    ? studentResultsByTopic[tid] : [];
+                arr.forEach(r => {
+                    removedResults++;
+                    try {
+                        const _cs = (typeof window !== 'undefined' && window.CloudSync) ? window.CloudSync : null;
+                        if (_cs && typeof _cs.noteResultDeleted === 'function' && r && r.id) {
+                            _cs.noteResultDeleted(tid, r.id);
+                        }
+                    } catch (e) {}
+                });
+                if (typeof studentResultsByTopic === 'object' && studentResultsByTopic) {
+                    delete studentResultsByTopic[tid];
+                }
+            });
+            if (Array.isArray(classesData)) {
+                classesData.forEach(c => {
+                    if (c && Array.isArray(c.assignments)) {
+                        c.assignments = c.assignments.filter(a => !(a && idSet[String(a.topicId)]));
+                    }
+                    // Scrub deleted IDs from recent stats list
+                    try {
+                        if (c && c.id) {
+                            const rKey = 'cm_recent_stats_' + c.id;
+                            const rawR = JSON.parse(localStorage.getItem(rKey) || '[]');
+                            if (Array.isArray(rawR)) {
+                                const kept = rawR.filter(rid => {
+                                    const s = String(rid);
+                                    if (s.startsWith('auto_') && idSet[s.slice(5)]) return false;
+                                    return true;
+                                });
+                                localStorage.setItem(rKey, JSON.stringify(kept));
+                            }
+                        }
+                    } catch (e) {}
+                });
+            }
+            try { if (typeof saveStudentResultsToStorage === 'function') saveStudentResultsToStorage(); } catch (e) {}
+            try { if (typeof cmSave === 'function') cmSave(); } catch (e) {}
+            try { if (typeof _cmBumpCacheVer === 'function') _cmBumpCacheVer(); } catch (e) {}
+            try { const _cs = (typeof window !== 'undefined' && window.CloudSync) ? window.CloudSync : null; if (_cs && typeof _cs.schedule === 'function') _cs.schedule(true); } catch (e) {}
+            cmGradePickedIds = null;
+            return { removedTopics: safeIds.length, removedResults: removedResults };
+        }
+        function cmCloseOrphanModal() {
+            const el = document.getElementById('cm2-orphan-modal');
+            if (el) el.remove();
+        }
+        function cmOpenOrphanCleanup() {
+            const cls = cmGetClass(cmClassId); if (!cls) return;
+            const list = _cmListOrphanTopics(cls);
+            if (!list.length) { showModal('Đã sạch sẽ', 'Không có đề đã xóa nào còn sót lại trong lớp này.', 'info'); return; }
+            cmCloseOrphanModal();
+            const wrap = document.createElement('div');
+            wrap.id = 'cm2-orphan-modal';
+            wrap.className = 'cm2-modal-backdrop';
+            wrap.innerHTML = `<div class="cm2-modal-card" style="max-width:560px">
+                <div class="flex items-start justify-between gap-2 mb-3">
+                    <div>
+                        <div class="text-xs font-extrabold uppercase tracking-wide text-rose-600">Dọn dữ liệu đề đã xóa</div>
+                        <h3 class="text-base font-black text-slate-900">Chọn đề mồ côi để xóa hẳn (${list.length} đề)</h3>
+                    </div>
+                    <button type="button" class="text-slate-400 hover:text-slate-700 font-black text-lg leading-none px-1" onclick="cmCloseOrphanModal()">✕</button>
+                </div>
+                <p class="text-xs font-bold text-slate-600 mb-3 leading-relaxed">Chỉ các đề <b>không còn trong Thư viện</b> mới xuất hiện ở đây. Xóa sẽ gỡ khỏi danh sách lớp và đồng bộ xóa bản ghi bài nộp tương ứng trên Drive/đám mây.</p>
+                <div class="space-y-2 max-h-64 overflow-y-auto mb-3 pr-1">
+                    ${list.map(it => {
+                        const sharedNote = it.affectedClasses.length > 1
+                            ? ` • <span class="text-rose-600">Dùng chung: ${_escHtml(it.affectedClasses.join(', '))}</span>`
+                            : '';
+                        return `<label class="flex items-start gap-2.5 p-2.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-rose-50/40 cursor-pointer">
+                            <input type="checkbox" class="mt-1 cm2-orphan-chk cursor-pointer" value="${_escHtml(it.topicId)}" checked>
+                            <div class="text-xs font-bold text-slate-800 leading-snug">
+                                <div>${_escHtml(it.title)}</div>
+                                <div class="text-slate-500 mt-0.5">Lớp này: <b>${it.classCount} bài</b> • Toàn hệ thống: <b>${it.totalCount} bài</b>${sharedNote}</div>
+                            </div>
+                        </label>`;
+                    }).join('')}
+                </div>
+                <div class="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+                    <button type="button" class="cm-btn bg-white text-slate-700 border-slate-300" onclick="cmCloseOrphanModal()">Hủy</button>
+                    <button type="button" class="cm-btn bg-rose-600 text-white border-rose-600" onclick="cmConfirmOrphanCleanup()">🧹 Xóa sạch các đề đã chọn</button>
+                </div>
+            </div>`;
+            document.body.appendChild(wrap);
+        }
+        function cmConfirmOrphanCleanup() {
+            const checks = Array.from(document.querySelectorAll('#cm2-orphan-modal .cm2-orphan-chk:checked'));
+            const tids = checks.map(el => el.value).filter(Boolean);
+            if (!tids.length) { showModal('Lưu ý', 'Hãy chọn ít nhất 1 đề để xóa.', 'info'); return; }
+            if (!confirm(`Xác nhận xóa vĩnh viễn ${tids.length} đề đã xóa khỏi Thư viện và toàn bộ bài nộp liên quan trên cả máy lẫn Drive/đám mây?\n(Không thể hoàn tác.)`)) return;
+            const res = cmCleanupOrphanTopics(tids);
+            cmCloseOrphanModal();
+            if (cmSharedChapter && cmSharedChapter !== 'all') cmSharedChapter = 'all';
+            cmRender();
+            showModal('Đã dọn sạch', `Đã xóa ${res.removedTopics} đề mồ côi (${res.removedResults} lượt nộp bài) và kích hoạt đồng bộ Drive/đám mây.`, 'success');
+        }
+        window._cmListOrphanTopics = _cmListOrphanTopics;
+        window.cmCleanupOrphanTopics = cmCleanupOrphanTopics;
+        window.cmOpenOrphanCleanup = cmOpenOrphanCleanup;
+        window.cmCloseOrphanModal = cmCloseOrphanModal;
+        window.cmConfirmOrphanCleanup = cmConfirmOrphanCleanup;
+
         function _cmFilterAssignments(list, opts) {
             const o = opts || {};
             const ch = (o.chapter != null ? String(o.chapter) : cmSharedChapter) || 'all';
@@ -17562,7 +17722,7 @@ const COLS = 24;
         if (typeof document !== 'undefined' && !window._cm2EscBound) {
             window._cm2EscBound = true;
             document.addEventListener('keydown', function (ev) {
-                if (ev && ev.key === 'Escape') { cmCloseStudentDrawer(); if (typeof cmCloseWrongQDrawer === 'function') cmCloseWrongQDrawer(); if (typeof cmCloseRemedialStudio === 'function') cmCloseRemedialStudio(); }
+                if (ev && ev.key === 'Escape') { cmCloseStudentDrawer(); if (typeof cmCloseWrongQDrawer === 'function') cmCloseWrongQDrawer(); if (typeof cmCloseRemedialStudio === 'function') cmCloseRemedialStudio(); if (typeof cmCloseOrphanModal === 'function') cmCloseOrphanModal(); }
             });
         }
 
@@ -17577,16 +17737,18 @@ const COLS = 24;
                 ? 'cm-btn bg-teal-600 text-white border-teal-600'
                 : 'cm-btn bg-white text-slate-600 border-slate-300';
 
-            // Compact single-row KPI strip (keeps Gradebook full-width and shows more rows above the fold)
-            const kpiHtml = `<div class="cm2-kpi-strip mb-2.5">
+            // Row 1: Compact inline KPI strip + cleanup trigger when orphan exams exist
+            const orphanCnt = st.deletedCount || 0;
+            const kpiHtml = `<div class="cm2-kpi-strip mb-2">
                 <span class="cm2-kpi-pill">Sĩ số <strong>${st.totalStudents}</strong></span>
                 <span class="cm2-kpi-pill">Điểm TB <strong class="text-teal-700">${cmFmt(st.overallAvg)}</strong></span>
                 <span class="cm2-kpi-pill">Tỷ lệ nộp <strong>${st.submitRate}%</strong></span>
                 <button type="button" class="cm2-kpi-pill btn ${cmGradeOnlyWeak ? 'on' : ''}" onclick="cmGradeToggleOnlyWeak()" title="Bấm để lọc nhanh học sinh có điểm TB dưới 5">Cần kèm (&lt; 5) <strong class="${st.weakCount > 0 ? 'text-rose-600' : 'text-slate-600'}">${st.weakCount}</strong></button>
+                ${orphanCnt > 0 ? `<button type="button" class="cm-btn bg-rose-50 text-rose-700 border-rose-200 ml-auto" onclick="cmOpenOrphanCleanup()" title="Xem và xóa hẳn các đề đã bị xóa khỏi Thư viện">🧹 Dọn rác (${orphanCnt})</button>` : ''}
             </div>`;
 
-            // Inherited Chapter Chips bar (synced with Thống kê via cmSharedChapter)
-            const chChipsHtml = st.chaptersList.length > 1 ? `<div class="cm2-ch-bar mb-2.5">
+            // Inherited Chapter Chips bar (merged tightly into Row 2 below)
+            const chChipsHtml = st.chaptersList.length > 1 ? `<div class="cm2-ch-bar">
                 <span class="text-xs font-extrabold text-slate-500 uppercase tracking-wide mr-1 shrink-0">Chương:</span>
                 ${st.chaptersList.map(c => `<button type="button" class="cm2-ch-chip ${cmSharedChapter === c.name ? 'on' : ''}" onclick="cmGradeSetChapter('${_escHtml(c.name.replace(/'/g, "\'"))}')">${_escHtml(c.label)} <span class="cm2-ch-cnt">${c.count}</span></button>`).join('')}
             </div>` : '';
@@ -17612,7 +17774,7 @@ const COLS = 24;
                     </div>
                 </div>` : '';
 
-            const filterBar = `<div class="flex flex-wrap items-center gap-2 mb-3 bg-white border border-slate-200 rounded-xl px-3 py-2 shadow-sm">
+            const filterBar = `<div class="bg-white border border-slate-200 rounded-xl px-3 py-2 mb-2.5 shadow-sm space-y-2">${chChipsHtml}<div class="cm2-toolbar-row">
                 <button type="button" class="${chipCls(cmGradeHideDeleted)}" style="font-size:12px;padding:5px 10px" onclick="cmGradeToggleHideDeleted()" title="Ẩn các đề không còn trong Thư viện">${cmGradeHideDeleted ? '✓ ' : ''}Ẩn đề đã xóa${st.deletedCount ? ` (${st.deletedCount})` : ''}</button>
                 <button type="button" class="${chipCls(st.effectiveOnlySub)}" style="font-size:12px;padding:5px 10px" onclick="cmGradeToggleOnlySubmitted(${st.effectiveOnlySub ? 'true' : 'false'})" title="Chỉ hiện các đề có ít nhất 1 bài nộp">${st.effectiveOnlySub ? '✓ ' : ''}Có bài nộp</button>
                 <div class="relative">
@@ -17625,8 +17787,8 @@ const COLS = 24;
                     <option value="subs_desc" ${cmGradeAsgSort === 'subs_desc' ? 'selected' : ''}>Nhiều bài nhất</option>
                 </select>
                 <input id="cm-grade-stu-search" type="text" class="cm-inp" style="font-size:12.5px;padding:5px 10px;min-width:160px;flex:1;max-width:240px" placeholder="🔍 Tìm học sinh..." value="${_escHtml(cmGradeStuSearch)}" oninput="cmGradeSetStuSearch(this.value)">
-                ${st.isDirty ? `<button type="button" class="cm-btn bg-amber-50 text-amber-700 border-amber-300" style="font-size:12px;padding:5px 10px" onclick="cmGradeResetFilters()">↺ Mặc định</button>` : ''}
-            </div>`;
+                ${st.isDirty ? `<button type="button" class="cm-btn bg-amber-50 text-amber-700 border-amber-300" onclick="cmGradeResetFilters()">↺ Mặc định</button>` : ''}
+            </div></div>`;
 
             let tableHtml = '';
             if (st.afterHideDel.length === 0 && st.deletedCount > 0) {
@@ -17693,7 +17855,7 @@ const COLS = 24;
             return `<div class="flex flex-wrap items-center justify-between gap-2 mb-2.5">
                     <div class="text-xs font-bold text-slate-600 flex flex-wrap items-center gap-1.5"><label>Tính điểm:</label><select class="cm-inp cursor-pointer" style="font-size:12px;padding:4px 8px" onchange="cmSetScoreMode(this.value)"><option value="latest" ${cmScoreMode === 'latest' ? 'selected' : ''}>Lần mới nhất</option><option value="best" ${cmScoreMode === 'best' ? 'selected' : ''}>Cao nhất</option><option value="first" ${cmScoreMode === 'first' ? 'selected' : ''}>Lần đầu</option></select> <label class="ml-1">Hình thức:</label><select class="cm-inp cursor-pointer" style="font-size:12px;padding:4px 8px" onchange="cmSetModeFilter(this.value)"><option value="all" ${cmModeFilter === 'all' ? 'selected' : ''}>Tất cả (Làm bài + Live)</option><option value="exam" ${cmModeFilter === 'exam' ? 'selected' : ''}>📝 Chọn làm bài</option><option value="live" ${cmModeFilter === 'live' ? 'selected' : ''}>🎮 Chơi trực tiếp</option></select></div>
                     <div class="flex gap-2 flex-wrap"><button type="button" onclick="cmSyncLatestResults(false)" class="cm-btn bg-sky-600 text-white" style="font-size:12.5px;padding:6px 12px">🔄 Cập nhật KQ</button><button type="button" onclick="cmExportGrades()" class="cm-btn bg-emerald-600 text-white" style="font-size:12.5px;padding:6px 14px">⬇️ Xuất Excel</button></div>
-                </div>${kpiHtml}${chChipsHtml}${filterBar}${tableHtml}${unHtml}`;
+                </div>${kpiHtml}${filterBar}${tableHtml}${unHtml}`;
         }
 
         function cmAddUnmatched(name) {
@@ -17848,7 +18010,7 @@ const COLS = 24;
                  .replace(/<[^>]*>/g, ' ')
                  .replace(/\s+/g, ' ')
                  .trim();
-            s = _cmSafeTruncate(s, 140);
+            // MT-115: Keep full formula intact for KaTeX; clamp visually via CSS .cm2-clamp2
             return s || '(Nội dung hình ảnh / bảng)';
         }
         function _cmActiveTfIdxs(q) {
@@ -17953,7 +18115,7 @@ const COLS = 24;
                                 bk.wrongStudents.push(s.name);
                                 const optObj = (q.options || []).find(o => o && String(o.letter || '').trim().toLowerCase() === sel);
                                 const optText = optObj && optObj.text ? String(optObj.text).replace(/@@IMG_[^@]*@@/g, '[ảnh]').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim() : sel.toUpperCase();
-                                const dKey = _cmSafeTruncate(optText, 60);
+                                const dKey = optText; // MT-115: Keep full formula intact for KaTeX; clamp via CSS
                                 bk.distractors[dKey] = (bk.distractors[dKey] || 0) + 1;
                             }
                         }
@@ -18072,9 +18234,9 @@ const COLS = 24;
                 renderMathInElement(el, {
                     delimiters: [
                         { left: '$$', right: '$$', display: true },
-                        { left: '\[', right: '\]', display: true },
+                        { left: '\\[', right: '\\]', display: true },
                         { left: '$', right: '$', display: false },
-                        { left: '\(', right: '\)', display: false }
+                        { left: '\\(', right: '\\)', display: false }
                     ],
                     throwOnError: false
                 });
@@ -18476,66 +18638,96 @@ const COLS = 24;
             const rawList = idx ? idx.assignments.slice() : cmSortedAssignments(cls);
             if (!rawList.length) return '<div class="cm-card p-8 text-center text-sm font-bold text-slate-500">Chưa có bài làm hay đề giao nào để thống kê.</div>';
 
-            // Chapter list synced with Bảng điểm via cmSharedChapter
+            // MT-115: Single visibleBase source synced with Bảng điểm via cmGradeHideDeleted
+            const deletedCount = rawList.filter(x => !cmTopicOf(x)).length;
+            const visibleBase = cmGradeHideDeleted ? rawList.filter(x => Boolean(cmTopicOf(x))) : rawList.slice();
+
+            // Chapter list strictly built from visibleBase (never leaks deleted exams)
             const chapMap = {};
             const chapOrder = [];
-            rawList.forEach(a => {
-                const ch = (idx && idx.asgMeta[String(a.id)]) ? idx.asgMeta[String(a.id)].chapter : _cmChapterOfTopic(cmTopicOf(a));
+            visibleBase.forEach(x => {
+                const ch = (idx && idx.asgMeta[String(x.id)]) ? idx.asgMeta[String(x.id)].chapter : _cmChapterOfTopic(cmTopicOf(x));
                 if (!chapMap[ch]) { chapMap[ch] = 0; chapOrder.push(ch); }
                 chapMap[ch]++;
             });
-            const chList = [{ name: 'all', label: 'Tất cả', count: rawList.length }].concat(chapOrder.map(ch => ({ name: ch, label: ch, count: chapMap[ch] })));
+            if (cmSharedChapter && cmSharedChapter !== 'all' && !chapMap[cmSharedChapter]) {
+                cmSharedChapter = 'all';
+            }
+            const chList = [{ name: 'all', label: 'Tất cả', count: visibleBase.length }].concat(chapOrder.map(ch => ({ name: ch, label: ch, count: chapMap[ch] })));
 
-            const filteredList = _cmFilterAssignments(rawList, {
+            const filteredList = _cmFilterAssignments(visibleBase, {
                 chapter: cmSharedChapter,
                 query: cmStatsSearch,
                 hasSub: cmStatsOnlySub,
-                hideDeleted: false,
+                hideDeleted: false, // already filtered by visibleBase above
                 sortBy: cmStatsSort,
                 idx: idx
             });
-            const pickList = filteredList.length ? filteredList : rawList;
-            if (!cmStatsAssignId || !pickList.some(a => String(a.id) === String(cmStatsAssignId))) {
+
+            // Never silently fall back to rawList (deleted exams) when filteredList is empty
+            if (!filteredList.length) {
+                const emptyPicker = `<div class="cm-card p-3 mb-2.5 space-y-2">
+                    <div class="cm2-ch-bar">
+                        <span class="text-xs font-extrabold text-slate-500 uppercase mr-1 shrink-0">Chương:</span>
+                        ${chList.map(c => `<button type="button" class="cm2-ch-chip ${cmSharedChapter === c.name ? 'on' : ''}" onclick="cmStatsSetChapter('${_escHtml(c.name.replace(/'/g, "\'"))}')">${_escHtml(c.label)} <span class="cm2-ch-cnt">${c.count}</span></button>`).join('')}
+                        ${deletedCount > 0 ? `<button type="button" class="cm-btn ${cmGradeHideDeleted ? 'bg-teal-600 text-white border-teal-600' : 'bg-white text-slate-600 border-slate-300'} ml-auto" onclick="cmGradeToggleHideDeleted()">${cmGradeHideDeleted ? '✓ ' : ''}Ẩn đề đã xóa (${deletedCount})</button><button type="button" class="cm-btn bg-rose-50 text-rose-700 border-rose-200" onclick="cmOpenOrphanCleanup()">🧹 Dọn (${deletedCount})</button>` : ''}
+                    </div>
+                    <div class="cm2-toolbar-row">
+                        <input id="cm-stats-search" type="text" class="cm-inp" style="min-width:170px;flex:1;max-width:260px" placeholder="🔍 Tìm đề (không dấu)..." value="${_escHtml(cmStatsSearch)}" oninput="cmStatsSetSearch(this.value)">
+                        <button type="button" class="cm-btn ${cmStatsOnlySub ? 'bg-teal-600 text-white border-teal-600' : 'bg-white text-slate-600 border-slate-300'}" onclick="cmStatsToggleOnlySub()">${cmStatsOnlySub ? '✓ ' : ''}Có bài nộp</button>
+                    </div>
+                </div>`;
+                const msg = !visibleBase.length && deletedCount > 0
+                    ? `Đang ẩn <b>${deletedCount} đề đã xóa</b> khỏi Thư viện. Bạn có thể bấm <b>Hiện đề đã xóa</b> hoặc <b>🧹 Dọn (${deletedCount})</b> để xóa hẳn.`
+                    : `Không có đề nào khớp bộ lọc hiện tại. Hãy tắt lọc <b>Có bài nộp</b> hoặc xóa từ khóa tìm kiếm.`;
+                const actionBtn = !visibleBase.length && deletedCount > 0
+                    ? `<button type="button" class="cm-btn bg-amber-50 text-amber-700 border-amber-300 mt-3" onclick="cmGradeToggleHideDeleted()">Hiện đề đã xóa</button>`
+                    : `<button type="button" class="cm-btn bg-teal-600 text-white mt-3" onclick="cmStatsOnlySub=false;cmStatsSearch='';cmSharedChapter='all';cmRender();">↺ Xem tất cả đề</button>`;
+                return `${emptyPicker}<div class="cm-card p-8 text-center text-sm font-bold text-slate-600">${msg}<div>${actionBtn}</div></div>`;
+            }
+
+            const pickList = filteredList;
+            if (!cmStatsAssignId || !pickList.some(x => String(x.id) === String(cmStatsAssignId))) {
                 cmStatsAssignId = pickList[0].id;
             }
             const a = pickList.find(x => String(x.id) === String(cmStatsAssignId)) || pickList[0];
             _cmEnsureWrongCtx(cls.id, a.id);
 
-            // Recent quick-switch pills (max 4)
-            const recentIds = _cmGetRecentStats(cls.id);
-            const recentHtml = recentIds.length ? `<div class="flex flex-wrap items-center gap-1.5 mt-2">
-                <span class="text-[11px] font-extrabold text-slate-400 uppercase">Vừa xem:</span>
-                ${recentIds.map(rid => {
-                    const ra = rawList.find(x => String(x.id) === String(rid));
-                    if (!ra) return '';
-                    return `<button type="button" class="cm2-recent-pill ${!cmStatsChapterMode && String(ra.id) === String(a.id) ? 'on' : ''}" onclick="cmStatsPickExam('${_escHtml(String(ra.id).replace(/'/g, "\'"))}')">${_escHtml(cmTopicTitle(ra).slice(0, 28))}</button>`;
-                }).join('')}
-            </div>` : '';
+            // Recent quick-switch pills — strictly filtered to visibleBase (no deleted exams)
+            const recentIds = _cmGetRecentStats(cls.id).filter(rid => visibleBase.some(x => String(x.id) === String(rid)));
+            const recentHtml = recentIds.length ? `<span class="text-xs font-extrabold text-slate-400 ml-1">Vừa xem:</span>` + recentIds.slice(0, 3).map(rid => {
+                const ra = visibleBase.find(x => String(x.id) === String(rid));
+                if (!ra) return '';
+                return `<button type="button" class="cm2-recent-pill ${!cmStatsChapterMode && String(ra.id) === String(a.id) ? 'on' : ''}" onclick="cmStatsPickExam('${_escHtml(String(ra.id).replace(/'/g, "\'"))}')">${_escHtml(cmTopicTitle(ra).slice(0, 26))}</button>`;
+            }).join('') : '';
 
-            // Smart 0-bandwidth Exam Picker Card
-            const pickerHtml = `<div class="cm-card p-3 mb-3">
-                <div class="cm2-ch-bar mb-2">
+            // Compact 2-row Exam Picker Card
+            const pickerHtml = `<div class="cm-card p-3 mb-2.5 space-y-2">
+                <div class="cm2-ch-bar">
                     <span class="text-xs font-extrabold text-slate-500 uppercase mr-1 shrink-0">Chương:</span>
                     ${chList.map(c => `<button type="button" class="cm2-ch-chip ${cmSharedChapter === c.name ? 'on' : ''}" onclick="cmStatsSetChapter('${_escHtml(c.name.replace(/'/g, "\'"))}')">${_escHtml(c.label)} <span class="cm2-ch-cnt">${c.count}</span></button>`).join('')}
+                    ${recentHtml}
+                    <div class="flex items-center gap-1.5 ml-auto">
+                        ${deletedCount > 0 ? `<button type="button" class="cm-btn ${cmGradeHideDeleted ? 'bg-teal-600 text-white border-teal-600' : 'bg-white text-slate-600 border-slate-300'}" onclick="cmGradeToggleHideDeleted()" title="Ẩn các đề không còn trong Thư viện">${cmGradeHideDeleted ? '✓ ' : ''}Ẩn đã xóa (${deletedCount})</button><button type="button" class="cm-btn bg-rose-50 text-rose-700 border-rose-200" onclick="cmOpenOrphanCleanup()" title="Xóa hẳn các đề đã bị xóa khỏi Thư viện">🧹 Dọn (${deletedCount})</button>` : ''}
+                    </div>
                 </div>
-                <div class="flex flex-wrap items-center gap-2">
-                    <input id="cm-stats-search" type="text" class="cm-inp" style="font-size:12.5px;padding:5px 10px;min-width:170px;flex:1;max-width:260px" placeholder="🔍 Tìm đề (không dấu)..." value="${_escHtml(cmStatsSearch)}" oninput="cmStatsSetSearch(this.value)">
-                    <select class="cm-inp cursor-pointer" style="font-size:12.5px;padding:5px 8px;max-width:280px" onchange="cmStatsPickExam(this.value)">
+                <div class="cm2-toolbar-row">
+                    <input id="cm-stats-search" type="text" class="cm-inp" style="min-width:160px;max-width:220px;flex:0.8" placeholder="🔍 Tìm đề (không dấu)..." value="${_escHtml(cmStatsSearch)}" oninput="cmStatsSetSearch(this.value)">
+                    <select class="cm-inp cursor-pointer" style="min-width:240px;flex:1.6;max-width:480px" onchange="cmStatsPickExam(this.value)">
                         ${pickList.map(x => {
                             const sub = idx ? (idx.submitCountByAid[String(x.id)] || 0) : 0;
                             const av = idx && idx.avgByAid[String(x.id)] != null ? cmFmt(idx.avgByAid[String(x.id)]) : '—';
                             return `<option value="${_escHtml(x.id)}" ${!cmStatsChapterMode && String(x.id) === String(a.id) ? 'selected' : ''}>${_escHtml(cmTopicTitle(x))} (${sub} bài • TB ${av})</option>`;
                         }).join('')}
                     </select>
-                    <button type="button" class="cm-btn ${cmStatsOnlySub ? 'bg-teal-600 text-white border-teal-600' : 'bg-white text-slate-600 border-slate-300'}" style="font-size:12px;padding:5px 10px" onclick="cmStatsToggleOnlySub()">${cmStatsOnlySub ? '✓ ' : ''}Có bài nộp</button>
-                    <select class="cm-inp cursor-pointer" style="font-size:12px;padding:4px 8px" onchange="cmStatsSetSort(this.value)">
+                    <button type="button" class="cm-btn ${cmStatsOnlySub ? 'bg-teal-600 text-white border-teal-600' : 'bg-white text-slate-600 border-slate-300'}" onclick="cmStatsToggleOnlySub()">${cmStatsOnlySub ? '✓ ' : ''}Có bài nộp</button>
+                    <select class="cm-inp cursor-pointer" onchange="cmStatsSetSort(this.value)">
                         <option value="newest" ${cmStatsSort === 'newest' ? 'selected' : ''}>Mới nhất</option>
                         <option value="avg_asc" ${cmStatsSort === 'avg_asc' ? 'selected' : ''}>TB thấp nhất</option>
                         <option value="subs_desc" ${cmStatsSort === 'subs_desc' ? 'selected' : ''}>Nhiều bài nhất</option>
                     </select>
-                    <button type="button" class="cm-btn ${cmStatsChapterMode ? 'bg-indigo-600 text-white border-indigo-600' : 'bg-white text-indigo-700 border-indigo-300'}" style="font-size:12px;padding:5px 10px" onclick="cmStatsToggleChapterMode()">${cmStatsChapterMode ? '✓ Đang gộp cả chương' : '∑ Gộp cả chương'}</button>
+                    <button type="button" class="cm-btn ${cmStatsChapterMode ? 'bg-indigo-600 text-white border-indigo-600' : 'bg-white text-indigo-700 border-indigo-300'}" onclick="cmStatsToggleChapterMode()">${cmStatsChapterMode ? '✓ Gộp chương' : '∑ Gộp chương'}</button>
                 </div>
-                ${recentHtml}
             </div>`;
 
             // Analyze wrong questions (single exam OR whole chapter aggregated)
@@ -18617,7 +18809,7 @@ const COLS = 24;
                 return `<tr>
                     <td class="text-center"><input type="checkbox" class="cursor-pointer" ${inBasket ? 'checked' : ''} onchange="cmBasketToggle('${safeKey}', this.checked)"></td>
                     <td class="whitespace-nowrap text-xs font-black text-slate-700">Câu ${it.orderNum || '—'}<div class="text-[10px] font-bold text-slate-400">${_escHtml(it.part || '')}</div></td>
-                    <td class="text-xs font-semibold text-slate-800 cursor-pointer hover:text-teal-700" style="min-width:210px;max-width:340px" onclick="cmOpenWrongQDrawer('${safeKey}')" title="Bấm xem chi tiết câu hỏi & học sinh sai">${_escHtml(it.preview || '')}</td>
+                    <td class="font-semibold text-slate-800 cursor-pointer hover:text-teal-700" style="min-width:220px;max-width:360px" onclick="cmOpenWrongQDrawer('${safeKey}')" title="Bấm xem chi tiết câu hỏi & học sinh sai"><div class="cm2-clamp2">${_escHtml(it.preview || '')}</div></td>
                     <td class="text-center whitespace-nowrap" style="min-width:125px">
                         <div class="cm2-heat-row">
                             <span class="cm2-heat-track"><span class="cm2-heat-fill" style="width:${Math.min(100, rate)}%;background:${heatColor}"></span></span>
@@ -18625,7 +18817,7 @@ const COLS = 24;
                         </div>
                         <div class="text-[10px] text-slate-400 font-bold cm2-num">${it.wrongCount || 0}/${it.seenCount || wa.validN} bài</div>
                     </td>
-                    <td class="text-xs font-bold text-slate-600" style="min-width:130px">${detailTxt}</td>
+                    <td class="font-bold text-slate-600" style="min-width:140px;max-width:260px"><div class="cm2-clamp2">${detailTxt}</div></td>
                     <td class="text-center"><button type="button" class="cm-btn bg-slate-50 text-slate-700 border-slate-200" style="font-size:11.5px;padding:3px 9px" onclick="cmOpenWrongQDrawer('${safeKey}')">${(it.wrongStudents || []).length} HS →</button></td>
                 </tr>`;
             }).join('');
