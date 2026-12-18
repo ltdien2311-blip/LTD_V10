@@ -3591,12 +3591,14 @@ const COLS = 24;
                             parsed[k].sort((a, b) => (b.submittedTs || 0) - (a.submittedTs || 0));
                         });
                         studentResultsByTopic = parsed;
+                        try { if (typeof _cmBumpCacheVer === 'function') _cmBumpCacheVer(); } catch (e) {}
                     }
                 }
             } catch (e) {}
         }
 
         function saveStudentResultsToStorage() {
+            try { if (typeof _cmBumpCacheVer === 'function') _cmBumpCacheVer(); } catch (e) {}
             // [CODE58] Nếu hết dung lượng: chỉ bỏ phần chi tiết bài làm ở BẢN LƯU TRÊN MÁY (kết quả CŨ NHẤT trước, vẫn giữ điểm). Dữ liệu đang dùng trong bộ nhớ giữ nguyên.
             const all = [];
             Object.keys(studentResultsByTopic).forEach(k => (Array.isArray(studentResultsByTopic[k]) ? studentResultsByTopic[k] : []).forEach(r => all.push(r)));
@@ -16359,7 +16361,208 @@ const COLS = 24;
                 if (!Array.isArray(c.assignments)) c.assignments = [];
             });
         }
-        function cmSave() { try { localStorage.setItem(CLASSES_KEY, JSON.stringify(classesData)); } catch (e) {} }
+        // [MT-111] Lõi không lag (_cmGetClassIndex), _cmCacheVer, tách chương MT-59 & IME debounce
+        let _cmCacheVer = 1;
+        let _cmIdxCache = null;
+        let cmSharedChapter = 'all';
+        let _cmImeComposing = false;
+        const _cmSearchTimers = {};
+        const _CM_MT59_BUCKETS = { 'bai giang': 1, 'de ai': 1, 'de 8+': 1, 'de 9+': 1 };
+
+        function _cmBumpCacheVer() {
+            _cmCacheVer++;
+            _cmIdxCache = null;
+        }
+        function _cmNormNoAccent(s) {
+            return String(s == null ? '' : s)
+                .normalize('NFD')
+                .replace(/[\u0300-\u036f]/g, '')
+                .replace(/đ/g, 'd').replace(/Đ/g, 'D')
+                .toLowerCase()
+                .replace(/\s+/g, ' ')
+                .trim();
+        }
+        function _cmChapterOfTopic(t) {
+            if (!t) return 'Đề khác / Đã xóa';
+            let fp = '';
+            try {
+                const info = (typeof cmTopicPath === 'function') ? cmTopicPath(t) : null;
+                fp = (info && info.fp) ? String(info.fp) : '';
+            } catch (e) {}
+            const parts = fp.split('›').map(x => x.trim()).filter(Boolean);
+            while (parts.length && _CM_MT59_BUCKETS[_cmNormNoAccent(parts[parts.length - 1])]) {
+                parts.pop();
+            }
+            if (!parts.length) {
+                if (t.chapter && String(t.chapter).trim()) return String(t.chapter).trim();
+                return 'Đề khác / Đã xóa';
+            }
+            return parts[parts.length - 1];
+        }
+        function _cmFilterAssignments(list, opts) {
+            const o = opts || {};
+            const ch = (o.chapter != null ? String(o.chapter) : cmSharedChapter) || 'all';
+            const q = _cmNormNoAccent(o.query || '');
+            const hideDel = o.hideDeleted !== false;
+            const hasSub = Boolean(o.hasSub);
+            const sortBy = o.sortBy || 'newest';
+            const idx = o.idx || null;
+            let out = (Array.isArray(list) ? list : []).filter(a => {
+                if (!a) return false;
+                const meta = idx && idx.asgMeta ? idx.asgMeta[String(a.id)] : null;
+                const isDel = meta ? meta.isDeleted : !cmTopicOf(a);
+                if (hideDel && isDel) return false;
+                const subCnt = meta ? meta.submitCount : 0;
+                if (hasSub && subCnt <= 0) return false;
+                const chap = meta ? meta.chapter : _cmChapterOfTopic(cmTopicOf(a));
+                if (ch !== 'all' && chap !== ch) return false;
+                if (q) {
+                    const hay = _cmNormNoAccent((meta ? meta.title : cmTopicTitle(a)) + ' ' + chap);
+                    if (hay.indexOf(q) < 0) return false;
+                }
+                return true;
+            });
+            if (sortBy === 'avg_asc' && idx) {
+                out = out.slice().sort((a, b) => {
+                    const va = (idx.avgByAid[String(a.id)] == null) ? 999 : idx.avgByAid[String(a.id)];
+                    const vb = (idx.avgByAid[String(b.id)] == null) ? 999 : idx.avgByAid[String(b.id)];
+                    return va - vb;
+                });
+            } else if (sortBy === 'subs_desc' && idx) {
+                out = out.slice().sort((a, b) => (idx.submitCountByAid[String(b.id)] || 0) - (idx.submitCountByAid[String(a.id)] || 0));
+            } else {
+                out = out.slice().sort((a, b) => (b.assignedAt || 0) - (a.assignedAt || 0));
+            }
+            return out;
+        }
+        function _cmGetClassIndex(cls) {
+            if (!cls) return null;
+            const mf = (typeof cmModeFilter === 'string') ? cmModeFilter : 'all';
+            const sm = (typeof cmScoreMode === 'string') ? cmScoreMode : 'latest';
+            if (_cmIdxCache && _cmIdxCache.clsId === cls.id && _cmIdxCache.ver === _cmCacheVer && _cmIdxCache.scoreMode === sm && _cmIdxCache.modeFilter === mf) {
+                return _cmIdxCache;
+            }
+            const assignments = cmEffectiveAssignments(cls);
+            const students = Array.isArray(cls.students) ? cls.students : [];
+            const stuMap = {};
+            students.forEach(s => { if (s && s.name) stuMap[cmNormLoose(s.name)] = s; });
+            const attemptsMap = {};
+            const bestMap = {};
+            const submitCountByAid = {};
+            const avgByAid = {};
+            const asgMeta = {};
+            const chapters = [];
+            const chapterSet = {};
+            assignments.forEach(a => {
+                if (!a) return;
+                const aid = String(a.id);
+                const tObj = cmTopicOf(a);
+                const chapter = _cmChapterOfTopic(tObj);
+                if (!chapterSet[chapter]) { chapterSet[chapter] = true; chapters.push(chapter); }
+                asgMeta[aid] = {
+                    chapter,
+                    title: cmTopicTitle(a),
+                    isDeleted: !tObj,
+                    topic: tObj
+                };
+                // Single-pass index of results per topicId for this class
+                const resArr = cmResultsOf(a.topicId);
+                const byStu = {};
+                for (let i = 0; i < resArr.length; i++) {
+                    const r = resArr[i];
+                    if (!r) continue;
+                    const nk = cmNormLoose(r.studentName);
+                    const st = stuMap[nk];
+                    if (!st) continue;
+                    if (!cmResultInClass(cls, r, st, a)) continue;
+                    const rMode = (r.mode === 'live') ? 'live' : 'exam';
+                    if (mf !== 'all' && rMode !== mf) continue;
+                    let val = cmScoreNum(r.score10);
+                    if (val === null && r.scorePercent != null) val = r.scorePercent / 10;
+                    if (!byStu[nk]) byStu[nk] = [];
+                    byStu[nk].push({ r, val, ts: r.submittedTs || 0, late: Boolean(a.dueAt && r.submittedTs && r.submittedTs > a.dueAt) });
+                }
+                let sum = 0, cnt = 0;
+                students.forEach(st => {
+                    const nk = cmNormLoose(st.name);
+                    const key = aid + '::' + st.id;
+                    const all = byStu[nk];
+                    if (!all || !all.length) {
+                        attemptsMap[key] = [];
+                        bestMap[key] = null;
+                        return;
+                    }
+                    all.sort((x, y) => x.ts - y.ts);
+                    attemptsMap[key] = all;
+                    let pick;
+                    if (sm === 'first') pick = all[0];
+                    else if (sm === 'best') pick = all.reduce((b, x) => (x.val !== null && (b.val === null || x.val > b.val)) ? x : b, all[0]);
+                    else pick = all[all.length - 1];
+                    bestMap[key] = { r: pick.r, val: pick.val, late: pick.late, n: all.length, all, mode: sm };
+                    if (pick.val !== null) { sum += pick.val; cnt++; }
+                });
+                submitCountByAid[aid] = cnt;
+                avgByAid[aid] = cnt ? (sum / cnt) : null;
+                asgMeta[aid].submitCount = cnt;
+            });
+            _cmIdxCache = {
+                clsId: cls.id,
+                ver: _cmCacheVer,
+                scoreMode: sm,
+                modeFilter: mf,
+                assignments,
+                stuMap,
+                attemptsMap,
+                bestMap,
+                submitCountByAid,
+                avgByAid,
+                asgMeta,
+                chapters
+            };
+            return _cmIdxCache;
+        }
+        function _cmSwitchClass(id) {
+            if (!id) return;
+            const c = cmGetClass(id);
+            if (!c) return;
+            cmClassId = c.id;
+            cmView = 'class';
+            cmSharedChapter = 'all';
+            try { if (typeof cmGradePickedIds !== 'undefined') cmGradePickedIds = null; } catch (e) {}
+            _cmCloseSyncMenu();
+            cmRender();
+        }
+        function _cmToggleSyncMenu(ev) {
+            if (ev && ev.stopPropagation) ev.stopPropagation();
+            const m = document.getElementById('cm2-sync-menu');
+            if (!m) return;
+            m.classList.toggle('open');
+        }
+        function _cmCloseSyncMenu() {
+            const m = document.getElementById('cm2-sync-menu');
+            if (m) m.classList.remove('open');
+        }
+        if (typeof document !== 'undefined' && !window._cm2OutsideBound) {
+            window._cm2OutsideBound = true;
+            document.addEventListener('click', function (ev) {
+                const wrap = document.getElementById('cm2-sync-wrap');
+                if (wrap && ev && ev.target && !wrap.contains(ev.target)) _cmCloseSyncMenu();
+            });
+            document.addEventListener('compositionstart', function (ev) {
+                if (ev && ev.target && ev.target.closest && ev.target.closest('#class-modal')) _cmImeComposing = true;
+            }, true);
+            document.addEventListener('compositionend', function (ev) {
+                if (ev && ev.target && ev.target.closest && ev.target.closest('#class-modal')) _cmImeComposing = false;
+            }, true);
+        }
+        function _cmDebouncedApply(key, fn, delay) {
+            if (_cmSearchTimers[key]) clearTimeout(_cmSearchTimers[key]);
+            _cmSearchTimers[key] = setTimeout(() => {
+                if (_cmImeComposing) return;
+                fn();
+            }, delay == null ? 150 : delay);
+        }
+        function cmSave() { _cmBumpCacheVer(); try { localStorage.setItem(CLASSES_KEY, JSON.stringify(classesData)); } catch (e) {} }
         function cmGetClass(id) { return classesData.find(c => c.id === id) || null; }
         function cmTopicOf(a) { return savedTopics.find(t => t.id === a.topicId) || null; }
         function cmTopicTitle(a) { const t = cmTopicOf(a); return t ? t.subtitle : (a.topicTitle || '(đề đã bị xóa khỏi Thư viện)'); }
@@ -16538,23 +16741,33 @@ const COLS = 24;
             const body = cmById('cm-body');
             if (!body) return;
             const tabs = cmById('cm-tabs'), back = cmById('cm-back-btn'), title = cmById('cm-title'), badge = cmById('cm-badge');
-            loadStudentResultsFromStorage();
+            const switcher = cmById('cm-class-switcher');
             let cls = cmView === 'class' ? cmGetClass(cmClassId) : null;
             if (cmView === 'class' && !cls) cmView = 'list';
             const st = body.scrollTop;
             if (cmView === 'list') {
-                back.classList.add('hidden');
-                tabs.classList.add('hidden');
-                title.textContent = 'Quản Lí Lớp Học';
-                badge.textContent = `${classesData.length} lớp`;
+                if (back) back.classList.add('hidden');
+                if (tabs) tabs.classList.add('hidden');
+                if (switcher) switcher.classList.add('hidden');
+                if (title) { title.classList.remove('hidden'); title.textContent = 'Quản Lí Lớp Học'; }
+                if (badge) badge.textContent = `${classesData.length} lớp`;
                 body.innerHTML = cmListHtml();
                 return;
             }
-            back.classList.remove('hidden');
-            tabs.classList.remove('hidden');
-            title.textContent = `Lớp ${cls.name}`;
-            badge.textContent = `${cls.students.length} học sinh • ${cls.assignments.length} đề đã giao`;
-            tabs.innerHTML = CM_TABS.map(([k, label]) => { const pc = (k === 'requests' && window.ClassNet) ? ClassNet.pendingCount(cls.id) : 0; return `<button type="button" class="cm-tab ${cmTab === k ? 'on' : ''}" onclick="cmSetTab('${k}')">${label}${pc ? ` <span style="background:#ef4444;color:#fff;border-radius:999px;padding:0 7px;font-size:12px">${pc}</span>` : ''}</button>`; }).join('');
+            if (back) back.classList.remove('hidden');
+            if (tabs) tabs.classList.remove('hidden');
+            if (title) title.textContent = `Lớp ${cls.name}`;
+            if (switcher) {
+                switcher.classList.remove('hidden');
+                switcher.innerHTML = classesData.map(c => `<option value="${_escHtml(c.id)}" ${c.id === cls.id ? 'selected' : ''}>Lớp ${_escHtml(c.name)} (${(c.students || []).length} HS)</option>`).join('');
+            }
+            if (badge) badge.textContent = `${cls.students.length} học sinh • ${cls.assignments.length} đề đã giao`;
+            if (tabs) {
+                tabs.innerHTML = CM_TABS.map(([k, label]) => {
+                    const pc = (k === 'requests' && window.ClassNet) ? ClassNet.pendingCount(cls.id) : 0;
+                    return `<button type="button" class="cm-tab cm2-tab ${cmTab === k ? 'on' : ''}" onclick="cmSetTab('${k}')">${label}${pc ? ` <span class="cm2-tab-badge">${pc}</span>` : ''}</button>`;
+                }).join('');
+            }
             const fn = { students: cmStudentsHtml, assign: cmAssignHtml, grades: cmGradesHtml, stats: cmStatsHtml, progress: cmProgressHtml, requests: cmRequestsHtml }[cmTab] || cmStudentsHtml;
             body.innerHTML = fn(cls);
             body.scrollTop = st;
@@ -16980,7 +17193,7 @@ const COLS = 24;
             cls.assignments = cls.assignments.filter(x => x.id !== id);
             cmSave(); cmRender();
         }
-        function cmStatsFor(id) { cmStatsAssignId = id; cmTab = 'stats'; cmRender(); }
+        function cmStatsFor(id) { cmStatsChapterMode = false; cmStatsAssignId = String(id || ''); if (cmClassId && cmStatsAssignId) _cmPushRecentStats(cmClassId, cmStatsAssignId); cmTab = 'stats'; cmRender(); }
 
         // [CODE78] Kéo kết quả mới nhất của học sinh từ máy chủ rồi vẽ lại bảng
         function cmRefreshResults() {
@@ -17023,6 +17236,11 @@ const COLS = 24;
         let cmGradePickSearch = '';
         let cmGradeStuSearch = '';
 
+        let cmGradeSortCol = 'name';
+        let cmGradeSortDir = 'asc';
+        let cmGradeAsgSort = 'newest';
+        let cmGradeStuDrawerId = null;
+
         function cmGradeResetFilters(skipRender) {
             cmGradeHideDeleted = true;
             cmGradeOnlySubmitted = null;
@@ -17031,7 +17249,27 @@ const COLS = 24;
             cmGradePickOpen = false;
             cmGradePickSearch = '';
             cmGradeStuSearch = '';
+            cmSharedChapter = 'all';
+            cmGradeSortCol = 'name';
+            cmGradeSortDir = 'asc';
+            cmGradeAsgSort = 'newest';
             if (!skipRender) cmRender();
+        }
+        function cmGradeSetChapter(ch) {
+            cmSharedChapter = String(ch || 'all');
+            cmGradePickedIds = null;
+            cmGradePickOpen = false;
+            cmRender();
+        }
+        function cmGradeSetAsgSort(s) {
+            cmGradeAsgSort = (s === 'avg_asc' || s === 'subs_desc') ? s : 'newest';
+            cmRender();
+        }
+        function cmGradeToggleSort(col) {
+            const c = (col === 'avg') ? 'avg' : 'name';
+            if (cmGradeSortCol === c) cmGradeSortDir = (cmGradeSortDir === 'asc') ? 'desc' : 'asc';
+            else { cmGradeSortCol = c; cmGradeSortDir = (c === 'avg') ? 'desc' : 'asc'; }
+            cmRender();
         }
         function cmGradeToggleHideDeleted() { cmGradeHideDeleted = !cmGradeHideDeleted; cmGradePickedIds = null; cmRender(); }
         function cmGradeToggleOnlySubmitted(curVal) { cmGradeOnlySubmitted = !curVal; cmGradePickedIds = null; cmRender(); }
@@ -17039,19 +17277,23 @@ const COLS = 24;
         function cmGradeTogglePickOpen() { cmGradePickOpen = !cmGradePickOpen; cmRender(); }
         function cmGradeSetStuSearch(v) {
             cmGradeStuSearch = String(v == null ? '' : v);
-            const inp = document.getElementById('cm-grade-stu-search');
-            const pos = (inp && typeof inp.selectionStart === 'number') ? inp.selectionStart : cmGradeStuSearch.length;
-            cmRender();
-            const n = document.getElementById('cm-grade-stu-search');
-            if (n) { n.focus(); try { n.setSelectionRange(pos, pos); } catch (e) {} }
+            _cmDebouncedApply('stuSearch', () => {
+                const inp = document.getElementById('cm-grade-stu-search');
+                const pos = (inp && typeof inp.selectionStart === 'number') ? inp.selectionStart : cmGradeStuSearch.length;
+                cmRender();
+                const n = document.getElementById('cm-grade-stu-search');
+                if (n) { n.focus(); try { n.setSelectionRange(pos, pos); } catch (e) {} }
+            }, 150);
         }
         function cmGradeSetPickSearch(v) {
             cmGradePickSearch = String(v == null ? '' : v);
-            const inp = document.getElementById('cm-grade-pick-search');
-            const pos = (inp && typeof inp.selectionStart === 'number') ? inp.selectionStart : cmGradePickSearch.length;
-            cmRender();
-            const n = document.getElementById('cm-grade-pick-search');
-            if (n) { n.focus(); try { n.setSelectionRange(pos, pos); } catch (e) {} }
+            _cmDebouncedApply('pickSearch', () => {
+                const inp = document.getElementById('cm-grade-pick-search');
+                const pos = (inp && typeof inp.selectionStart === 'number') ? inp.selectionStart : cmGradePickSearch.length;
+                cmRender();
+                const n = document.getElementById('cm-grade-pick-search');
+                if (n) { n.focus(); try { n.setSelectionRange(pos, pos); } catch (e) {} }
+            }, 150);
         }
         function cmGradePickToggle(aid, checked) {
             const cls = cmGetClass(cmClassId); if (!cls) return;
@@ -17066,61 +17308,191 @@ const COLS = 24;
         }
         function cmGradePickAll(selectAll) {
             const cls = cmGetClass(cmClassId); if (!cls) return;
-            if (selectAll) {
-                cmGradePickedIds = null;
-            } else {
-                cmGradePickedIds = {};
-            }
+            if (selectAll) cmGradePickedIds = null;
+            else cmGradePickedIds = {};
             cmRender();
         }
         function cmGradeFilterState(cls) {
-            const rawAsg = cmSortedAssignments(cls).reverse();
+            const idx = _cmGetClassIndex(cls);
+            const rawAsg = idx ? idx.assignments.slice() : cmSortedAssignments(cls).reverse();
             const allStu = cmSortedStudents(cls);
-            const afterHideDel = cmGradeHideDeleted ? rawAsg.filter(a => Boolean(cmTopicOf(a))) : rawAsg;
-            const deletedCount = rawAsg.filter(a => !cmTopicOf(a)).length;
+            const deletedCount = rawAsg.filter(a => idx && idx.asgMeta[String(a.id)] ? idx.asgMeta[String(a.id)].isDeleted : !cmTopicOf(a)).length;
+            const afterHideDel = cmGradeHideDeleted
+                ? rawAsg.filter(a => !(idx && idx.asgMeta[String(a.id)] ? idx.asgMeta[String(a.id)].isDeleted : !cmTopicOf(a)))
+                : rawAsg;
 
-            const hasSubMap = {};
+            // Chapter counts derived from afterHideDel (respecting Hide Deleted)
+            const chapCountMap = {};
+            const chapOrder = [];
+            afterHideDel.forEach(a => {
+                const ch = (idx && idx.asgMeta[String(a.id)]) ? idx.asgMeta[String(a.id)].chapter : _cmChapterOfTopic(cmTopicOf(a));
+                if (!chapCountMap[ch]) { chapCountMap[ch] = 0; chapOrder.push(ch); }
+                chapCountMap[ch]++;
+            });
+            const chaptersList = [{ name: 'all', label: 'Tất cả', count: afterHideDel.length }]
+                .concat(chapOrder.map(ch => ({ name: ch, label: ch, count: chapCountMap[ch] })));
+
             let anyHasSub = false;
             afterHideDel.forEach(a => {
-                const ok = allStu.some(s => Boolean(cmBestResult(cls, s, a)));
-                hasSubMap[String(a.id)] = ok;
-                if (ok) anyHasSub = true;
+                const cnt = idx ? (idx.submitCountByAid[String(a.id)] || 0) : 0;
+                if (cnt > 0) anyHasSub = true;
             });
-
             const effectiveOnlySub = (cmGradeOnlySubmitted === null) ? anyHasSub : Boolean(cmGradeOnlySubmitted);
-            const eligibleAsg = effectiveOnlySub ? afterHideDel.filter(a => hasSubMap[String(a.id)]) : afterHideDel;
+
+            // Use shared _cmFilterAssignments (inherits cmSharedChapter from Thống kê)
+            const eligibleAsg = _cmFilterAssignments(rawAsg, {
+                chapter: cmSharedChapter,
+                hideDeleted: cmGradeHideDeleted,
+                hasSub: effectiveOnlySub,
+                sortBy: cmGradeAsgSort,
+                idx: idx
+            });
             const visibleAsg = cmGradePickedIds ? eligibleAsg.filter(a => Boolean(cmGradePickedIds[String(a.id)])) : eligibleAsg;
 
-            const qStu = cmNormLoose(cmGradeStuSearch);
+            const qStu = _cmNormNoAccent(cmGradeStuSearch);
             const colSums = visibleAsg.map(() => ({ n: 0, sum: 0 }));
             const rowObjs = [];
+            let weakCount = 0;
+            let totalSubmittedCells = 0;
+            let allStuAvgSum = 0, allStuAvgN = 0;
+
             allStu.forEach(s => {
-                if (qStu && cmNormLoose(s.name).indexOf(qStu) < 0) return;
                 let rn = 0, rsum = 0, rsub = 0;
                 const cells = visibleAsg.map(a => {
-                    const b = cmBestResult(cls, s, a);
+                    const key = String(a.id) + '::' + s.id;
+                    const b = idx ? (idx.bestMap[key] || null) : cmBestResult(cls, s, a);
                     if (b) { rsub++; if (b.val !== null) { rn++; rsum += b.val; } }
                     return b;
                 });
-                const avg = rn ? rsum / rn : null;
+                const avg = rn ? (rsum / rn) : null;
+                if (avg !== null) {
+                    allStuAvgN++; allStuAvgSum += avg;
+                    if (avg < 5) weakCount++;
+                }
+                totalSubmittedCells += rsub;
+                if (qStu && _cmNormNoAccent(s.name).indexOf(qStu) < 0) return;
                 if (cmGradeOnlyWeak && !(avg !== null && avg < 5)) return;
                 cells.forEach((b, k) => { if (b && b.val !== null) { colSums[k].n++; colSums[k].sum += b.val; } });
                 rowObjs.push({ s, cells, avg, submitted: rsub });
             });
+
+            // Sort rows by name or avg (null always last)
+            rowObjs.sort((r1, r2) => {
+                if (cmGradeSortCol === 'avg') {
+                    const v1 = r1.avg, v2 = r2.avg;
+                    if (v1 === null && v2 === null) return 0;
+                    if (v1 === null) return 1;
+                    if (v2 === null) return -1;
+                    return cmGradeSortDir === 'asc' ? (v1 - v2) : (v2 - v1);
+                }
+                const cmp = String(r1.s.name || '').localeCompare(String(r2.s.name || ''), 'vi');
+                return cmGradeSortDir === 'asc' ? cmp : -cmp;
+            });
+
             let cN = 0, cSum = 0;
             rowObjs.forEach(r => { if (r.avg !== null) { cN++; cSum += r.avg; } });
-            const overallAvg = cN ? cSum / cN : null;
-            const isDirty = !cmGradeHideDeleted || cmGradeOnlySubmitted !== null || cmGradeOnlyWeak || cmGradePickedIds !== null || Boolean(cmGradeStuSearch.trim());
+            const overallAvg = allStuAvgN ? (allStuAvgSum / allStuAvgN) : (cN ? cSum / cN : null);
+            const totalCells = allStu.length * visibleAsg.length;
+            const submitRate = totalCells > 0 ? Math.round((totalSubmittedCells / totalCells) * 100) : 0;
+            const isDirty = !cmGradeHideDeleted || cmGradeOnlySubmitted !== null || cmGradeOnlyWeak || cmGradePickedIds !== null || Boolean(cmGradeStuSearch.trim()) || cmSharedChapter !== 'all' || cmGradeAsgSort !== 'newest';
+
             return {
-                rawAsg, afterHideDel, deletedCount, anyHasSub,
+                idx, rawAsg, afterHideDel, deletedCount, anyHasSub,
                 effectiveOnlySub, eligibleAsg, visibleAsg,
                 rows: rowObjs, colSums, overallAvg, isDirty,
-                totalStudents: allStu.length
+                totalStudents: allStu.length,
+                weakCount, submitRate, totalSubmittedCells, totalCells,
+                chaptersList
             };
         }
 
+        function cmOpenStudentDrawer(studentId, focusAid) {
+            const cls = cmGetClass(cmClassId); if (!cls) return;
+            const st = (cls.students || []).find(x => String(x.id) === String(studentId));
+            if (!st) return;
+            cmGradeStuDrawerId = st.id;
+            const idx = _cmGetClassIndex(cls);
+            const gState = cmGradeFilterState(cls);
+            const list = gState.visibleAsg.length ? gState.visibleAsg : (idx ? idx.assignments : []);
+            let rn = 0, rsum = 0, rsub = 0;
+            const items = list.map(a => {
+                const key = String(a.id) + '::' + st.id;
+                const b = idx ? (idx.bestMap[key] || null) : null;
+                const all = idx ? (idx.attemptsMap[key] || []) : [];
+                if (b) { rsub++; if (b.val !== null) { rn++; rsum += b.val; } }
+                return { a, b, all, focus: focusAid && String(a.id) === String(focusAid) };
+            });
+            const avg = rn ? (rsum / rn) : null;
+            const old = document.getElementById('cm2-stu-drawer-root');
+            if (old) old.remove();
+            const root = document.createElement('div');
+            root.id = 'cm2-stu-drawer-root';
+            root.className = 'cm2-drawer-backdrop';
+            root.onclick = function (ev) { if (ev.target === root) cmCloseStudentDrawer(); };
+            const rowsHtml = items.length ? items.map(({ a, b, all, focus }) => {
+                const title = _escHtml(cmTopicTitle(a));
+                const aidEsc = _escHtml(String(a.id).replace(/'/g, "\'"));
+                const sidEsc = _escHtml(String(st.id).replace(/'/g, "\'"));
+                if (!b) {
+                    return `<div class="cm2-drawer-item ${focus ? 'focus' : ''}">
+                        <div class="flex items-center justify-between gap-2">
+                            <div class="font-bold text-slate-700 text-sm">${title}</div>
+                            <span class="cm-chip bg-slate-100 text-slate-400">Chưa nộp</span>
+                        </div>
+                    </div>`;
+                }
+                const attHtml = all.slice().reverse().map((x, idxRev) => {
+                    const label = all.length - idxRev;
+                    const dt = x.ts ? cmFmtDate(x.ts) : '—';
+                    return `<div class="flex items-center justify-between text-xs text-slate-600 py-1 border-t border-slate-100">
+                        <span>Lần ${label} • ${dt}${x.late ? ' <span class="text-rose-600 font-bold">(Trễ)</span>' : ''}</span>
+                        <span class="cm-chip ${cmScoreColor(x.val)} cm2-num">${cmFmt(x.val)}</span>
+                    </div>`;
+                }).join('');
+                return `<div class="cm2-drawer-item ${focus ? 'focus' : ''}">
+                    <div class="flex items-start justify-between gap-2 mb-1.5">
+                        <div class="font-bold text-slate-800 text-sm leading-snug">${title}</div>
+                        <span class="cm-chip ${cmScoreColor(b.val)} cm2-num shrink-0">${cmFmt(b.val)}</span>
+                    </div>
+                    <div class="flex items-center justify-between gap-2 mb-1">
+                        <span class="text-xs font-bold text-slate-500">${all.length} lần làm${b.late ? ' • ⏰ Trễ hạn' : ''}</span>
+                        <button type="button" class="text-xs font-bold text-teal-700 hover:underline cursor-pointer" onclick="cmCloseStudentDrawer(); cmShowAttempts('${sidEsc}','${aidEsc}')">Xem bài chi tiết →</button>
+                    </div>
+                    ${attHtml}
+                </div>`;
+            }).join('') : '<div class="text-sm font-bold text-slate-400 text-center py-8">Chưa có đề nào trong bộ lọc hiện tại.</div>';
+            root.innerHTML = `<div class="cm2-drawer-panel" role="dialog" aria-label="Hồ sơ học sinh">
+                <div class="cm2-drawer-head">
+                    <div class="min-w-0">
+                        <div class="text-xs font-bold uppercase text-teal-700 tracking-wide">Hồ sơ học sinh</div>
+                        <h3 class="text-base font-black text-slate-900 truncate">${_escHtml(st.name)}</h3>
+                    </div>
+                    <button type="button" class="cm2-icon-btn" onclick="cmCloseStudentDrawer()" title="Đóng">✕</button>
+                </div>
+                <div class="cm2-drawer-stats">
+                    <div><div class="text-[11px] font-bold text-slate-500 uppercase">Điểm TB</div><div class="text-lg font-black cm2-num ${avg !== null && avg < 5 ? 'text-rose-600' : 'text-teal-700'}">${cmFmt(avg)}</div></div>
+                    <div><div class="text-[11px] font-bold text-slate-500 uppercase">Đã nộp</div><div class="text-lg font-black cm2-num text-slate-800">${rsub}/${list.length}</div></div>
+                    <div><div class="text-[11px] font-bold text-slate-500 uppercase">Chưa nộp</div><div class="text-lg font-black cm2-num text-slate-500">${Math.max(0, list.length - rsub)}</div></div>
+                </div>
+                <div class="cm2-drawer-body">${rowsHtml}</div>
+            </div>`;
+            document.body.appendChild(root);
+        }
+        function cmCloseStudentDrawer() {
+            cmGradeStuDrawerId = null;
+            const old = document.getElementById('cm2-stu-drawer-root');
+            if (old) old.remove();
+        }
+        if (typeof document !== 'undefined' && !window._cm2EscBound) {
+            window._cm2EscBound = true;
+            document.addEventListener('keydown', function (ev) {
+                if (ev && ev.key === 'Escape') { cmCloseStudentDrawer(); if (typeof cmCloseWrongQDrawer === 'function') cmCloseWrongQDrawer(); if (typeof cmCloseRemedialStudio === 'function') cmCloseRemedialStudio(); }
+            });
+        }
+
         function cmGradesHtml(cls) {
-            const effAsg = cmSortedAssignments(cls);
+            const idx = _cmGetClassIndex(cls);
+            const effAsg = idx ? idx.assignments : cmSortedAssignments(cls);
             if (!effAsg.length) return '<div class="cm-card p-8 text-center text-sm font-bold text-slate-500">Chưa có bài làm hay đề giao nào cho lớp này. Học sinh làm bài bằng <b>Chọn làm bài này</b> hoặc <b>Chơi trực tiếp</b> sẽ tự hiện tại đây.</div>';
             if (!cls.students.length) return '<div class="cm-card p-8 text-center text-sm font-bold text-slate-500">Lớp chưa có học sinh. Hãy thêm ở thẻ <b>👥 Học sinh</b>.</div>';
 
@@ -17129,8 +17501,34 @@ const COLS = 24;
                 ? 'cm-btn bg-teal-600 text-white border-teal-600'
                 : 'cm-btn bg-white text-slate-600 border-slate-300';
 
-            const qPick = cmNormLoose(cmGradePickSearch);
-            const pickItems = st.eligibleAsg.filter(a => !qPick || cmNormLoose(cmTopicTitle(a)).indexOf(qPick) >= 0);
+            // 4 KPI Cards (tabular-nums)
+            const kpiHtml = `<div class="cm2-kpi-row mb-3">
+                <div class="cm2-kpi-card">
+                    <div class="cm2-kpi-label">Sĩ số lớp</div>
+                    <div class="cm2-kpi-val cm2-num">${st.totalStudents}</div>
+                </div>
+                <div class="cm2-kpi-card">
+                    <div class="cm2-kpi-label">Điểm TB chung</div>
+                    <div class="cm2-kpi-val cm2-num text-teal-700">${cmFmt(st.overallAvg)}</div>
+                </div>
+                <div class="cm2-kpi-card">
+                    <div class="cm2-kpi-label">Tỷ lệ nộp bài</div>
+                    <div class="cm2-kpi-val cm2-num">${st.submitRate}%</div>
+                </div>
+                <button type="button" class="cm2-kpi-card cm2-kpi-btn ${cmGradeOnlyWeak ? 'on' : ''}" onclick="cmGradeToggleOnlyWeak()" title="Bấm để lọc nhanh học sinh có điểm TB dưới 5">
+                    <div class="cm2-kpi-label">Cần kèm (&lt; 5)</div>
+                    <div class="cm2-kpi-val cm2-num ${st.weakCount > 0 ? 'text-rose-600' : 'text-slate-600'}">${st.weakCount}</div>
+                </button>
+            </div>`;
+
+            // Inherited Chapter Chips bar (synced with Thống kê via cmSharedChapter)
+            const chChipsHtml = st.chaptersList.length > 1 ? `<div class="cm2-ch-bar mb-2.5">
+                <span class="text-xs font-extrabold text-slate-500 uppercase tracking-wide mr-1 shrink-0">Chương:</span>
+                ${st.chaptersList.map(c => `<button type="button" class="cm2-ch-chip ${cmSharedChapter === c.name ? 'on' : ''}" onclick="cmGradeSetChapter('${_escHtml(c.name.replace(/'/g, "\'"))}')">${_escHtml(c.label)} <span class="cm2-ch-cnt">${c.count}</span></button>`).join('')}
+            </div>` : '';
+
+            const qPick = _cmNormNoAccent(cmGradePickSearch);
+            const pickItems = st.eligibleAsg.filter(a => !qPick || _cmNormNoAccent(cmTopicTitle(a)).indexOf(qPick) >= 0);
             const popoverHtml = cmGradePickOpen ? `<div class="absolute left-0 mt-1.5 w-80 max-w-[90vw] bg-white border border-slate-200 rounded-xl shadow-xl p-3 z-40">
                     <div class="flex items-center gap-1.5 mb-2">
                         <input id="cm-grade-pick-search" type="text" class="cm-inp flex-1 text-xs" placeholder="Tìm nhanh tên đề..." value="${_escHtml(cmGradePickSearch)}" oninput="cmGradeSetPickSearch(this.value)">
@@ -17145,20 +17543,24 @@ const COLS = 24;
                         ${pickItems.length ? pickItems.map(a => {
                             const chk = !cmGradePickedIds || Boolean(cmGradePickedIds[String(a.id)]);
                             const delTag = !cmTopicOf(a) ? ' <span class="text-[10px] text-amber-600">(đã xóa)</span>' : '';
-                            return `<label class="flex items-start gap-2 px-1.5 py-1 rounded hover:bg-slate-50 cursor-pointer text-xs font-bold text-slate-700"><input type="checkbox" class="mt-0.5 cursor-pointer" ${chk ? 'checked' : ''} onchange="cmGradePickToggle('${_escHtml(String(a.id).replace(/'/g, "\\'"))}', this.checked)"><span class="leading-snug">${_escHtml(cmTopicTitle(a))}${delTag}</span></label>`;
+                            return `<label class="flex items-start gap-2 px-1.5 py-1 rounded hover:bg-slate-50 cursor-pointer text-xs font-bold text-slate-700"><input type="checkbox" class="mt-0.5 cursor-pointer" ${chk ? 'checked' : ''} onchange="cmGradePickToggle('${_escHtml(String(a.id).replace(/'/g, "\'"))}', this.checked)"><span class="leading-snug">${_escHtml(cmTopicTitle(a))}${delTag}</span></label>`;
                         }).join('') : '<div class="text-xs text-slate-400 font-bold py-2 text-center">Không tìm thấy đề phù hợp.</div>'}
                     </div>
                 </div>` : '';
 
-            const filterBar = `<div class="flex flex-wrap items-center gap-2 mb-3 bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-2">
+            const filterBar = `<div class="flex flex-wrap items-center gap-2 mb-3 bg-white border border-slate-200 rounded-xl px-3 py-2 shadow-sm">
                 <button type="button" class="${chipCls(cmGradeHideDeleted)}" style="font-size:12px;padding:5px 10px" onclick="cmGradeToggleHideDeleted()" title="Ẩn các đề không còn trong Thư viện">${cmGradeHideDeleted ? '✓ ' : ''}Ẩn đề đã xóa${st.deletedCount ? ` (${st.deletedCount})` : ''}</button>
                 <button type="button" class="${chipCls(st.effectiveOnlySub)}" style="font-size:12px;padding:5px 10px" onclick="cmGradeToggleOnlySubmitted(${st.effectiveOnlySub ? 'true' : 'false'})" title="Chỉ hiện các đề có ít nhất 1 bài nộp">${st.effectiveOnlySub ? '✓ ' : ''}Có bài nộp</button>
-                <button type="button" class="${chipCls(cmGradeOnlyWeak)}" style="font-size:12px;padding:5px 10px" onclick="cmGradeToggleOnlyWeak()" title="Chỉ hiện học sinh có điểm TB dưới 5 theo bộ đề đang lọc">${cmGradeOnlyWeak ? '✓ ' : ''}Cần kèm (&lt;5)</button>
                 <div class="relative">
                     <button type="button" class="cm-btn bg-white text-slate-700 border-slate-300" style="font-size:12px;padding:5px 10px" onclick="cmGradeTogglePickOpen()">📋 Chọn đề (${st.visibleAsg.length}/${st.eligibleAsg.length})</button>
                     ${popoverHtml}
                 </div>
-                <input id="cm-grade-stu-search" type="text" class="cm-inp" style="font-size:12px;padding:5px 10px;min-width:170px;flex:1;max-width:240px" placeholder="🔍 Tìm học sinh..." value="${_escHtml(cmGradeStuSearch)}" oninput="cmGradeSetStuSearch(this.value)">
+                <select class="cm-inp cursor-pointer" style="font-size:12px;padding:4px 8px" title="Sắp xếp cột đề" onchange="cmGradeSetAsgSort(this.value)">
+                    <option value="newest" ${cmGradeAsgSort === 'newest' ? 'selected' : ''}>Đề mới nhất</option>
+                    <option value="avg_asc" ${cmGradeAsgSort === 'avg_asc' ? 'selected' : ''}>TB thấp nhất</option>
+                    <option value="subs_desc" ${cmGradeAsgSort === 'subs_desc' ? 'selected' : ''}>Nhiều bài nhất</option>
+                </select>
+                <input id="cm-grade-stu-search" type="text" class="cm-inp" style="font-size:12.5px;padding:5px 10px;min-width:160px;flex:1;max-width:240px" placeholder="🔍 Tìm học sinh..." value="${_escHtml(cmGradeStuSearch)}" oninput="cmGradeSetStuSearch(this.value)">
                 ${st.isDirty ? `<button type="button" class="cm-btn bg-amber-50 text-amber-700 border-amber-300" style="font-size:12px;padding:5px 10px" onclick="cmGradeResetFilters()">↺ Mặc định</button>` : ''}
             </div>`;
 
@@ -17169,21 +17571,54 @@ const COLS = 24;
                 tableHtml = `<div class="cm-card p-8 text-center text-sm font-bold text-slate-500">Không có cột đề nào đang được chọn hiển thị. Bấm <b>📋 Chọn đề</b> hoặc <b>↺ Mặc định</b> để hiện lại.</div>`;
             } else {
                 const asg = st.visibleAsg;
-                const head = asg.map(a => `<th class="text-center" style="min-width:110px" title="${_escHtml(cmTopicTitle(a))}"><div class="flex items-center justify-center gap-1"><div class="truncate" style="max-width:130px">${_escHtml(cmTopicTitle(a))}</div><button type="button" class="text-[11px] opacity-70 hover:opacity-100 cursor-pointer" title="Xem thống kê câu sai đề này" onclick="cmStatsFor('${_escHtml(String(a.id).replace(/'/g, "\\'"))}')">🔍</button></div><div class="normal-case font-bold text-slate-400" style="font-size:10px">${a.dueAt ? 'Hạn ' + cmFmtDate(a.dueAt) : ''}</div></th>`).join('');
+                const nameArrow = cmGradeSortCol === 'name' ? (cmGradeSortDir === 'asc' ? ' ▲' : ' ▼') : '';
+                const avgArrow = cmGradeSortCol === 'avg' ? (cmGradeSortDir === 'asc' ? ' ▲' : ' ▼') : '';
+                const head = asg.map(a => {
+                    const aid = String(a.id);
+                    const subCnt = idx ? (idx.submitCountByAid[aid] || 0) : 0;
+                    const pct = st.totalStudents > 0 ? Math.min(100, Math.round((subCnt / st.totalStudents) * 100)) : 0;
+                    return `<th class="cm2-col-asg text-center" title="${_escHtml(cmTopicTitle(a))}">
+                        <div class="cm2-asg-title-wrap">
+                            <span class="cm2-asg-title">${_escHtml(cmTopicTitle(a))}</span>
+                            <button type="button" class="cm2-asg-zoom" title="Xem thống kê câu sai đề này" onclick="cmStatsFor('${_escHtml(aid.replace(/'/g, "\'"))}')">🔍</button>
+                        </div>
+                        <div class="cm2-prog-row">
+                            <span class="cm2-prog-track"><span class="cm2-prog-fill" style="width:${pct}%"></span></span>
+                            <span class="cm2-prog-txt cm2-num">${subCnt}/${st.totalStudents}</span>
+                        </div>
+                    </th>`;
+                }).join('');
                 const rows = st.rows.length ? st.rows.map((row, i) => {
                     const s = row.s;
+                    const sidEsc = _escHtml(String(s.id).replace(/'/g, "\'"));
                     const cells = row.cells.map((b, k) => {
                         const a = asg[k];
+                        const aidEsc = _escHtml(String(a.id).replace(/'/g, "\'"));
                         if (!b) {
                             const over = a.dueAt && Date.now() > a.dueAt;
                             return `<td class="text-center"><span class="cm-chip ${over ? 'bg-red-50 text-red-500' : 'bg-slate-100 text-slate-400'}">${over ? 'Chưa nộp' : '—'}</span></td>`;
                         }
-                        return `<td class="text-center" style="cursor:pointer" onclick="cmShowAttempts('${_escHtml(s.id)}','${_escHtml(a.id)}')" title="Bấm để xem tất cả các lần làm"><span class="cm-chip ${cmScoreColor(b.val)}">${cmFmt(b.val)}</span>${b.late ? ' <span title="Nộp trễ hạn">⏰</span>' : ''}${b.n > 1 ? ` <span class="cm-chip bg-indigo-100 text-indigo-700" style="padding:0 6px">${b.n} lần</span>` : ''}</td>`;
+                        return `<td class="text-center cursor-pointer" onclick="cmOpenStudentDrawer('${sidEsc}','${aidEsc}')" title="Bấm xem hồ sơ & lịch sử làm bài"><span class="cm-chip cm2-num ${cmScoreColor(b.val)}">${cmFmt(b.val)}</span>${b.late ? ' <span title="Nộp trễ hạn">⏰</span>' : ''}${b.n > 1 ? ` <span class="cm-chip cm2-num bg-indigo-100 text-indigo-700" style="padding:0 5px;font-size:11px">${b.n}×</span>` : ''}</td>`;
                     }).join('');
-                    return `<tr><td class="text-center text-slate-500">${i + 1}</td><td class="whitespace-nowrap">${_escHtml(s.name)}</td>${cells}<td class="text-center"><span class="cm-chip ${cmScoreColor(row.avg)}">${cmFmt(row.avg)}</span></td></tr>`;
+                    return `<tr>
+                        <td class="cm2-sticky-stt cm2-num text-center text-slate-500">${i + 1}</td>
+                        <td class="cm2-sticky-name"><button type="button" class="cm2-stu-link" onclick="cmOpenStudentDrawer('${sidEsc}')" title="Xem hồ sơ học sinh">${_escHtml(s.name)}</button></td>
+                        ${cells}
+                        <td class="cm2-sticky-avg text-center"><span class="cm-chip cm2-num ${cmScoreColor(row.avg)}">${cmFmt(row.avg)}</span></td>
+                    </tr>`;
                 }).join('') : `<tr><td colspan="${asg.length + 3}" class="text-center py-6 text-sm font-bold text-slate-400">Không có học sinh nào khớp bộ lọc hiện tại.</td></tr>`;
-                const foot = `<tr style="background:#f1f5f9"><td></td><td class="font-black uppercase text-xs">Trung bình đề</td>${st.colSums.map(x => `<td class="text-center font-black">${cmFmt(x.n ? x.sum / x.n : null)}</td>`).join('')}<td class="text-center font-black">${cmFmt(st.overallAvg)}</td></tr>`;
-                tableHtml = `<div class="cm-card overflow-x-auto"><table class="cm-table"><thead><tr><th class="text-center">STT</th><th>Họ và tên</th>${head}<th class="text-center">TB</th></tr></thead><tbody>${rows}${foot}</tbody></table></div>`;
+                const foot = `<tr class="cm2-grid-foot">
+                    <td class="cm2-sticky-stt"></td>
+                    <td class="cm2-sticky-name font-black uppercase text-xs text-slate-700">Trung bình đề</td>
+                    ${st.colSums.map(x => `<td class="text-center font-black cm2-num text-slate-700">${cmFmt(x.n ? x.sum / x.n : null)}</td>`).join('')}
+                    <td class="cm2-sticky-avg text-center font-black cm2-num text-teal-800">${cmFmt(st.overallAvg)}</td>
+                </tr>`;
+                tableHtml = `<div class="cm2-grid-wrap"><table class="cm2-grid"><thead><tr>
+                    <th class="cm2-sticky-stt cm2-corner-l text-center">STT</th>
+                    <th class="cm2-sticky-name cm2-corner-l"><button type="button" class="cm2-sort-btn" onclick="cmGradeToggleSort('name')">Họ và tên${nameArrow}</button></th>
+                    ${head}
+                    <th class="cm2-sticky-avg cm2-corner-r text-center"><button type="button" class="cm2-sort-btn" onclick="cmGradeToggleSort('avg')">TB${avgArrow}</button></th>
+                </tr></thead><tbody>${rows}${foot}</tbody></table></div>`;
             }
 
             const un = cmUnmatched(cls);
@@ -17191,11 +17626,12 @@ const COLS = 24;
                     <div class="text-sm font-black text-amber-700 uppercase mb-2">⚠ Bài nộp chưa khớp danh sách lớp (${un.length})</div>
                     <div class="space-y-1.5">${un.slice(0, 30).map(({ a, r }) => `<div class="flex flex-wrap items-center gap-2 text-sm font-bold"><span>${_escHtml(r.studentName)}</span><span class="text-slate-400">•</span><span class="text-slate-600">${_escHtml(cmTopicTitle(a))}</span><span class="cm-chip ${cmScoreColor(cmScoreNum(r.score10))}">${_escHtml(String(r.score10 == null ? '' : r.score10))}</span><button type="button" class="cm-btn bg-teal-50 text-teal-700 border-teal-300" style="padding:2px 10px" onclick="cmAddUnmatched('${_escHtml(String(r.studentName).replace(/'/g, "\'"))}')">+ Thêm vào lớp</button></div>`).join('')}</div>
                 </div>` : '';
-            return `<div class="flex flex-wrap items-center justify-between gap-2 mb-2">
-                    <div class="text-xs font-bold text-slate-500"><label class="mr-1">Điểm tính theo:</label><select class="cm-inp cursor-pointer" onchange="cmSetScoreMode(this.value)"><option value="latest" ${cmScoreMode === 'latest' ? 'selected' : ''}>Lần làm mới nhất</option><option value="best" ${cmScoreMode === 'best' ? 'selected' : ''}>Điểm cao nhất</option><option value="first" ${cmScoreMode === 'first' ? 'selected' : ''}>Lần đầu tiên</option></select> <label class="ml-2 mr-1">Hình thức:</label><select class="cm-inp cursor-pointer" onchange="cmSetModeFilter(this.value)"><option value="all" ${cmModeFilter === 'all' ? 'selected' : ''}>Tất cả (Làm bài + Live)</option><option value="exam" ${cmModeFilter === 'exam' ? 'selected' : ''}>📝 Chọn làm bài</option><option value="live" ${cmModeFilter === 'live' ? 'selected' : ''}>🎮 Chơi trực tiếp</option></select> • Bấm vào ô điểm để xem từng lần làm</div>
-                    <div class="flex gap-2 flex-wrap"><button type="button" onclick="cmSyncLatestResults(false)" class="cm-btn bg-sky-600 text-white" style="font-size:14px;padding:8px 14px">🔄 Cập nhật kết quả mới</button><button type="button" onclick="cmExportGrades()" class="cm-btn bg-emerald-600 text-white" style="font-size:14px;padding:8px 18px">⬇️ Xuất Excel</button></div>
-                </div>${filterBar}${tableHtml}${unHtml}`;
+            return `<div class="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+                    <div class="text-xs font-bold text-slate-600 flex flex-wrap items-center gap-1.5"><label>Tính điểm:</label><select class="cm-inp cursor-pointer" style="font-size:12px;padding:4px 8px" onchange="cmSetScoreMode(this.value)"><option value="latest" ${cmScoreMode === 'latest' ? 'selected' : ''}>Lần mới nhất</option><option value="best" ${cmScoreMode === 'best' ? 'selected' : ''}>Cao nhất</option><option value="first" ${cmScoreMode === 'first' ? 'selected' : ''}>Lần đầu</option></select> <label class="ml-1">Hình thức:</label><select class="cm-inp cursor-pointer" style="font-size:12px;padding:4px 8px" onchange="cmSetModeFilter(this.value)"><option value="all" ${cmModeFilter === 'all' ? 'selected' : ''}>Tất cả (Làm bài + Live)</option><option value="exam" ${cmModeFilter === 'exam' ? 'selected' : ''}>📝 Chọn làm bài</option><option value="live" ${cmModeFilter === 'live' ? 'selected' : ''}>🎮 Chơi trực tiếp</option></select></div>
+                    <div class="flex gap-2 flex-wrap"><button type="button" onclick="cmSyncLatestResults(false)" class="cm-btn bg-sky-600 text-white" style="font-size:12.5px;padding:6px 12px">🔄 Cập nhật KQ</button><button type="button" onclick="cmExportGrades()" class="cm-btn bg-emerald-600 text-white" style="font-size:12.5px;padding:6px 14px">⬇️ Xuất Excel</button></div>
+                </div>${kpiHtml}${chChipsHtml}${filterBar}${tableHtml}${unHtml}`;
         }
+
         function cmAddUnmatched(name) {
             const cls = cmGetClass(cmClassId); if (!cls) return;
             if (!cls.students.some(s => cmNorm(s.name) === cmNorm(name))) cls.students.push({ id: cmUid('st'), addedAt: Date.now(), name: String(name).trim(), note: '' });
@@ -17492,97 +17928,476 @@ const COLS = 24;
             else cmWrongExpanded[key] = true;
             cmRender();
         }
-        function cmCreateRemedialTopic(clsId, assignId) {
-            const cls = cmGetClass(clsId); if (!cls) return;
-            const a = cmEffectiveAssignments(cls).find(x => x.id === assignId); if (!a) return;
-            _cmEnsureWrongCtx(cls.id, a.id);
-            const selKeys = Object.keys(cmWrongSel).filter(k => cmWrongSel[k]);
-            if (!selKeys.length) {
-                showModal('Chưa chọn câu hỏi', 'Hãy tích chọn ít nhất 1 câu sai (hoặc bấm "Sai ≥ 50%" / "Top 5 sai nhất") trước khi tạo đề sửa lỗi.', 'info');
+        // [MT-113] Trung tâm Thống kê Thông minh (0 băng thông), Giỏ Câu Sai xuyên đề & Remedial Quiz Studio
+        let cmStatsSearch = '';
+        let cmStatsOnlySub = true;
+        let cmStatsSort = 'newest';
+        let cmStatsChapterMode = false;
+        let cmStatsPartFilter = 'all';
+        const _cmBasketByClass = {};
+        let _cmLastWrongItems = {};
+        let _cmLastCreatedTopicId = null;
+
+        function _cmGetBasket(clsId) {
+            const k = String(clsId || '');
+            if (!_cmBasketByClass[k]) _cmBasketByClass[k] = {};
+            return _cmBasketByClass[k];
+        }
+        function _cmRecentKey(clsId) { return 'cm_stats_recent_' + String(clsId || ''); }
+        function _cmGetRecentStats(clsId) {
+            try {
+                const raw = localStorage.getItem(_cmRecentKey(clsId));
+                const arr = raw ? JSON.parse(raw) : [];
+                return Array.isArray(arr) ? arr.slice(0, 4) : [];
+            } catch (e) { return []; }
+        }
+        function _cmPushRecentStats(clsId, aid) {
+            if (!clsId || !aid) return;
+            try {
+                const cur = _cmGetRecentStats(clsId).filter(x => String(x) !== String(aid));
+                cur.unshift(String(aid));
+                localStorage.setItem(_cmRecentKey(clsId), JSON.stringify(cur.slice(0, 4)));
+            } catch (e) {}
+        }
+        function cmStatsPickExam(aid) {
+            cmStatsChapterMode = false;
+            cmStatsAssignId = String(aid || '');
+            if (cmClassId) _cmPushRecentStats(cmClassId, cmStatsAssignId);
+            cmRender();
+        }
+        function cmStatsSetChapter(ch) {
+            cmSharedChapter = String(ch || 'all');
+            if (typeof cmGradePickedIds !== 'undefined') cmGradePickedIds = null;
+            cmRender();
+        }
+        function cmStatsSetSearch(v) {
+            cmStatsSearch = String(v == null ? '' : v);
+            _cmDebouncedApply('statsSearch', () => {
+                const inp = document.getElementById('cm-stats-search');
+                const pos = (inp && typeof inp.selectionStart === 'number') ? inp.selectionStart : cmStatsSearch.length;
+                cmRender();
+                const n = document.getElementById('cm-stats-search');
+                if (n) { n.focus(); try { n.setSelectionRange(pos, pos); } catch (e) {} }
+            }, 150);
+        }
+        function cmStatsToggleOnlySub() { cmStatsOnlySub = !cmStatsOnlySub; cmRender(); }
+        function cmStatsSetSort(s) { cmStatsSort = (s === 'avg_asc' || s === 'subs_desc') ? s : 'newest'; cmRender(); }
+        function cmStatsToggleChapterMode() { cmStatsChapterMode = !cmStatsChapterMode; cmRender(); }
+        function cmStatsSetPart(p) { cmStatsPartFilter = (p === 'I' || p === 'II' || p === 'III') ? p : 'all'; cmRender(); }
+
+        function _cmRunKatexSafe(el) {
+            if (!el || typeof renderMathInElement !== 'function') return;
+            try {
+                renderMathInElement(el, {
+                    delimiters: [
+                        { left: '$$', right: '$$', display: true },
+                        { left: '\[', right: '\]', display: true },
+                        { left: '$', right: '$', display: false },
+                        { left: '\(', right: '\)', display: false }
+                    ],
+                    throwOnError: false
+                });
+            } catch (e) {}
+        }
+        function _cmBasketAddOrUpdate(clsId, item, sourceTopic) {
+            if (!item || !item.sampleQ) return;
+            const norm = _cmQNorm(item.sampleQ.text || item.preview || '');
+            if (!norm) return;
+            const basket = _cmGetBasket(clsId);
+            const cur = basket[norm];
+            const newRate = Number(item.wrongRate) || 0;
+            if (!cur || newRate > (Number(cur.wrongRate) || 0)) {
+                basket[norm] = {
+                    norm,
+                    wrongRate: newRate,
+                    wrongCount: item.wrongCount || 0,
+                    seenCount: item.seenCount || 0,
+                    part: item.part || '',
+                    preview: item.preview || '',
+                    gid: (item.sampleQ.gid != null && String(item.sampleQ.gid).trim() !== '') ? String(item.sampleQ.gid) : (cur ? cur.gid : null),
+                    q: JSON.parse(JSON.stringify(item.sampleQ)),
+                    wrongStudents: Array.isArray(item.wrongStudents) ? item.wrongStudents.slice() : [],
+                    sourceTitle: sourceTopic ? (sourceTopic.subtitle || sourceTopic.title || '') : (cur ? cur.sourceTitle : '')
+                };
+            }
+        }
+        function cmBasketToggle(key, checked) {
+            const cls = cmGetClass(cmClassId); if (!cls) return;
+            const it = _cmLastWrongItems[key];
+            if (!it) return;
+            const basket = _cmGetBasket(cls.id);
+            const norm = _cmQNorm((it.sampleQ && it.sampleQ.text) || it.preview || '');
+            if (!norm) return;
+            if (checked) _cmBasketAddOrUpdate(cls.id, it, it._srcTopic || null);
+            else delete basket[norm];
+            cmRender();
+        }
+        function cmBasketQuick(mode) {
+            const cls = cmGetClass(cmClassId); if (!cls) return;
+            const basket = _cmGetBasket(cls.id);
+            if (mode === 'clear') {
+                Object.keys(basket).forEach(k => delete basket[k]);
+                cmRender();
                 return;
             }
-            const res = cmAnalyzeWrongQuestions(cls, a);
-            const origTopic = cmTopicOf(a);
-            const usingSnapshot = !origTopic;
-            const pool = origTopic && Array.isArray(origTopic.questions) ? origTopic.questions : res.items.map(it => it.sampleQ);
-
-            const picked = [];
-            const pickedIds = new Set();
-            const pickedGids = new Set();
-
-            const matchQuestion = (q, bk) => {
-                if (!q) return false;
-                if (bk.qid !== null && q.id != null && String(q.id) === bk.qid) return true;
-                return _cmQNorm(q.text) === _cmQNorm(bk.sampleQ && bk.sampleQ.text);
-            };
-
-            selKeys.forEach(k => {
-                const bk = res.items.find(it => it.key === k);
-                if (!bk) return;
-                const found = pool.find(q => matchQuestion(q, bk)) || bk.sampleQ;
-                if (found && found.gid != null && String(found.gid).trim() !== '') pickedGids.add(String(found.gid));
-                if (found) {
-                    const fk = found.id != null ? 'id:' + String(found.id) : 'tx:' + _cmQNorm(found.text);
-                    if (!pickedIds.has(fk)) { pickedIds.add(fk); picked.push(JSON.parse(JSON.stringify(found))); }
+            const items = Object.keys(_cmLastWrongItems).map(k => _cmLastWrongItems[k]);
+            if (mode === 'ge50') items.filter(it => (it.wrongRate || 0) >= 50).forEach(it => _cmBasketAddOrUpdate(cls.id, it, it._srcTopic || null));
+            else if (mode === 'top5') items.slice().sort((a, b) => (b.wrongRate || 0) - (a.wrongRate || 0)).slice(0, 5).forEach(it => _cmBasketAddOrUpdate(cls.id, it, it._srcTopic || null));
+            cmRender();
+        }
+        function cmOpenWrongQDrawer(key) {
+            const it = _cmLastWrongItems[key];
+            if (!it || !it.sampleQ) return;
+            const q = it.sampleQ;
+            const old = document.getElementById('cm2-q-drawer-root');
+            if (old) old.remove();
+            const root = document.createElement('div');
+            root.id = 'cm2-q-drawer-root';
+            root.className = 'cm2-drawer-backdrop';
+            root.onclick = function (ev) { if (ev.target === root) cmCloseWrongQDrawer(); };
+            const optsHtml = Array.isArray(q.options) && q.options.length
+                ? `<div class="space-y-1.5 mt-3">${q.options.map((op, i) => {
+                    const ch = String.fromCharCode(65 + i);
+                    const isAns = (q.correct === i || q.answer === ch || String(q.answer) === String(i));
+                    return `<div class="px-3 py-2 rounded-lg border text-sm ${isAns ? 'border-emerald-400 bg-emerald-50 font-bold text-emerald-900' : 'border-slate-200 bg-white text-slate-700'}"><b>${ch}.</b> ${_escHtml(typeof op === 'string' ? op : (op && op.text) || '')}</div>`;
+                }).join('')}</div>`
+                : (q.answer != null ? `<div class="mt-3 px-3 py-2 rounded-lg border border-emerald-400 bg-emerald-50 text-sm font-bold text-emerald-900">Đáp án: ${_escHtml(String(q.answer))}</div>` : '');
+            const expHtml = q.explanation ? `<div class="mt-3 p-3 rounded-lg bg-sky-50 border border-sky-200 text-xs text-slate-700"><div class="font-black text-sky-800 uppercase mb-1">Giải thích</div><div>${_escHtml(q.explanation)}</div></div>` : '';
+            const stuHtml = (it.wrongStudents || []).length
+                ? `<div class="mt-3"><div class="text-xs font-black text-rose-700 uppercase mb-1.5">Học sinh làm sai (${it.wrongStudents.length})</div><div class="flex flex-wrap gap-1.5">${it.wrongStudents.map(n => `<span class="cm-chip bg-rose-50 text-rose-700">${_escHtml(n)}</span>`).join('')}</div></div>`
+                : '';
+            root.innerHTML = `<div class="cm2-drawer-panel" role="dialog" aria-label="Chi tiết câu hỏi">
+                <div class="cm2-drawer-head">
+                    <div class="min-w-0">
+                        <div class="text-xs font-bold uppercase text-rose-600">Tỷ lệ sai: ${it.wrongRate || 0}% (${it.wrongCount || 0}/${it.seenCount || 0})</div>
+                        <h3 class="text-base font-black text-slate-900">Chi tiết câu hỏi • ${_escHtml(it.part || '')}</h3>
+                    </div>
+                    <button type="button" class="cm2-icon-btn" onclick="cmCloseWrongQDrawer()">✕</button>
+                </div>
+                <div class="cm2-drawer-body">
+                    <div class="text-sm font-semibold text-slate-900 leading-relaxed whitespace-pre-line">${_escHtml(q.text || it.preview || '')}</div>
+                    ${optsHtml}${expHtml}${stuHtml}
+                </div>
+            </div>`;
+            document.body.appendChild(root);
+            _cmRunKatexSafe(root);
+        }
+        function cmCloseWrongQDrawer() {
+            const old = document.getElementById('cm2-q-drawer-root');
+            if (old) old.remove();
+        }
+        function cmCloseRemedialStudio() {
+            const old = document.getElementById('cm2-remedial-modal');
+            if (old) old.remove();
+        }
+        function cmOpenRemedialStudio() {
+            const cls = cmGetClass(cmClassId); if (!cls) return;
+            const basket = _cmGetBasket(cls.id);
+            const items = Object.keys(basket).map(k => basket[k]);
+            if (!items.length) {
+                showModal('Giỏ câu sai trống', 'Hãy tích chọn ít nhất 1 câu sai (hoặc bấm "Sai ≥ 50%" / "Top 5 sai nhất") trước khi mở Remedial Studio.', 'info');
+                return;
+            }
+            cmCloseRemedialStudio();
+            const chLabel = (cmSharedChapter && cmSharedChapter !== 'all') ? cmSharedChapter : 'Tổng hợp';
+            const defTitle = '[Củng cố - ' + String(cls.name || 'Lớp') + '] ' + chLabel + ' (' + items.length + ' câu)';
+            const defMin = Math.max(10, items.length * 2);
+            const fList = (typeof folders !== 'undefined' && Array.isArray(folders)) ? folders : [];
+            const fOpts = `<option value="">— Thư mục gốc —</option>` + fList.map(f => `<option value="${_escHtml(f.id)}">${_escHtml(f.name || f.id)}</option>`).join('');
+            const wrap = document.createElement('div');
+            wrap.id = 'cm2-remedial-modal';
+            wrap.className = 'cm2-modal-backdrop';
+            wrap.onclick = function (ev) { if (ev.target === wrap) cmCloseRemedialStudio(); };
+            wrap.innerHTML = `<div class="cm2-modal-card" role="dialog" aria-label="Remedial Quiz Studio">
+                <div class="cm2-drawer-head">
+                    <div>
+                        <div class="text-xs font-extrabold uppercase text-teal-700">Remedial Quiz Studio</div>
+                        <h3 class="text-base font-black text-slate-900">Tạo đề củng cố từ ${items.length} câu sai đã chọn</h3>
+                    </div>
+                    <button type="button" class="cm2-icon-btn" onclick="cmCloseRemedialStudio()">✕</button>
+                </div>
+                <div class="p-4 space-y-3">
+                    <div>
+                        <label class="block text-xs font-black text-slate-600 uppercase mb-1">Tên đề củng cố</label>
+                        <input id="cm2-rem-title" type="text" class="cm-inp w-full" value="${_escHtml(defTitle)}">
+                    </div>
+                    <div class="grid grid-cols-2 gap-3">
+                        <div>
+                            <label class="block text-xs font-black text-slate-600 uppercase mb-1">Thư mục lưu</label>
+                            <select id="cm2-rem-folder" class="cm-inp w-full">${fOpts}</select>
+                        </div>
+                        <div>
+                            <label class="block text-xs font-black text-slate-600 uppercase mb-1">Thời gian (phút)</label>
+                            <input id="cm2-rem-time" type="number" min="5" max="180" class="cm-inp w-full cm2-num" value="${defMin}">
+                        </div>
+                    </div>
+                    <div class="text-xs font-bold text-slate-500 bg-slate-50 border border-slate-200 rounded-lg p-2.5">Đã tự động khử trùng lặp câu hỏi theo nội dung (giữ bản tỷ lệ sai cao hơn) và bảo toàn nhóm câu chùm (<code>gid</code>).</div>
+                    <div id="cm2-rem-actions" class="flex justify-end gap-2 pt-2">
+                        <button type="button" class="cm-btn bg-slate-100 text-slate-700 border-slate-300" onclick="cmCloseRemedialStudio()">Hủy</button>
+                        <button type="button" class="cm-btn bg-teal-600 text-white border-teal-600" onclick="cmCreateRemedialFromStudio()">✨ Tạo đề ngay</button>
+                    </div>
+                </div>
+            </div>`;
+            document.body.appendChild(wrap);
+        }
+        function cmCreateRemedialFromStudio() {
+            const cls = cmGetClass(cmClassId); if (!cls) return;
+            const titleEl = document.getElementById('cm2-rem-title');
+            const folderEl = document.getElementById('cm2-rem-folder');
+            const timeEl = document.getElementById('cm2-rem-time');
+            const newSubtitle = (titleEl && titleEl.value.trim()) ? titleEl.value.trim() : ('[Củng cố - ' + cls.name + ']');
+            const folderId = (folderEl && folderEl.value) ? folderEl.value : null;
+            const timeLimit = Math.max(5, parseInt(timeEl && timeEl.value, 10) || 20);
+            const newTopic = cmCreateRemedialTopic(cls.id, cmStatsAssignId, { title: newSubtitle, folderId, timeLimit, fromBasket: true });
+            if (!newTopic) return;
+            _cmLastCreatedTopicId = newTopic.id;
+            const actBox = document.getElementById('cm2-rem-actions');
+            if (actBox) {
+                const tidEsc = _escHtml(String(newTopic.id).replace(/'/g, "\'"));
+                actBox.className = 'flex flex-wrap justify-end gap-2 pt-2 border-t border-slate-100';
+                actBox.innerHTML = `<div class="w-full text-xs font-bold text-emerald-700 mb-1">✅ Đã lưu "${_escHtml(newTopic.subtitle)}" (${newTopic.questions.length} câu) vào Thư viện!</div>
+                    <button type="button" class="cm-btn bg-teal-600 text-white border-teal-600" onclick="cmRemedialPostAction('assign','${tidEsc}')">📤 Giao ngay cho lớp</button>
+                    <button type="button" class="cm-btn bg-indigo-600 text-white border-indigo-600" onclick="cmRemedialPostAction('studio','${tidEsc}')">📄 Mở Word/PDF Studio</button>
+                    <button type="button" class="cm-btn bg-amber-500 text-white border-amber-500" onclick="cmRemedialPostAction('live','${tidEsc}')">🎮 Chơi trực tiếp Live</button>`;
+            }
+        }
+        function cmRemedialPostAction(action, topicId) {
+            const cls = cmGetClass(cmClassId);
+            cmCloseRemedialStudio();
+            if (action === 'assign' && cls) {
+                const t = savedTopics.find(x => String(x.id) === String(topicId));
+                if (!cls.assignments.some(a => String(a.topicId) === String(topicId))) {
+                    cls.assignments.push({ id: cmUid('asg'), topicId, topicTitle: (t && t.subtitle) || '', assignedAt: Date.now(), dueAt: null });
+                    cmSave();
                 }
-            });
-
-            // Gom trọn câu chùm (gid) để đề sửa lỗi không bị cụt ngữ cảnh
-            if (pickedGids.size) {
-                pool.forEach(q => {
-                    if (!q || q.gid == null || !pickedGids.has(String(q.gid))) return;
-                    const fk = q.id != null ? 'id:' + String(q.id) : 'tx:' + _cmQNorm(q.text);
-                    if (!pickedIds.has(fk)) { pickedIds.add(fk); picked.push(JSON.parse(JSON.stringify(q))); }
+                showModal('Đã giao bài', 'Đã giao đề củng cố ngay cho lớp ' + cls.name + '.', 'success');
+                cmRender();
+                return;
+            }
+            if (action === 'studio') {
+                try { closeClassManager(); } catch (e) {}
+                if (typeof openWordPdfStudioModal === 'function') openWordPdfStudioModal(topicId);
+                return;
+            }
+            if (action === 'live') {
+                try { closeClassManager(); } catch (e) {}
+                if (window.LV && typeof window.LV.open === 'function') window.LV.open(topicId);
+                return;
+            }
+        }
+        function cmCreateRemedialTopic(clsId, assignId, opts) {
+            const o = opts || {};
+            const cls = cmGetClass(clsId); if (!cls) return null;
+            const picked = [];
+            const seenNorm = new Set();
+            if (o.fromBasket) {
+                const basket = _cmGetBasket(cls.id);
+                const pickedGids = new Set();
+                Object.keys(basket).forEach(norm => {
+                    const entry = basket[norm];
+                    if (!entry || !entry.q || seenNorm.has(norm)) return;
+                    seenNorm.add(norm);
+                    const clone = JSON.parse(JSON.stringify(entry.q));
+                    if (entry.gid != null && clone.gid == null) clone.gid = entry.gid;
+                    if (clone.gid != null && String(clone.gid).trim() !== '') pickedGids.add(String(clone.gid));
+                    picked.push(clone);
+                });
+                // Gom trọn câu chùm cùng gid từ Thư viện để không bị cụt ngữ cảnh
+                if (pickedGids.size && typeof savedTopics !== 'undefined' && Array.isArray(savedTopics)) {
+                    savedTopics.forEach(t => {
+                        if (!t || !Array.isArray(t.questions)) return;
+                        t.questions.forEach(q => {
+                            if (!q || q.gid == null || !pickedGids.has(String(q.gid))) return;
+                            const nq = _cmQNorm(q.text);
+                            if (!nq || seenNorm.has(nq)) return;
+                            seenNorm.add(nq);
+                            picked.push(JSON.parse(JSON.stringify(q)));
+                        });
+                    });
+                }
+            } else {
+                const a = cmEffectiveAssignments(cls).find(x => x.id === assignId); if (!a) return null;
+                _cmEnsureWrongCtx(cls.id, a.id);
+                const selKeys = Object.keys(cmWrongSel).filter(k => cmWrongSel[k]);
+                if (!selKeys.length) {
+                    showModal('Chưa chọn câu hỏi', 'Hãy tích chọn ít nhất 1 câu sai trước khi tạo đề sửa lỗi.', 'info');
+                    return null;
+                }
+                const res = cmAnalyzeWrongQuestions(cls, a);
+                const origTopic = cmTopicOf(a);
+                const pool = origTopic && Array.isArray(origTopic.questions) ? origTopic.questions : res.items.map(it => it.sampleQ);
+                selKeys.forEach(k => {
+                    const bk = res.items.find(it => it.key === k);
+                    if (!bk || !bk.sampleQ) return;
+                    const found = pool.find(q => q && _cmQNorm(q.text) === _cmQNorm(bk.sampleQ.text)) || bk.sampleQ;
+                    const norm = _cmQNorm(found.text);
+                    if (seenNorm.has(norm)) return;
+                    seenNorm.add(norm);
+                    picked.push(JSON.parse(JSON.stringify(found)));
                 });
             }
-
+            if (!picked.length) return null;
             const nowTs = Date.now();
             const newId = 'topic_fix_' + nowTs + '_' + Math.random().toString(36).slice(2, 6);
-            const titleBase = cmTopicTitle(a);
-            const newSubtitle = '[Sửa lỗi - ' + String(cls.name || 'Lớp') + '] ' + titleBase;
+            const newSubtitle = o.title || ('[Củng cố - ' + String(cls.name || 'Lớp') + '] ' + picked.length + ' câu');
             const newTopic = {
                 id: newId,
-                title: (origTopic && origTopic.title) ? origTopic.title : titleBase,
+                title: newSubtitle,
                 subtitle: newSubtitle,
-                subject: (origTopic && origTopic.subject) ? origTopic.subject : 'Hóa học',
-                grade: (origTopic && origTopic.grade) ? origTopic.grade : '',
+                subject: 'Hóa học',
+                grade: cls.grade || '',
                 secretMessage: '',
-                timeLimit: Math.max(10, picked.length * 2),
-                presetKey: (origTopic && origTopic.presetKey) ? origTopic.presetKey : undefined,
+                timeLimit: o.timeLimit || Math.max(10, picked.length * 2),
                 questions: picked,
-                scoring: (origTopic && origTopic.scoring) ? JSON.parse(JSON.stringify(origTopic.scoring)) : null,
-                shuffle: (origTopic && origTopic.shuffle) ? JSON.parse(JSON.stringify(origTopic.shuffle)) : { questions: false, options: false },
+                scoring: null,
+                shuffle: { questions: false, options: false },
                 isPublished: false,
-                folderId: (origTopic && origTopic.folderId) ? origTopic.folderId : null,
+                folderId: o.folderId || null,
                 date: new Date().toLocaleDateString('vi-VN'),
                 updatedAt: nowTs
             };
-
             if (window.LTDLibBridge && typeof window.LTDLibBridge.upsertTopic === 'function') {
                 window.LTDLibBridge.upsertTopic(newTopic);
-            } else {
+            } else if (typeof savedTopics !== 'undefined' && Array.isArray(savedTopics)) {
                 savedTopics.push(newTopic);
                 try { if (typeof markTopicLocallyModified === 'function') markTopicLocallyModified(newId); } catch (e) {}
                 try { if (typeof saveToStorage === 'function') saveToStorage(); } catch (e) {}
                 try { if (typeof renderLibraryList === 'function') renderLibraryList(); } catch (e) {}
             }
+            if (!o.fromBasket) {
+                showModal('Đã tạo đề sửa lỗi', 'Đã lưu đề "' + newSubtitle + '" (' + picked.length + ' câu) vào Thư viện.', 'success');
+            }
+            return newTopic;
+        }
 
-            const warn = usingSnapshot ? '\n(Lưu ý: đề gốc đã xóa khỏi Thư viện nên đề sửa lỗi được dựng từ bản chụp bài làm — thầy kiểm tra lại lời giải trước khi giao nhé.)' : '';
-            showModal('Đã tạo đề sửa lỗi', 'Đã lưu đề "' + newSubtitle + '" (' + picked.length + ' câu) vào Thư viện. Thầy có thể dùng ngay để Giao bài, In Word/PDF Studio hoặc Chơi trực tiếp.' + warn, 'success');
+        function _cmAggregateChapterWrong(cls, asgList) {
+            const byNorm = {};
+            let validN = 0, noDetailN = 0;
+            asgList.forEach(a => {
+                const wa = cmAnalyzeWrongQuestions(cls, a);
+                const tObj = cmTopicOf(a);
+                validN += (wa.validN || 0);
+                noDetailN += (wa.noDetailN || 0);
+                (wa.items || []).forEach(it => {
+                    const norm = _cmQNorm((it.sampleQ && it.sampleQ.text) || it.preview || '');
+                    if (!norm) return;
+                    const cur = byNorm[norm];
+                    if (!cur || (Number(it.wrongRate) || 0) > (Number(cur.wrongRate) || 0)) {
+                        byNorm[norm] = Object.assign({}, it, { key: 'ch_' + norm.slice(0, 32), _srcTopic: tObj });
+                    }
+                });
+            });
+            const items = Object.keys(byNorm).map(k => byNorm[k]).sort((a, b) => (b.wrongRate || 0) - (a.wrongRate || 0));
+            return { items, validN, noDetailN };
         }
 
         function cmStatsHtml(cls) {
-            const _effStats = cmSortedAssignments(cls);
-            if (!_effStats.length) return '<div class="cm-card p-8 text-center text-sm font-bold text-slate-500">Chưa có bài làm hay đề giao nào để thống kê.</div>';
-            const list = cmSortedAssignments(cls);
-            if (!cmStatsAssignId || !list.some(a => a.id === cmStatsAssignId)) cmStatsAssignId = list[0].id;
-            const a = list.find(x => x.id === cmStatsAssignId);
+            const idx = _cmGetClassIndex(cls);
+            const rawList = idx ? idx.assignments.slice() : cmSortedAssignments(cls);
+            if (!rawList.length) return '<div class="cm-card p-8 text-center text-sm font-bold text-slate-500">Chưa có bài làm hay đề giao nào để thống kê.</div>';
+
+            // Chapter list synced with Bảng điểm via cmSharedChapter
+            const chapMap = {};
+            const chapOrder = [];
+            rawList.forEach(a => {
+                const ch = (idx && idx.asgMeta[String(a.id)]) ? idx.asgMeta[String(a.id)].chapter : _cmChapterOfTopic(cmTopicOf(a));
+                if (!chapMap[ch]) { chapMap[ch] = 0; chapOrder.push(ch); }
+                chapMap[ch]++;
+            });
+            const chList = [{ name: 'all', label: 'Tất cả', count: rawList.length }].concat(chapOrder.map(ch => ({ name: ch, label: ch, count: chapMap[ch] })));
+
+            const filteredList = _cmFilterAssignments(rawList, {
+                chapter: cmSharedChapter,
+                query: cmStatsSearch,
+                hasSub: cmStatsOnlySub,
+                hideDeleted: false,
+                sortBy: cmStatsSort,
+                idx: idx
+            });
+            const pickList = filteredList.length ? filteredList : rawList;
+            if (!cmStatsAssignId || !pickList.some(a => String(a.id) === String(cmStatsAssignId))) {
+                cmStatsAssignId = pickList[0].id;
+            }
+            const a = pickList.find(x => String(x.id) === String(cmStatsAssignId)) || pickList[0];
             _cmEnsureWrongCtx(cls.id, a.id);
 
-            const rows = cls.students.map(s => ({ s, b: cmBestResult(cls, s, a) }));
+            // Recent quick-switch pills (max 4)
+            const recentIds = _cmGetRecentStats(cls.id);
+            const recentHtml = recentIds.length ? `<div class="flex flex-wrap items-center gap-1.5 mt-2">
+                <span class="text-[11px] font-extrabold text-slate-400 uppercase">Vừa xem:</span>
+                ${recentIds.map(rid => {
+                    const ra = rawList.find(x => String(x.id) === String(rid));
+                    if (!ra) return '';
+                    return `<button type="button" class="cm2-recent-pill ${!cmStatsChapterMode && String(ra.id) === String(a.id) ? 'on' : ''}" onclick="cmStatsPickExam('${_escHtml(String(ra.id).replace(/'/g, "\'"))}')">${_escHtml(cmTopicTitle(ra).slice(0, 28))}</button>`;
+                }).join('')}
+            </div>` : '';
+
+            // Smart 0-bandwidth Exam Picker Card
+            const pickerHtml = `<div class="cm-card p-3 mb-3">
+                <div class="cm2-ch-bar mb-2">
+                    <span class="text-xs font-extrabold text-slate-500 uppercase mr-1 shrink-0">Chương:</span>
+                    ${chList.map(c => `<button type="button" class="cm2-ch-chip ${cmSharedChapter === c.name ? 'on' : ''}" onclick="cmStatsSetChapter('${_escHtml(c.name.replace(/'/g, "\'"))}')">${_escHtml(c.label)} <span class="cm2-ch-cnt">${c.count}</span></button>`).join('')}
+                </div>
+                <div class="flex flex-wrap items-center gap-2">
+                    <input id="cm-stats-search" type="text" class="cm-inp" style="font-size:12.5px;padding:5px 10px;min-width:170px;flex:1;max-width:260px" placeholder="🔍 Tìm đề (không dấu)..." value="${_escHtml(cmStatsSearch)}" oninput="cmStatsSetSearch(this.value)">
+                    <select class="cm-inp cursor-pointer" style="font-size:12.5px;padding:5px 8px;max-width:280px" onchange="cmStatsPickExam(this.value)">
+                        ${pickList.map(x => {
+                            const sub = idx ? (idx.submitCountByAid[String(x.id)] || 0) : 0;
+                            const av = idx && idx.avgByAid[String(x.id)] != null ? cmFmt(idx.avgByAid[String(x.id)]) : '—';
+                            return `<option value="${_escHtml(x.id)}" ${!cmStatsChapterMode && String(x.id) === String(a.id) ? 'selected' : ''}>${_escHtml(cmTopicTitle(x))} (${sub} bài • TB ${av})</option>`;
+                        }).join('')}
+                    </select>
+                    <button type="button" class="cm-btn ${cmStatsOnlySub ? 'bg-teal-600 text-white border-teal-600' : 'bg-white text-slate-600 border-slate-300'}" style="font-size:12px;padding:5px 10px" onclick="cmStatsToggleOnlySub()">${cmStatsOnlySub ? '✓ ' : ''}Có bài nộp</button>
+                    <select class="cm-inp cursor-pointer" style="font-size:12px;padding:4px 8px" onchange="cmStatsSetSort(this.value)">
+                        <option value="newest" ${cmStatsSort === 'newest' ? 'selected' : ''}>Mới nhất</option>
+                        <option value="avg_asc" ${cmStatsSort === 'avg_asc' ? 'selected' : ''}>TB thấp nhất</option>
+                        <option value="subs_desc" ${cmStatsSort === 'subs_desc' ? 'selected' : ''}>Nhiều bài nhất</option>
+                    </select>
+                    <button type="button" class="cm-btn ${cmStatsChapterMode ? 'bg-indigo-600 text-white border-indigo-600' : 'bg-white text-indigo-700 border-indigo-300'}" style="font-size:12px;padding:5px 10px" onclick="cmStatsToggleChapterMode()">${cmStatsChapterMode ? '✓ Đang gộp cả chương' : '∑ Gộp cả chương'}</button>
+                </div>
+                ${recentHtml}
+            </div>`;
+
+            // Analyze wrong questions (single exam OR whole chapter aggregated)
+            const wa = cmStatsChapterMode
+                ? _cmAggregateChapterWrong(cls, filteredList.length ? filteredList : rawList)
+                : cmAnalyzeWrongQuestions(cls, a);
+            const tObjCur = cmTopicOf(a);
+            _cmLastWrongItems = {};
+            (wa.items || []).forEach(it => {
+                it._srcTopic = it._srcTopic || tObjCur || null;
+                _cmLastWrongItems[it.key] = it;
+            });
+
+            // Filter by Part I / II / III
+            const shownItems = (wa.items || []).filter(it => {
+                if (cmStatsPartFilter === 'all') return true;
+                const p = String(it.part || '').toUpperCase();
+                if (cmStatsPartFilter === 'I') return p.indexOf('I') >= 0 && p.indexOf('II') < 0 && p.indexOf('III') < 0;
+                if (cmStatsPartFilter === 'II') return p.indexOf('II') >= 0 && p.indexOf('III') < 0;
+                if (cmStatsPartFilter === 'III') return p.indexOf('III') >= 0;
+                return true;
+            });
+
+            const basket = _cmGetBasket(cls.id);
+            const basketCount = Object.keys(basket).length;
+
+            // KPIs for selected exam
+            const rows = cls.students.map(s => {
+                const key = String(a.id) + '::' + s.id;
+                return { s, b: idx ? (idx.bestMap[key] || null) : cmBestResult(cls, s, a) };
+            });
             const done = rows.filter(x => x.b);
             const scored = done.filter(x => x.b.val !== null).map(x => x.b.val);
             const avg = scored.length ? scored.reduce((p, c) => p + c, 0) / scored.length : null;
+            const kpiHtml = `<div class="cm2-kpi-row mb-3">
+                <div class="cm2-kpi-card"><div class="cm2-kpi-label">${cmStatsChapterMode ? 'Số đề gộp' : 'Đã nộp'}</div><div class="cm2-kpi-val cm2-num text-teal-700">${cmStatsChapterMode ? (filteredList.length || rawList.length) : `${done.length}/${cls.students.length}`}</div></div>
+                <div class="cm2-kpi-card"><div class="cm2-kpi-label">Điểm TB</div><div class="cm2-kpi-val cm2-num text-indigo-700">${cmFmt(avg)}</div></div>
+                <div class="cm2-kpi-card"><div class="cm2-kpi-label">Cao nhất</div><div class="cm2-kpi-val cm2-num text-emerald-700">${cmFmt(scored.length ? Math.max(...scored) : null)}</div></div>
+                <div class="cm2-kpi-card"><div class="cm2-kpi-label">Câu sai ≥ 50%</div><div class="cm2-kpi-val cm2-num text-rose-600">${(wa.items || []).filter(it => (it.wrongRate || 0) >= 50).length}</div></div>
+            </div>`;
+
+            // Phổ điểm, Top 5 & Chưa nộp (bảo toàn 100% tính năng hồi quy khi xem 1 đề)
             const dist = [
                 ['Giỏi (≥ 8)', scored.filter(v => v >= 8).length, '#16a34a'],
                 ['Khá (6,5 – < 8)', scored.filter(v => v >= 6.5 && v < 8).length, '#0284c7'],
@@ -17590,75 +18405,77 @@ const COLS = 24;
                 ['Yếu (< 5)', scored.filter(v => v < 5).length, '#dc2626']
             ];
             const maxD = Math.max(1, ...dist.map(d => d[1]));
-            const bars = dist.map(d => `<div class="flex items-center gap-2 mb-1.5"><div class="text-xs font-black text-slate-600" style="width:150px">${d[0]}</div><div class="flex-1 bg-slate-100 rounded-full h-5 overflow-hidden"><div style="width:${d[1] / maxD * 100}%;background:${d[2]};height:100%;min-width:${d[1] ? 6 : 0}px"></div></div><div class="text-sm font-black w-8 text-right">${d[1]}</div></div>`).join('');
+            const bars = dist.map(d => `<div class="flex items-center gap-2 mb-1.5"><div class="text-xs font-bold text-slate-600" style="width:140px">${d[0]}</div><div class="flex-1 bg-slate-100 rounded-full h-4 overflow-hidden"><div style="width:${d[1] / maxD * 100}%;background:${d[2]};height:100%;min-width:${d[1] ? 6 : 0}px"></div></div><div class="text-xs font-black cm2-num w-7 text-right">${d[1]}</div></div>`).join('');
             const missing = rows.filter(x => !x.b).map(x => x.s.name);
             const top = done.filter(x => x.b.val !== null).sort((p, q) => q.b.val - p.b.val).slice(0, 5);
-            const selOpts = list.map(x => `<option value="${x.id}" ${x.id === a.id ? 'selected' : ''}>${_escHtml(cmTopicTitle(x))}</option>`).join('');
+            const distPanelHtml = !cmStatsChapterMode ? `<div class="grid grid-cols-1 lg:grid-cols-2 gap-3 mb-3">
+                <div class="cm-card p-3.5"><div class="text-xs font-black text-teal-800 uppercase mb-2.5">Phổ điểm</div>${bars}
+                    <div class="text-xs font-black text-teal-800 uppercase mt-3 mb-1.5">🏆 Điểm cao nhất</div>
+                    ${top.length ? top.map((x, i) => `<div class="text-xs font-bold flex justify-between border-b border-slate-100 py-1"><span>${i + 1}. ${_escHtml(x.s.name)}</span><span class="cm-chip cm2-num ${cmScoreColor(x.b.val)}">${cmFmt(x.b.val)}</span></div>`).join('') : '<div class="text-xs font-bold text-slate-400">Chưa có bài nộp.</div>'}
+                </div>
+                <div class="cm-card p-3.5"><div class="flex items-center justify-between gap-2 mb-2"><div class="text-xs font-black text-rose-600 uppercase">Chưa nộp (${missing.length})</div>
+                    ${missing.length ? `<button type="button" class="cm-btn bg-amber-50 text-amber-700 border-amber-300" style="font-size:11.5px;padding:3px 9px" onclick="cmCopyReminder()">📋 Sao chép lời nhắc</button>` : ''}</div>
+                    ${missing.length ? `<div class="flex flex-wrap gap-1.5">${missing.map(n => `<span class="cm-chip bg-rose-50 text-rose-600" style="font-size:12px">${_escHtml(n)}</span>`).join('')}</div>` : '<div class="text-xs font-black text-emerald-700">🎉 Cả lớp đã nộp bài!</div>'}
+                </div>
+            </div>` : '';
 
-            // [MT-101b] Bảng duy nhất: Câu sai nhiều nhất & Tạo đề sửa lỗi 1 chạm
-            const wa = cmAnalyzeWrongQuestions(cls, a);
-            const selCount = Object.keys(cmWrongSel).filter(k => cmWrongSel[k]).length;
-            const noDetNote = wa.noDetailN > 0
-                ? `<div class="text-xs font-bold text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 mb-3">ℹ Có ${wa.noDetailN} bài cũ (hoặc buổi Chơi trực tiếp trước đây) chưa lưu chi tiết từng câu, không tính vào tỉ lệ sai.</div>`
-                : '';
-            const wrongRowsHtml = wa.items.map(it => {
-                const chk = Boolean(cmWrongSel[it.key]);
-                const exp = Boolean(cmWrongExpanded[it.key]);
-                const rateCls = it.wrongRate >= 50 ? 'bg-red-100 text-red-700' : it.wrongRate >= 30 ? 'bg-amber-100 text-amber-800' : 'bg-slate-100 text-slate-600';
+            const wrongRowsHtml = shownItems.map(it => {
+                const norm = _cmQNorm((it.sampleQ && it.sampleQ.text) || it.preview || '');
+                const inBasket = Boolean(basket[norm]);
+                const rate = Number(it.wrongRate) || 0;
+                const heatColor = rate >= 60 ? '#e11d48' : rate >= 35 ? '#d97706' : '#0d9488';
                 const detailTxt = it.type === 'tf'
                     ? (it.tfSummary ? _escHtml(it.tfSummary) : '<span class="text-slate-400">—</span>')
                     : (it.topDistractor ? _escHtml(it.topDistractor) : '<span class="text-slate-400">—</span>');
-                const safeKey = _escHtml(it.key.replace(/'/g, "\\'"));
-                const stuCell = it.wrongStudents.length
-                    ? `<button type="button" class="text-xs font-bold text-indigo-700 hover:underline cursor-pointer" onclick="cmWrongToggleStudents('${safeKey}')">${it.wrongStudents.length} HS ${exp ? '▴' : '▾'}</button>${exp ? `<div class="mt-1 flex flex-wrap gap-1">${it.wrongStudents.map(n => `<span class="cm-chip bg-red-50 text-red-600" style="font-size:11px;padding:1px 6px">${_escHtml(n)}</span>`).join('')}</div>` : ''}`
-                    : '<span class="text-xs text-slate-400">0</span>';
+                const safeKey = _escHtml(String(it.key).replace(/'/g, "\'"));
                 return `<tr>
-                    <td class="text-center"><input type="checkbox" class="cursor-pointer" ${chk ? 'checked' : ''} onchange="cmWrongPickToggle('${safeKey}', this.checked)"></td>
-                    <td class="whitespace-nowrap text-xs font-black text-slate-700">Câu ${it.orderNum}<div class="text-[10px] font-bold text-slate-400">${_escHtml(it.part)}</div></td>
-                    <td class="text-xs font-semibold text-slate-700" style="min-width:200px;max-width:340px">${_escHtml(it.preview)}</td>
-                    <td class="text-center whitespace-nowrap"><span class="cm-chip ${rateCls}">${it.wrongCount}/${it.seenCount || wa.validN} (${it.wrongRate}%)</span>${it.blankCount ? `<div class="text-[10px] font-bold text-slate-400 mt-0.5">Bỏ trống: ${it.blankCount}</div>` : ''}</td>
-                    <td class="text-xs font-bold text-slate-600" style="min-width:150px">${detailTxt}</td>
-                    <td class="text-center">${stuCell}</td>
+                    <td class="text-center"><input type="checkbox" class="cursor-pointer" ${inBasket ? 'checked' : ''} onchange="cmBasketToggle('${safeKey}', this.checked)"></td>
+                    <td class="whitespace-nowrap text-xs font-black text-slate-700">Câu ${it.orderNum || '—'}<div class="text-[10px] font-bold text-slate-400">${_escHtml(it.part || '')}</div></td>
+                    <td class="text-xs font-semibold text-slate-800 cursor-pointer hover:text-teal-700" style="min-width:210px;max-width:340px" onclick="cmOpenWrongQDrawer('${safeKey}')" title="Bấm xem chi tiết câu hỏi & học sinh sai">${_escHtml(it.preview || '')}</td>
+                    <td class="text-center whitespace-nowrap" style="min-width:125px">
+                        <div class="cm2-heat-row">
+                            <span class="cm2-heat-track"><span class="cm2-heat-fill" style="width:${Math.min(100, rate)}%;background:${heatColor}"></span></span>
+                            <span class="cm2-num font-black text-xs" style="color:${heatColor}">${rate}%</span>
+                        </div>
+                        <div class="text-[10px] text-slate-400 font-bold cm2-num">${it.wrongCount || 0}/${it.seenCount || wa.validN} bài</div>
+                    </td>
+                    <td class="text-xs font-bold text-slate-600" style="min-width:130px">${detailTxt}</td>
+                    <td class="text-center"><button type="button" class="cm-btn bg-slate-50 text-slate-700 border-slate-200" style="font-size:11.5px;padding:3px 9px" onclick="cmOpenWrongQDrawer('${safeKey}')">${(it.wrongStudents || []).length} HS →</button></td>
                 </tr>`;
             }).join('');
 
-            const wrongCardHtml = `<div class="cm-card p-4 mt-4">
+            const basketBar = basketCount > 0 ? `<div class="cm2-basket-bar">
+                <div class="text-xs font-extrabold text-slate-800">🧺 Giỏ câu sai (Lớp ${_escHtml(cls.name)}): <span class="text-teal-700 cm2-num">${basketCount}</span> câu đã chọn (đã khử trùng)</div>
+                <div class="flex gap-2">
+                    <button type="button" class="cm-btn bg-white text-slate-600 border-slate-300" style="font-size:12px;padding:5px 10px" onclick="cmBasketQuick('clear')">Xóa giỏ</button>
+                    <button type="button" class="cm-btn bg-teal-600 text-white border-teal-600" style="font-size:12px;padding:5px 12px" onclick="cmOpenRemedialStudio()">✨ Tạo đề củng cố (${basketCount})</button>
+                </div>
+            </div>` : '';
+
+            const partBtns = [['all', 'Tất cả'], ['I', 'Phần I'], ['II', 'Phần II'], ['III', 'Phần III']].map(([k, lbl]) =>
+                `<button type="button" class="cm2-ch-chip ${cmStatsPartFilter === k ? 'on' : ''}" onclick="cmStatsSetPart('${k}')">${lbl}</button>`
+            ).join('');
+
+            const wrongCardHtml = `<div class="cm-card p-4 mt-3">
                 <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
-                    <div>
-                        <div class="text-sm font-black text-teal-800 uppercase">Câu sai nhiều nhất &amp; Tạo đề sửa lỗi</div>
-                        <div class="text-xs font-bold text-slate-500">Tính trên ${wa.validN} bài có chi tiết (mỗi học sinh 1 bài đại diện theo chế độ điểm đang chọn)</div>
-                    </div>
+                    <div class="flex flex-wrap items-center gap-1.5">${partBtns}</div>
                     <div class="flex flex-wrap items-center gap-1.5">
-                        <button type="button" class="cm-btn bg-white text-slate-700 border-slate-300" style="font-size:12px;padding:5px 10px" onclick="cmWrongPickQuick('ge50')">Sai ≥ 50%</button>
-                        <button type="button" class="cm-btn bg-white text-slate-700 border-slate-300" style="font-size:12px;padding:5px 10px" onclick="cmWrongPickQuick('top5')">Top 5 sai nhất</button>
-                        <button type="button" class="cm-btn bg-white text-slate-600 border-slate-300" style="font-size:12px;padding:5px 10px" onclick="cmWrongPickQuick('none')">Bỏ chọn</button>
-                        <button type="button" class="cm-btn bg-teal-600 text-white border-teal-600" style="font-size:12px;padding:6px 12px" onclick="cmCreateRemedialTopic('${_escHtml(String(cls.id).replace(/'/g, "\\'"))}','${_escHtml(String(a.id).replace(/'/g, "\\'"))}')">✨ Tạo đề sửa lỗi (${selCount} câu)</button>
+                        <button type="button" class="cm-btn bg-white text-slate-700 border-slate-300" style="font-size:12px;padding:4px 9px" onclick="cmBasketQuick('ge50')">+ Sai ≥ 50%</button>
+                        <button type="button" class="cm-btn bg-white text-slate-700 border-slate-300" style="font-size:12px;padding:4px 9px" onclick="cmBasketQuick('top5')">+ Top 5</button>
+                        <button type="button" class="cm-btn bg-teal-600 text-white border-teal-600" style="font-size:12px;padding:5px 12px" onclick="cmOpenRemedialStudio()">✨ Mở Studio (${basketCount})</button>
                     </div>
                 </div>
-                ${noDetNote}
-                ${wa.items.length ? `<div class="overflow-x-auto"><table class="cm-table"><thead><tr><th class="text-center" style="width:36px">Chọn</th><th>Câu / Phần</th><th>Nội dung tóm tắt</th><th class="text-center">Sai / Tổng (%)</th><th>Nhiễu / Ý sai (a–d)</th><th class="text-center">HS sai</th></tr></thead><tbody>${wrongRowsHtml}</tbody></table></div>` : `<div class="text-sm font-bold text-slate-400 text-center py-4">${wa.validN ? 'Không có dữ liệu câu hỏi trắc nghiệm / đúng-sai / trả lời ngắn để phân tích.' : 'Chưa có bài làm nào lưu chi tiết từng câu cho đề này.'}</div>`}
+                ${shownItems.length ? `<div class="overflow-x-auto"><table class="cm-table"><thead><tr><th class="text-center" style="width:40px">Giỏ</th><th>Câu / Phần</th><th>Nội dung (bấm để xem chi tiết)</th><th class="text-center">Tỷ lệ sai</th><th>Nhiễu / Ý sai (a–d)</th><th class="text-center">HS sai</th></tr></thead><tbody class="cm2-katex-area">${wrongRowsHtml}</tbody></table></div>` : `<div class="text-sm font-bold text-slate-400 text-center py-6">Không có dữ liệu câu sai khớp bộ lọc hiện tại.</div>`}
             </div>`;
 
-            return `<div class="flex flex-wrap items-center gap-2 mb-4"><label class="text-xs font-black text-slate-600 uppercase">Chọn đề:</label>
-                    <select class="cm-inp cursor-pointer" onchange="cmStatsFor(this.value)">${selOpts}</select>
-                    ${a.dueAt ? `<span class="cm-chip ${Date.now() > a.dueAt ? 'bg-red-100 text-red-700' : 'bg-green-100 text-green-800'}">Hạn nộp: ${cmFmtDate(a.dueAt)}</span>` : ''}</div>
-                <div class="grid grid-cols-2 md:grid-cols-4 gap-3 mb-4">
-                    <div class="cm-card p-3 text-center"><div class="text-[11px] font-black text-slate-500 uppercase">Đã nộp</div><div class="text-2xl font-black text-teal-700">${done.length}/${cls.students.length}</div></div>
-                    <div class="cm-card p-3 text-center"><div class="text-[11px] font-black text-slate-500 uppercase">Điểm TB</div><div class="text-2xl font-black text-indigo-700">${cmFmt(avg)}</div></div>
-                    <div class="cm-card p-3 text-center"><div class="text-[11px] font-black text-slate-500 uppercase">Cao nhất</div><div class="text-2xl font-black text-green-700">${cmFmt(scored.length ? Math.max(...scored) : null)}</div></div>
-                    <div class="cm-card p-3 text-center"><div class="text-[11px] font-black text-slate-500 uppercase">Thấp nhất</div><div class="text-2xl font-black text-red-600">${cmFmt(scored.length ? Math.min(...scored) : null)}</div></div>
-                </div>
-                <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                    <div class="cm-card p-4"><div class="text-sm font-black text-teal-800 uppercase mb-3">Phổ điểm</div>${bars}
-                        <div class="text-sm font-black text-teal-800 uppercase mt-4 mb-2">🏆 Điểm cao nhất</div>
-                        ${top.length ? top.map((x, i) => `<div class="text-sm font-bold flex justify-between border-b border-slate-100 py-1"><span>${i + 1}. ${_escHtml(x.s.name)}</span><span class="cm-chip ${cmScoreColor(x.b.val)}">${cmFmt(x.b.val)}</span></div>`).join('') : '<div class="text-sm font-bold text-slate-400">Chưa có bài nộp.</div>'}
-                    </div>
-                    <div class="cm-card p-4"><div class="flex items-center justify-between gap-2 mb-2"><div class="text-sm font-black text-red-600 uppercase">Chưa nộp (${missing.length})</div>
-                        ${missing.length ? `<button type="button" class="cm-btn bg-amber-50 text-amber-700 border-amber-300" onclick="cmCopyReminder()">📋 Sao chép lời nhắc</button>` : ''}</div>
-                        ${missing.length ? `<div class="flex flex-wrap gap-1.5">${missing.map(n => `<span class="cm-chip bg-red-50 text-red-600" style="font-size:13px">${_escHtml(n)}</span>`).join('')}</div>` : '<div class="text-sm font-black text-green-700">🎉 Cả lớp đã nộp bài!</div>'}
-                    </div>
-                </div>${wrongCardHtml}`;
+            setTimeout(() => {
+                const area = document.querySelector('#cm-body .cm2-katex-area');
+                if (area) _cmRunKatexSafe(area);
+            }, 0);
+
+            return `${pickerHtml}${kpiHtml}${distPanelHtml}${basketBar}${wrongCardHtml}`;
         }
+
         function cmCopyReminder() {
             const cls = cmGetClass(cmClassId); if (!cls) return;
             const a = cmEffectiveAssignments(cls).find(x => x.id === cmStatsAssignId); if (!a) return;
