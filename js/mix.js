@@ -1461,8 +1461,8 @@
     }
     var CHEM_ARROW_RE = /(?:\u21CC|\u21C4|\u2192|\u27F6|\u21CB|\\xrightleftharpoons|\\rightleftharpoons|\\xrightarrow|\\longrightarrow|\\rightarrow|<=>)/;
     function hasChemSide(part) {
-        var p = String(part || '').replace(/<[^>]+>/g, '').replace(/\$|\\mathrm\{|\\text\{|\\ce\{|\}/g, ' ').trim();
-        return /[A-Z][a-z]?(?:\d|\(|\^|\+|-)/.test(p) || /\b(?:H2O|CO2|SO2|NO2|NH3|HCl|NaOH|KOH|O2|H2|N2|Cl2)\b/.test(p);
+        var p = String(part || '').replace(/<[^>]+>/g, '').replace(/\$|\\mathrm\{|\\text\{|\\ce\{|\}/g, '').trim();
+        return /[A-Z][a-z]?(?:_|\d|\(|\^|\+|-)/.test(p) || /\b(?:H2O|CO2|SO2|NO2|NH3|HCl|NaOH|KOH|O2|H2|N2|Cl2)\b/.test(p);
     }
     function measureApproxTw(s) {
         var plain = String(s || '')
@@ -1578,7 +1578,7 @@
                         var basePo = Object.assign({}, po, !first ? { pageBreakBefore: false } : {});
                         if (chemSplit.prefix) {
                             var preXml = (first ? (labelRuns || '') : '') + inlineXml(doc, lockChemStates(chemSplit.prefix), fLine);
-                            pushP(preXml, vbaParaOpts(doc, preXml, Object.assign({}, basePo, { keepNext: true, after: 40 }, li > 0 ? { before: 0 } : {}, stmt ? { left: STMT_IND } : {})));
+                            pushP(preXml, vbaParaOpts(doc, preXml, Object.assign({}, basePo, { keepNext: true, after: 40 }, li > 0 ? { before: 0 } : {}, stmt ? { firstLine: STMT_IND, left: 0 } : {})));
                             first = false;
                         }
                         var eqInner = chemSplit.eqLines.map(function (el) { return inlineXml(doc, el, fLine); }).join('<w:r><w:br/></w:r>');
@@ -1594,7 +1594,7 @@
                     var lnLocked = imgOnly ? lnOut : lockChemStates(lnOut);
                     var pInner = (first ? (labelRuns || '') : '') + inlineXml(doc, lnLocked, fLine);
                     var isCenteredChemBr = (pInner.indexOf('<w:br/>') !== -1 && po && po.jc === 'center');
-                    pushP(pInner, vbaParaOpts(doc, pInner, Object.assign({}, po, { keepNext: false }, !first ? { pageBreakBefore: false } : {}, li > 0 ? { before: 0 } : {}, stmt ? { left: STMT_IND } : {}, jcTxt ? { jc: jcTxt, left: 0 } : {}, imgOnly ? { jc: jcImg, left: 0 } : {}, (pInner.indexOf('<w:br/>') !== -1 && !isCenteredChemBr) ? { jc: 'left' } : {})));
+                    pushP(pInner, vbaParaOpts(doc, pInner, Object.assign({}, po, { keepNext: false }, !first ? { pageBreakBefore: false } : {}, li > 0 ? { before: 0 } : {}, stmt ? { firstLine: STMT_IND, left: 0 } : {}, jcTxt ? { jc: jcTxt, left: 0 } : {}, imgOnly ? { jc: jcImg, left: 0 } : {}, (pInner.indexOf('<w:br/>') !== -1 && !isCenteredChemBr) ? { jc: 'left' } : {})));
                     first = false;
                 });
             }
@@ -1806,11 +1806,13 @@
         }
         return out;
     }
+    var DEFAULT_HEADER_NOTE = 'Cho biết nguyên tử khối của các nguyên tố:\nH = 1; C = 12; N = 14; O = 16; Na = 23; Mg = 24; Al = 27; P = 31; S = 32; Cl = 35,5; K = 39; Ca = 40; Cr = 52; Fe = 56; Cu = 64; Zn = 65; Br = 80; Ag = 108; Ba = 137.\n(Các thể tích khí đều đo ở điều kiện chuẩn 25 °C, 1 bar nếu không có ghi chú khác)';
     function infoCfg(cfg) {
         return {
             sgd: String(cfg.sgd || '').trim().toUpperCase(), school: String(cfg.school || '').trim().toUpperCase(), exam: String(cfg.exam || '').trim().toUpperCase(),
             subject: String(cfg.subject || '').trim(), grade: String(cfg.grade || '').trim(), year: String(cfg.year || '').trim(), time: String(cfg.time || '').trim(),
-            note: String(cfg.note || '').trim()
+            noteOn: cfg.noteOn !== false,
+            note: String(cfg.note != null ? cfg.note : DEFAULT_HEADER_NOTE).trim()
         };
     }
     function headerBlock(doc, cfg, ver, total, withAns) {
@@ -1838,28 +1840,39 @@
         var out = [];
         if (withAns) out.push(P(C.textRun('ĐỀ CÓ ĐÁP ÁN – DÀNH CHO GIÁO VIÊN (KHÔNG PHÁT CHO HỌC SINH)', { b: true, color: 'C00000' }), { jc: 'center', after: 60 }));
         out.push(hdrTbl);
-        // [MT-118] Khối thí sinh & ô đóng khung Mã đề chuẩn De_0403.docx
-        var wCode = 1950, wInfo = TEXT_W - wCode;
+        // [MT-118b] Bảng phẳng 3 cột chuẩn OOXML (không lồng bảng, 0 lỗi unreadable content)
+        var wCode = 1850, wGap = 250, wInfo = TEXT_W - wCode - wGap;
         var boxBd = ['top', 'left', 'bottom', 'right'].map(function (s) { return '<w:' + s + ' w:val="single" w:sz="6" w:space="0" w:color="000000"/>'; }).join('');
-        var codeBox = ver.code
-            ? '<w:tbl><w:tblPr><w:tblW w:w="' + (wCode - 120) + '" w:type="dxa"/><w:jc w:val="right"/><w:tblLayout w:type="fixed"/></w:tblPr>' +
-              '<w:tblGrid><w:gridCol w:w="' + (wCode - 120) + '"/></w:tblGrid>' +
-              '<w:tr><w:tc><w:tcPr><w:tcW w:w="' + (wCode - 120) + '" w:type="dxa"/><w:tcBorders>' + boxBd + '</w:tcBorders><w:vAlign w:val="center"/></w:tcPr>' +
-              P(C.textRun('Mã đề ' + ver.code, { b: true, sz: 24, color: '000000' }), { jc: 'center', before: 50, after: 50 }) +
-              '</w:tc></w:tr></w:tbl>'
-            : P('', { before: 0, after: 0 });
-        var infoCell = P(C.textRun('Họ, tên thí sinh: ', { b: true, color: '000000' }) + C.textRun('.'.repeat(46), { color: '000000' }), { jc: 'left', before: 60, after: 20 }) +
+        var noBd = ['top', 'left', 'bottom', 'right'].map(function (s) { return '<w:' + s + ' w:val="none" w:sz="0" w:space="0" w:color="auto"/>'; }).join('');
+        var infoCell = P(C.textRun('Họ, tên thí sinh: ', { b: true, color: '000000' }) + C.textRun('.'.repeat(46), { color: '000000' }), { jc: 'left', before: 40, after: 20 }) +
             P(C.textRun('Số báo danh: ', { b: true, color: '000000' }) + C.textRun('.'.repeat(32), { color: '000000' }), { jc: 'left', before: 0, after: 40 });
+        var codeCellInner = ver.code
+            ? P(C.textRun('Mã đề ' + ver.code, { b: true, sz: 24, color: '000000' }), { jc: 'center', before: 60, after: 60 })
+            : P('', { before: 0, after: 0 });
         var candTbl = '<w:tbl><w:tblPr><w:tblW w:w="' + TEXT_W + '" w:type="dxa"/><w:jc w:val="center"/><w:tblLayout w:type="fixed"/>' +
-            '<w:tblCellMar><w:top w:w="60" w:type="dxa"/><w:left w:w="0" w:type="dxa"/><w:bottom w:w="20" w:type="dxa"/><w:right w:w="0" w:type="dxa"/></w:tblCellMar></w:tblPr>' +
-            '<w:tblGrid><w:gridCol w:w="' + wInfo + '"/><w:gridCol w:w="' + wCode + '"/></w:tblGrid>' +
+            '<w:tblCellMar><w:top w:w="40" w:type="dxa"/><w:left w:w="0" w:type="dxa"/><w:bottom w:w="20" w:type="dxa"/><w:right w:w="0" w:type="dxa"/></w:tblCellMar></w:tblPr>' +
+            '<w:tblGrid><w:gridCol w:w="' + wInfo + '"/><w:gridCol w:w="' + wGap + '"/><w:gridCol w:w="' + wCode + '"/></w:tblGrid>' +
             '<w:tr><w:trPr><w:cantSplit/></w:trPr>' +
-            '<w:tc><w:tcPr><w:tcW w:w="' + wInfo + '" w:type="dxa"/><w:vAlign w:val="center"/></w:tcPr>' + infoCell + '</w:tc>' +
-            '<w:tc><w:tcPr><w:tcW w:w="' + wCode + '" w:type="dxa"/><w:vAlign w:val="center"/></w:tcPr>' + codeBox + '</w:tc>' +
+            '<w:tc><w:tcPr><w:tcW w:w="' + wInfo + '" w:type="dxa"/><w:tcBorders>' + noBd + '</w:tcBorders><w:vAlign w:val="center"/></w:tcPr>' + infoCell + '</w:tc>' +
+            '<w:tc><w:tcPr><w:tcW w:w="' + wGap + '" w:type="dxa"/><w:tcBorders>' + noBd + '</w:tcBorders></w:tcPr>' + P('', { before: 0, after: 0 }) + '</w:tc>' +
+            '<w:tc><w:tcPr><w:tcW w:w="' + wCode + '" w:type="dxa"/><w:tcBorders>' + (ver.code ? boxBd : noBd) + '</w:tcBorders><w:vAlign w:val="center"/></w:tcPr>' + codeCellInner + '</w:tc>' +
             '</w:tr></w:tbl>';
         out.push(candTbl);
-        if (I.note) {
-            out.push(P(inlineXml(doc, I.note, { i: true, sz: 22, color: '000000' }), { jc: 'both', before: 40, after: 60 }));
+        // [MT-118b] Ghi chú đầu đề chữ đứng chuẩn Ảnh 2 (dòng nguyên tử khối thụt đầu dòng 0,5 cm)
+        if (I.noteOn && I.note && !doc.en) {
+            var nLines = I.note.split(/\r?\n/).map(function (x) { return x.trim(); }).filter(Boolean);
+            nLines.forEach(function (nln, ni) {
+                var isFirst = (ni === 0), isLast = (ni === nLines.length - 1);
+                var isMiddleData = (!isFirst && !/^\(/.test(nln));
+                var pOpt = {
+                    jc: isMiddleData ? 'both' : 'left',
+                    before: isFirst ? 60 : 20,
+                    after: isLast ? 60 : 20,
+                    line: 260
+                };
+                if (isMiddleData) pOpt.firstLine = 283;
+                out.push(P(inlineXml(doc, nln, { color: '000000' }), pOpt));
+            });
         }
         return out;
     }
@@ -2438,7 +2451,7 @@ function enHeader(doc, cfg, ver, withAns, total) {
         });
         return pack(doc, title, title);
     }
-    window.__CODE93_DOC = { mixRomanFor: mixRomanFor, buildExamDocx: buildExamDocx, buildVbaStandardDocx: buildVbaStandardDocx, vbaPartHeader: vbaPartHeader, vbaPickCols: vbaPickCols, buildKeyDocx: buildKeyDocx, prepareImages: prepareImages, Doc: Doc, tableXml: tableXml, decodeTable: decodeTable, buildTNMakerQrPayloads: buildTNMakerQrPayloads, renderTNMakerQrPng: renderTNMakerQrPng };
+    window.__CODE93_DOC = { mixRomanFor: mixRomanFor, buildExamDocx: buildExamDocx, buildVbaStandardDocx: buildVbaStandardDocx, splitChemEquationLine: splitChemEquationLine, lockChemStates: lockChemStates, vbaPartHeader: vbaPartHeader, vbaPickCols: vbaPickCols, buildKeyDocx: buildKeyDocx, prepareImages: prepareImages, Doc: Doc, tableXml: tableXml, decodeTable: decodeTable, buildTNMakerQrPayloads: buildTNMakerQrPayloads, renderTNMakerQrPng: renderTNMakerQrPng };
 })();
 
 /* ============================================================
@@ -2450,7 +2463,8 @@ function enHeader(doc, cfg, ver, withAns, total) {
     var $ = C.$, esc = C.esc;
 
     var MIX = { src: [], fileName: '', versions: [], cfg: null, monTouched: false, active: false };
-    var DEFAULT_CFG = { fmt: 'mathtype', sgd: '', school: '', exam: '', subject: '', grade: '', year: '', time: '', note: '', mon: '', n: 4, codeMode: 'seq', startNum: 1, customCodes: '', mI: true, oI: true, mII: true, oII: true, mIII: true };
+    var DEFAULT_NOTE_STR = 'Cho biết nguyên tử khối của các nguyên tố:\nH = 1; C = 12; N = 14; O = 16; Na = 23; Mg = 24; Al = 27; P = 31; S = 32; Cl = 35,5; K = 39; Ca = 40; Cr = 52; Fe = 56; Cu = 64; Zn = 65; Br = 80; Ag = 108; Ba = 137.\n(Các thể tích khí đều đo ở điều kiện chuẩn 25 °C, 1 bar nếu không có ghi chú khác)';
+    var DEFAULT_CFG = { fmt: 'mathtype', sgd: '', school: '', exam: '', subject: '', grade: '', year: '', time: '', noteOn: true, note: DEFAULT_NOTE_STR, mon: '', n: 4, codeMode: 'seq', startNum: 1, customCodes: '', mI: true, oI: true, mII: true, oII: true, mIII: true };
 
     var fold = function (s) { return String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/gi, 'd').toLowerCase().trim(); };
     var pad2 = function (n) { return (n < 10 ? '0' : '') + n; };
@@ -2488,7 +2502,7 @@ function enHeader(doc, cfg, ver, withAns, total) {
         var stRaw = parseInt(g('mx-start'), 10);
         var defStart = (cm === 'even') ? 2 : 1;
         MIX.cfg = {
-            fmt: (g('mx-fmt') === 'omml' ? 'omml' : 'mathtype'), sgd: g('mx-sgd'), school: g('mx-school'), exam: g('mx-exam'), subject: g('mx-subject'), grade: g('mx-grade'), year: g('mx-year'), time: g('mx-time'), note: g('mx-note'),
+            fmt: (g('mx-fmt') === 'omml' ? 'omml' : 'mathtype'), sgd: g('mx-sgd'), school: g('mx-school'), exam: g('mx-exam'), subject: g('mx-subject'), grade: g('mx-grade'), year: g('mx-year'), time: g('mx-time'), noteOn: ($('mx-note-on') ? k('mx-note-on') : true), note: g('mx-note'),
             mon: String(g('mx-mon')).replace(/\D/g, '').slice(0, 2), n: isFinite(n) ? n : 1,
             codeMode: cm,
             startNum: isFinite(stRaw) ? Math.max(1, Math.min(99, stRaw)) : defStart,
@@ -2511,7 +2525,7 @@ function enHeader(doc, cfg, ver, withAns, total) {
         var cm = normCodeMode(c.codeMode);
         var st = parseInt(c.startNum, 10);
         if (!isFinite(st) || st < 1 || st > 99) st = (cm === 'even') ? 2 : 1;
-        set('mx-fmt', c.fmt === 'omml' ? 'omml' : 'mathtype'); set('mx-sgd', c.sgd); set('mx-school', c.school); set('mx-exam', c.exam); set('mx-subject', c.subject); set('mx-grade', c.grade); set('mx-year', c.year); set('mx-time', c.time); set('mx-note', c.note || '');
+        set('mx-fmt', c.fmt === 'omml' ? 'omml' : 'mathtype'); set('mx-sgd', c.sgd); set('mx-school', c.school); set('mx-exam', c.exam); set('mx-subject', c.subject); set('mx-grade', c.grade); set('mx-year', c.year); set('mx-time', c.time); chk('mx-note-on', c.noteOn !== false); set('mx-note', (c.note !== undefined && c.note !== '') ? c.note : (c.note === '' && c.noteOn === false ? '' : DEFAULT_NOTE_STR));
         set('mx-mon', c.mon); set('mx-n', c.n); set('mx-code-mode', cm); set('mx-start', st); set('mx-custom', c.customCodes || '');
         chk('mx-mI', c.mI); chk('mx-oI', c.oI); chk('mx-mII', c.mII); chk('mx-oII', c.oII); chk('mx-mIII', c.mIII); chk('mx-mIV', c.mIV);
         syncCodeModeUi({ codeMode: cm });
@@ -2795,7 +2809,7 @@ function enHeader(doc, cfg, ver, withAns, total) {
         '<div class="mx-f"><label>Lớp</label><input type="text" id="mx-grade" placeholder="VD: 12" oninput="CODE93Mix.onCfg()"></div>' +
         '<div class="mx-f"><label>Năm học</label><input type="text" id="mx-year" placeholder="VD: 2026 – 2027" oninput="CODE93Mix.onCfg()"></div>' +
         '<div class="mx-f"><label title="Thời gian làm bài (phút)">Thời gian làm bài (phút)</label><input type="text" id="mx-time" placeholder="VD: 50" oninput="CODE93Mix.onCfg()"></div>' +
-        '<div class="mx-f"><label title="Ghi chú đầu đề (tùy chọn)">Ghi chú đầu đề</label><input type="text" id="mx-note" placeholder="VD: Cho nguyên tử khối: H = 1; C = 12; O = 16..." oninput="CODE93Mix.onCfg()"></div>' +
+        '<div class="mx-f" style="grid-column:1/-1"><label class="mx-chk" style="margin:2px 0 4px;font-weight:700"><input type="checkbox" id="mx-note-on" checked onchange="CODE93Mix.onCfg()"> Ghi chú đầu đề (mặc định nguyên tử khối &amp; ĐKC)</label><textarea id="mx-note" rows="3" style="width:100%;padding:7px 9px;border:1.5px solid #cbd5e1;border-radius:8px;font-size:13px;line-height:1.45;font-family:inherit;resize:vertical" oninput="CODE93Mix.onCfg()"></textarea></div>' +
         '</div></div>' +
 
         '<div class="mx-card"><h3>3. Cấu hình trộn</h3>' +

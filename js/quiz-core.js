@@ -6396,12 +6396,29 @@ const COLS = 24;
                         var qKey = q._qKey;
                         var _qBlkStart = blocks.length;
                         var qPb = !withAns && !(partIdx === 0 && q._num === 1) && _mt99cResolvePageBreak(state.pageBreakMap, q);
+                        var _docApi = window.__CODE93_DOC || null;
+                        var _lockChem = (_docApi && typeof _docApi.lockChemStates === 'function') ? _docApi.lockChemStates : function (s) { return s; };
+                        var _splitChem = (_docApi && typeof _docApi.splitChemEquationLine === 'function') ? _docApi.splitChemEquationLine : null;
                         var stemLines = String(q.text || '').split(/\r?\n/);
                         stemLines.forEach(function (ln, li) {
                             var prefix = li === 0 ? '<span class="mt99c-q-label">Câu ' + q._num + ': </span>' : '';
                             var pbId = q.id != null ? String(q.id) : qKey;
                             var attrs = li === 0 ? (qPb ? { 'data-q-anchor': qKey, 'data-pb-id': pbId, 'data-page-break': '1' } : { 'data-q-anchor': qKey, 'data-pb-id': pbId }) : null;
-                            blocks.push(makeP(prefix + fmtHtml(ln), 'mt99c-p', qKey + '_stem_' + li, attrs));
+                            var cSp = _splitChem ? _splitChem(ln, null) : null;
+                            if (cSp) {
+                                if (cSp.prefix) {
+                                    blocks.push(makeP(prefix + fmtHtml(_lockChem(cSp.prefix)), 'mt99c-p', qKey + '_stem_' + li, attrs));
+                                    prefix = ''; attrs = null;
+                                }
+                                var eqHtml = cSp.eqLines.map(function (el) { return fmtHtml(el); }).join('<br>');
+                                var eqAttrs = Object.assign({ 'data-lf-skip': '1', style: 'text-align:center;text-indent:0;margin:3pt 0;' }, attrs || {});
+                                blocks.push(makeP(prefix + eqHtml, 'mt99c-p mt99c-chem-eq', '', eqAttrs));
+                                if (cSp.suffix) {
+                                    blocks.push(makeP(fmtHtml(_lockChem(cSp.suffix)), 'mt99c-p', '', { style: 'text-indent:0;' }));
+                                }
+                            } else {
+                                blocks.push(makeP(prefix + fmtHtml(_lockChem(ln)), 'mt99c-p', qKey + '_stem_' + li, attrs));
+                            }
                         });
                         if (q._vbaType === 'mc') {
                             var opts = q.opts || [];
@@ -6432,8 +6449,23 @@ const COLS = 24;
                                 var oLines = String(o || '').split(/\r?\n/);
                                 oLines.forEach(function (oln, li) {
                                     var lab = li === 0 ? ('abcd'[oi] + ') ') : '';
-                                    var txtHtml = (on ? '<span class="mt99c-u">' + lab + fmtHtml(oln) + '</span>' : (lab + fmtHtml(oln)));
-                                    blocks.push(makeP(txtHtml, 'mt99c-tf-line', qKey + '_tf_' + oi + '_' + li));
+                                    var cSpTf = _splitChem ? _splitChem(oln, null) : null;
+                                    if (cSpTf) {
+                                        if (cSpTf.prefix) {
+                                            var pH = lab + fmtHtml(_lockChem(cSpTf.prefix));
+                                            blocks.push(makeP(on ? '<span class="mt99c-u">' + pH + '</span>' : pH, 'mt99c-tf-line', qKey + '_tf_' + oi + '_' + li));
+                                            lab = '';
+                                        }
+                                        var eqTfH = lab + cSpTf.eqLines.map(function (el) { return fmtHtml(el); }).join('<br>');
+                                        blocks.push(makeP(on ? '<span class="mt99c-u">' + eqTfH + '</span>' : eqTfH, 'mt99c-tf-line mt99c-chem-eq', '', { 'data-lf-skip': '1', style: 'text-align:center;text-indent:0;margin:3pt 0;' }));
+                                        if (cSpTf.suffix) {
+                                            var sH = fmtHtml(_lockChem(cSpTf.suffix));
+                                            blocks.push(makeP(on ? '<span class="mt99c-u">' + sH + '</span>' : sH, 'mt99c-tf-line', '', { style: 'text-indent:0;' }));
+                                        }
+                                    } else {
+                                        var txtHtml = (on ? '<span class="mt99c-u">' + lab + fmtHtml(_lockChem(oln)) + '</span>' : (lab + fmtHtml(_lockChem(oln))));
+                                        blocks.push(makeP(txtHtml, 'mt99c-tf-line', qKey + '_tf_' + oi + '_' + li));
+                                    }
                                 });
                             });
                         } else if (q._vbaType === 'sa' && withAns) {
