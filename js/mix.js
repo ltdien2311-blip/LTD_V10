@@ -1480,49 +1480,132 @@
         var arM = CHEM_ARROW_RE.exec(s);
         if (!arM) return null;
         var arPos = arM.index;
-        // Tìm ranh giới câu dẫn (prefix) trước phương trình: dấu ':' hoặc '. ' gần nhất
+
+        // [MT-119c] Quét độ sâu ngoặc & trạng thái $...$ tại một vị trí bất kỳ (dùng cho cả prefix, arrow và suffix)
+        var scanState = function (str, upto) {
+            var pd = 0, inD = false;
+            for (var k = 0; k < upto; k++) {
+                var ch = str[k];
+                if (ch === '$' && (k === 0 || str[k - 1] !== '\\')) {
+                    if (str[k + 1] === '$') { k++; }
+                    inD = !inD;
+                } else if (!inD) {
+                    if (ch === '(') pd++;
+                    else if (ch === ')' && pd > 0) pd--;
+                }
+            }
+            return { pd: pd, inD: inD };
+        };
+
+        // [MT-119c] Hội đồng mục 3: Mũi tên nằm trong ngoặc đơn (...) giữa câu (VD: Câu 2d) -> giữ inline
+        var arSt = scanState(s, arPos);
+        if (arSt.pd > 0) return null;
+
+        // [MT-119c] Hội đồng mục 2: Chỉ nhận dấu ':' ngoài ngoặc và có khoảng trắng sau ':' (bỏ qua tỉ lệ 1:3)
         var prefix = '', body = s, suffix = '';
-        var colonIdx = s.lastIndexOf(':', arPos);
-        if (colonIdx >= 0 && colonIdx < arPos) {
+        var colonIdx = -1, pd = 0, inD = false;
+        for (var k = 0; k < arPos; k++) {
+            var ch = s[k];
+            if (ch === '$' && (k === 0 || s[k - 1] !== '\\')) {
+                if (s[k + 1] === '$') k++;
+                inD = !inD;
+            } else if (!inD) {
+                if (ch === '(') pd++;
+                else if (ch === ')' && pd > 0) pd--;
+                else if (ch === ':' && pd === 0 && /\s/.test(s[k + 1] || '')) colonIdx = k;
+            }
+        }
+        if (colonIdx >= 0) {
             prefix = s.slice(0, colonIdx + 1).trim();
             body = s.slice(colonIdx + 1).trim();
+        } else {
+            // [MT-119c] Không có ':' dẫn trước: nếu trước mũi tên có >= 3 từ văn xuôi tiếng Việt -> giữ inline
+            var beforeClean = s.slice(0, arPos).replace(/\$[^$]*\$/g, ' ').replace(/<[^>]+>/g, ' ').trim();
+            var proseWords = beforeClean.split(/\s+/).filter(function (w) {
+                var wc = w.replace(/^[^A-Za-zÀ-ỹ]+|[^A-Za-zÀ-ỹ]+$/g, '');
+                if (!wc || wc.length < 2) return false;
+                if (/[0-9^_+\-]/.test(w)) return false;
+                // Loại bỏ các ký hiệu công thức hóa học phổ biến viết hoa xen kẽ
+                if (/^[A-Z][a-z]?[A-Z]/.test(wc)) return false;
+                return /^[a-zàáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđA-ZÀÁẠẢÃÂẦẤẬẨẪĂẰẮẶẲẴÈÉẸẺẼÊỀẾỆỂỄÌÍỊỈĨÒÓỌỎÕÔỒỐỘỔỖƠỜỚỢỞỠÙÚỤỦŨƯỪỨỰỬỮỲÝỴỶỸĐ]+$/.test(wc);
+            });
+            if (proseWords.length >= 3) return null;
         }
-        // Tìm dấu kết thúc phương trình (suffix): '. ' hoặc '? ' hoặc '! ' sau mũi tên (bỏ qua số thập phân)
+
+        // Tìm dấu kết thúc phương trình (suffix): '. ' / ', ' / '; ' ngoài ngoặc & ngoài $...$
         var arInBody = CHEM_ARROW_RE.exec(body);
         if (!arInBody) return null;
         var endSearchStart = arInBody.index + arInBody[0].length;
-        var sufM = /\.\s+(?=[A-ZĐÀÁẠẢÃÂẦẤẬẨẪĂẰẮẶẲẴÈÉẸẺẼÊỀẾỆỂỄÌÍỊỈĨÒÓỌỎÕÔỒỐỘỔỖƠỜỚỢỞỠÙÚỤỦŨƯỪỨỰỬỮỲÝỴỶỸ])/.exec(body.slice(endSearchStart));
-        if (sufM) {
-            var cut = endSearchStart + sufM.index;
-            suffix = body.slice(cut + 1).trim();
-            body = body.slice(0, cut + 1).trim();
+        var isProseTail = function (tail, punct) {
+            var t = tail.replace(/^\s+/, '');
+            if (!t) return false;
+            if (punct === '.') {
+                return /^[A-ZĐÀÁẠẢÃÂẦẤẬẨẪĂẰẮẶẲẴÈÉẸẺẼÊỀẾỆỂỄÌÍỊỈĨÒÓỌỎÕÔỒỐỘỔỖƠỜỚỢỞỠÙÚỤỦŨƯỪỨỰỬỮỲÝỴỶỸ]/.test(t);
+            }
+            // Với ',' hoặc ';': phía sau phải là mệnh đề văn xuôi tiếng Việt (>= 2 từ chữ, không bắt đầu bằng số/công thức)
+            var tok = t.split(/\s+/);
+            if (tok.length < 2) return false;
+            var w0 = tok[0].replace(/^[^A-Za-zÀ-ỹ0-9]+|[^A-Za-zÀ-ỹ0-9]+$/g, '');
+            var w1 = tok[1].replace(/^[^A-Za-zÀ-ỹ0-9]+|[^A-Za-zÀ-ỹ0-9]+$/g, '');
+            var isWord = function (w) {
+                return !!w && w.length >= 2 && !/[0-9^_+=()\[\]]/.test(w) &&
+                    /^[a-zàáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđA-ZÀÁẠẢÃÂẦẤẬẨẪĂẰẮẶẲẴÈÉẸẺẼÊỀẾỆỂỄÌÍỊỈĨÒÓỌỎÕÔỒỐỘỔỖƠỜỚỢỞỠÙÚỤỦŨƯỪỨỰỬỮỲÝỴỶỸĐ]+$/.test(w) &&
+                    !/^[A-Z][a-z]?[A-Z]/.test(w);
+            };
+            return isWord(w0) && isWord(w1);
+        };
+
+        var stAfter = scanState(body, endSearchStart);
+        var bpd = stAfter.pd, binD = stAfter.inD, cutIdx = -1;
+        for (var j = endSearchStart; j < body.length; j++) {
+            var c = body[j];
+            if (c === '$' && (j === 0 || body[j - 1] !== '\\')) {
+                if (body[j + 1] === '$') j++;
+                binD = !binD;
+            } else if (!binD) {
+                if (c === '(') bpd++;
+                else if (c === ')' && bpd > 0) bpd--;
+                else if (bpd === 0 && (c === '.' || c === ',' || c === ';') && /\s/.test(body[j + 1] || '')) {
+                    if (isProseTail(body.slice(j + 1), c)) {
+                        cutIdx = j;
+                        break;
+                    }
+                }
+            }
         }
+        if (cutIdx >= 0) {
+            suffix = body.slice(cutIdx + 1).trim();
+            body = body.slice(0, cutIdx + 1).trim();
+        }
+
         // Kiểm tra hai vế thực sự là công thức/ion hóa học
         var parts2 = body.split(arInBody[0]);
         if (parts2.length < 2 || !hasChemSide(parts2[0]) || !hasChemSide(parts2.slice(1).join(' '))) return null;
         var preTw = measureApproxTw(prefix);
         var eqTw = measureApproxTw(body);
-        // Nếu cả dòng dẫn + phương trình ngắn gọn vừa 1 dòng -> giữ inline (chỉ khóa nbsp)
-        if (preTw + eqTw <= Math.round(TEXT_W * 0.80) && eqTw <= Math.round(TEXT_W * 0.50)) return null;
-        // Nếu không có prefix và không có suffix (dòng chỉ chứa mỗi PTHH) -> vẫn đánh dấu căn giữa
-        var eqLocked = lockChemStates(body.replace(/\.$/, ''));
-        var eqDot = /\.$/.test(body) ? '.' : '';
-        if (eqDot && !suffix) eqLocked += eqDot;
-        else if (eqDot && suffix) eqLocked += '.';
+        var sufTw = measureApproxTw(suffix);
+
+        // [MT-119c] Hội đồng mục 4: Xét cả bề rộng suffix khi quyết định giữ inline 1 dòng hay tách dòng
+        if (suffix && prefix) {
+            if (preTw + eqTw + sufTw <= Math.round(TEXT_W * 0.88) && eqTw <= Math.round(TEXT_W * 0.50)) return null;
+        } else if (preTw + eqTw <= Math.round(TEXT_W * 0.80) && eqTw <= Math.round(TEXT_W * 0.50)) {
+            return null;
+        }
+
+        var eqLocked = lockChemStates(body);
         // Nếu bản thân PTHH vẫn vượt quá bề rộng 1 dòng trang -> ngắt cân đối tại mũi tên (hoặc dấu '+' giữa) trong đoạn căn giữa
         var safeBreakAt = function (str, idx) {
             var left = str.slice(0, idx).trim(), right = str.slice(idx).trim();
             if (!left || !right) return [str];
-            // Kiểm tra có đang cắt giữa cặp $...$, $$...$$ hoặc \(...\) không -> tự đóng/mở cặp ký hiệu toán học
             var ddCount = (left.match(/\$\$/g) || []).length;
-            var sCount = 0; var _cl = left.replace(/\$\$/g, ''); for (var _ci = 0; _ci < _cl.length; _ci++) { if (_cl[_ci] === '$' && (_ci === 0 || _cl[_ci - 1] !== '')) sCount++; }
+            var sCount = 0; var _cl = left.replace(/\$\$/g, ''); for (var _ci = 0; _ci < _cl.length; _ci++) { if (_cl[_ci] === '$' && (_ci === 0 || _cl[_ci - 1] !== '\\')) sCount++; }
             if (ddCount % 2 === 1) {
                 left = left + '$$'; right = '$$' + right;
             } else if (sCount % 2 === 1) {
                 left = left + '$'; right = '$' + right;
             } else {
-                var opP = left.split('\(').length - 1, clP = left.split('\)').length - 1;
-                if (opP > clP) { left = left + '\)'; right = '\(' + right; }
+                var opP = left.split('\\(').length - 1, clP = left.split('\\)').length - 1;
+                if (opP > clP) { left = left + '\\)'; right = '\\(' + right; }
             }
             return [left, right];
         };
