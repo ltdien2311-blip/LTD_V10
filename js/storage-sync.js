@@ -1279,9 +1279,14 @@
                 }
             }
             if (!s) {
-                if (LV.phase !== 'lobby') { try { c.send({ t: 'late' }); } catch (e) { } return; }
+                // [MT-120] Cho phép vào phòng Live lúc nào cũng được khi đang chạy (lobby hoặc run)
+                if (LV.phase === 'done') { try { c.send({ t: 'late', reason: 'done' }); } catch (e) { } return; }
+                if (LV.phase === 'run' && LV.mode === 'pace' && (LV.endAt - Date.now()) <= 1000) {
+                    try { c.send({ t: 'late', reason: 'timeout' }); } catch (e) { } return;
+                }
                 if (LV.team && tv < 0) { try { c.send({ t: 'pick', teams: LV.teams.map(t => t.name), title: LV.topic.subtitle }); } catch (e) { } return; }
-                s = LV.st[m.cid] = { cid: m.cid, name: String(m.name || 'Học sinh').slice(0, 40), stuUser: String(m.stuUser || ''), stuCls: String(m.stuCls || ''), isGuest: !!m.isGuest, team: tv, answers: {}, done: false, sc: 0, ok: 0, wr: 0, bl: LV.qs.length, qrt: {}, okq: {}, tc: 0 }; LV.bell(s.name + (s.stuCls ? ' (' + s.stuCls + ')' : (s.isGuest ? ' (Khách)' : '')) + (LV.team ? ' (' + LV.teams[tv].name + ')' : ''));
+                s = LV.st[m.cid] = { cid: m.cid, name: String(m.name || 'Học sinh').slice(0, 40), stuUser: String(m.stuUser || ''), stuCls: String(m.stuCls || ''), isGuest: !!m.isGuest, lateJoin: LV.phase === 'run', team: tv, answers: {}, done: false, sc: 0, ok: 0, wr: 0, bl: LV.qs.length, qrt: {}, okq: {}, tc: 0 };
+                LV.bell(s.name + (s.stuCls ? ' (' + s.stuCls + ')' : (s.isGuest ? ' (Khách)' : '')) + (LV.team ? ' (' + LV.teams[tv].name + ')' : '') + (s.lateJoin ? ' — vào giữa trận' : ''));
             } else {
                 if (m.stuUser && !s.stuUser) s.stuUser = String(m.stuUser);
                 if (m.stuCls && !s.stuCls) s.stuCls = String(m.stuCls);
@@ -1401,31 +1406,35 @@
                 return String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd').replace(/Đ/g, 'D').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
             };
             all().forEach(function (s) {
-                if (s && s.isGuest) return;
+                if (!s) return;
+                var isGuestRec = !!s.isGuest;
                 var nKey = normNm(s.name);
-                var stuCls = String((s && s.stuCls) || '');
-                var stuUser = String((s && s.stuUser) || '');
-                if (!stuCls || !stuUser) {
-                    var matched = accList.filter(function (a) { return a && normNm(a.name) === nKey; });
-                    if (!stuCls && matched.length === 1) stuCls = String(matched[0].cls || '');
-                    if (!stuUser && matched.length === 1) stuUser = String(matched[0].u || '');
-                }
+                var stuCls = isGuestRec ? 'Khách' : String(s.stuCls || '');
+                var stuUser = isGuestRec ? '' : String(s.stuUser || '');
                 var clsIds = [];
-                if (stuCls && clsList.length) {
-                    clsList.forEach(function (c) {
-                        if (c && String(c.name || '').trim() === stuCls.trim()) clsIds.push(c.id);
-                    });
-                }
-                if (!stuCls && clsList.length) {
-                    var clsHits = [];
-                    clsList.forEach(function (c) {
-                        if (c && Array.isArray(c.students) && c.students.some(function (st) { return st && normNm(st.name) === nKey; })) {
-                            clsHits.push(c);
+                // [MT-120] Khách vẫn được lưu kết quả đề nhưng TUYỆT ĐỐI không tự dò tên vào lớp chính thức
+                if (!isGuestRec) {
+                    if (!stuCls || !stuUser) {
+                        var matched = accList.filter(function (a) { return a && normNm(a.name) === nKey; });
+                        if (!stuCls && matched.length === 1) stuCls = String(matched[0].cls || '');
+                        if (!stuUser && matched.length === 1) stuUser = String(matched[0].u || '');
+                    }
+                    if (stuCls && clsList.length) {
+                        clsList.forEach(function (c) {
+                            if (c && String(c.name || '').trim() === stuCls.trim()) clsIds.push(c.id);
+                        });
+                    }
+                    if (!stuCls && clsList.length) {
+                        var clsHits = [];
+                        clsList.forEach(function (c) {
+                            if (c && Array.isArray(c.students) && c.students.some(function (st) { return st && normNm(st.name) === nKey; })) {
+                                clsHits.push(c);
+                            }
+                        });
+                        if (clsHits.length === 1) {
+                            stuCls = String(clsHits[0].name || '');
+                            clsIds = [clsHits[0].id];
                         }
-                    });
-                    if (clsHits.length === 1) {
-                        stuCls = String(clsHits[0].name || '');
-                        clsIds = [clsHits[0].id];
                     }
                 }
                 var lvClipStr = function (val, lim) {
@@ -1478,10 +1487,12 @@
                 var rec = {
                     id: rid,
                     mode: 'live',
+                    isGuest: isGuestRec ? true : undefined,
+                    lateJoin: s.lateJoin ? true : undefined,
                     studentName: String(s.name || 'Học sinh'),
                     studentClass: stuCls,
                     studentUser: stuUser,
-                    classIds: clsIds.length ? clsIds : undefined,
+                    classIds: (!isGuestRec && clsIds.length) ? clsIds : undefined,
                     scorePercent: LV.qs.length ? Math.round(((s.ok || 0) / LV.qs.length) * 100) : 0,
                     score10: Math.round(Number(s.sc || 0) * 100) / 100,
                     firstTryCorrect: Number(s.ok || 0),
@@ -1886,7 +1897,7 @@
         if (m.t === 'hi') { if (m.title) LS.title = m.title; LS.mode = m.mode; LS.guard = m.guard; LS.tname = m.tname || ''; LS.tidx = m.team || 0; if (!LS.started) msg('✅ Đã vào phòng: ' + E(LS.name) + (LS.tname ? ' — 👥 ' + E(LS.tname) : ''), 'Đang chờ giáo viên bấm BẮT ĐẦU...' + (true ? '<div style="margin:16px auto;max-width:520px;padding:12px;border-radius:12px;background:#fef3c7;color:#92400e;font-weight:900;text-align:justify;text-justify:inter-word">⚠ LƯU Ý: Mỗi câu hỏi em chỉ được chọn đáp án 1 LẦN, không được chọn lại lần 2. Hãy suy nghĩ kĩ trước khi chọn!</div>' : '') + (m.guard && m.guard.on ? '<div style="margin:10px auto;max-width:520px;padding:12px;border-radius:12px;background:#fee2e2;color:#991b1b;font-weight:900;text-align:justify;text-justify:inter-word">🛡 Bài thi có giám sát màn hình: chuyển tab, thu nhỏ trình duyệt, sao chép - dán, chuột phải, in/chụp màn hình sẽ bị ghi nhận và báo cho giáo viên' + (m.guard.max && m.mode === 'pace' ? '. Vi phạm ' + m.guard.max + ' lần sẽ bị tự động nộp bài' : '') + '.' + (document.documentElement.requestFullscreen ? '<br><br><button class="lv-b" onclick="LS.fs()">⛶ Bật toàn màn hình</button>' : '') + '</div>' : '')); }
         else if (m.t === 'pick') { if (m.title) LS.title = m.title; LS.pickUI(m.teams || []); }
         else if (m.t === 'cd') { try { LV.audio(); } catch (e) { } window.lvCountdown(m.n || 3, null); }
-        else if (m.t === 'late') { LS.fin = true; msg('Buổi chơi đã bắt đầu', 'Em không thể vào thêm lúc này.'); }
+        else if (m.t === 'late') { LS.fin = true; msg('Buổi chơi đã kết thúc', 'Phòng chơi trực tiếp này đã kết thúc hoặc hết giờ làm bài.'); }
         else if (m.t === 'start') {
             { const c = document.getElementById('lv-cd'); if (c && c._stop) c._stop(); }
             LS.started = true; LS.sub = false; LS.mode = 'pace'; LS.guard = m.guard; if (m.vio != null) LS.vio = Math.max(LS.vio, m.vio); LS.a = m.answers || {}; LS.endAt = Date.now() + m.remain;

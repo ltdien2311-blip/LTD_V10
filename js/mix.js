@@ -1300,6 +1300,7 @@
     function P(inner, o) {
         o = o || {};
         var pp = '';
+        if (o.keepNext) pp += '<w:keepNext/>';
         if (o.pageBreakBefore) pp += '<w:pageBreakBefore/>';
         if (o.tabs) pp += '<w:tabs>' + o.tabs.map(function (t) { return '<w:tab w:val="' + (t.v || 'left') + '"' + (t.leader ? ' w:leader="' + t.leader + '"' : '') + ' w:pos="' + t.pos + '"/>'; }).join('') + '</w:tabs>';
         if (o.before != null || o.after != null || o.line) pp += '<w:spacing' + (o.before != null ? ' w:before="' + o.before + '"' : '') + (o.after != null ? ' w:after="' + o.after + '"' : '') + (o.line ? ' w:line="' + o.line + '" w:lineRule="' + (o.lineRule || 'auto') + '"' : '') + '/>';
@@ -1402,8 +1403,146 @@
         }
         return out;
     }
+    function encodeTableObj(data) {
+        try { return '@@TBL_' + btoa(unescape(encodeURIComponent(JSON.stringify(data)))) + '@@'; } catch (e) { return ''; }
+    }
+    function hasTableToken(str) {
+        var s = String(str == null ? '' : str);
+        return s.indexOf('@@TBL_') >= 0 || /<table\b/i.test(s);
+    }
+    function parseHtmlAttr(attrs, name) {
+        var m = new RegExp('\\b' + name + '\\s*=\\s*(?:"([^"]*)"|\'([^\']*)\'|([^\\s>]+))', 'i').exec(attrs || '');
+        return m ? (m[1] != null ? m[1] : (m[2] != null ? m[2] : m[3])) : '';
+    }
+    function convertHtmlTablesToTokens(str) {
+        var s = String(str == null ? '' : str);
+        if (!/<table\b/i.test(s)) return s;
+        return s.replace(/<table\b[^>]*>([\s\S]*?)<\/table>/gi, function (full, inner) {
+            var rows = [];
+            var trRe = /<tr\b[^>]*>([\s\S]*?)<\/tr>/gi, trM;
+            while ((trM = trRe.exec(inner))) {
+                var row = [], tdRe = /<(td|th)\b([^>]*)>([\s\S]*?)<\/\1>/gi, tdM;
+                while ((tdM = tdRe.exec(trM[1]))) {
+                    var tag = tdM[1].toLowerCase(), attrs = tdM[2] || '', body = tdM[3] || '';
+                    var cs = parseInt(parseHtmlAttr(attrs, 'colspan'), 10) || 1;
+                    var rs = parseInt(parseHtmlAttr(attrs, 'rowspan'), 10) || 1;
+                    var style = parseHtmlAttr(attrs, 'style') || '';
+                    var al = '';
+                    var alM = /text-align\s*:\s*(center|right|left)/i.exec(style);
+                    if (alM) al = alM[1].toLowerCase() === 'center' ? 'c' : (alM[1].toLowerCase() === 'right' ? 'r' : 'l');
+                    else if (tag === 'th') al = 'c';
+                    var txt = body
+                        .replace(/<br\s*\/?>/gi, '\n')
+                        .replace(/<\/p>\s*<p[^>]*>/gi, '\n')
+                        .replace(/<\/?p[^>]*>/gi, '')
+                        .replace(/&nbsp;/gi, ' ')
+                        .trim();
+                    if (tag === 'th' && !/<(?:b|strong)\b/i.test(txt) && txt) txt = '<b>' + txt + '</b>';
+                    var cell = { t: txt };
+                    if (cs > 1) cell.cs = cs;
+                    if (rs > 1) cell.rs = rs;
+                    if (al) cell.al = al;
+                    row.push(cell);
+                }
+                if (row.length) rows.push(row);
+            }
+            if (!rows.length) return full;
+            var tk = encodeTableObj({ bd: 1, c: 1, rows: rows });
+            return tk ? ('\n' + tk + '\n') : full;
+        });
+    }
+    // [MT-119] Khóa khoảng trắng không ngắt giữa công thức/ion và trạng thái (aq)/(l)/(g)/(s) + tách PTHH dài sang đoạn căn giữa
+    function lockChemStates(s) {
+        return String(s == null ? '' : s).replace(/([A-Za-z0-9)\]⁺⁻+\-]|<\/(?:sub|sup)>)[ \t]+(\(\s*(?:aq|g|l|s)\s*\))/gi, function (m, a, b) {
+            return a + '\u00A0' + b;
+        }).replace(/(\([ \t]*(?:màu|mầu|khí|kết tủa|rắn|lỏng|dung dịch)[^)]{0,24}\))/gi, function (m) {
+            return m.replace(/[ \t]+/g, '\u00A0');
+        });
+    }
+    var CHEM_ARROW_RE = /(?:\u21CC|\u21C4|\u2192|\u27F6|\u21CB|\\xrightleftharpoons|\\rightleftharpoons|\\xrightarrow|\\longrightarrow|\\rightarrow|<=>)/;
+    function hasChemSide(part) {
+        var p = String(part || '').replace(/<[^>]+>/g, '').replace(/\$|\\mathrm\{|\\text\{|\\ce\{|\}/g, ' ').trim();
+        return /[A-Z][a-z]?(?:\d|\(|\^|\+|-)/.test(p) || /\b(?:H2O|CO2|SO2|NO2|NH3|HCl|NaOH|KOH|O2|H2|N2|Cl2)\b/.test(p);
+    }
+    function measureApproxTw(s) {
+        var plain = String(s || '')
+            .replace(/@@IMG_[^@]*@@/g, 'MMMMMMMMMM')
+            .replace(/\$([^$]*)\$/g, function (m, a) { return a.replace(/\\[a-zA-Z]+/g, 'x').replace(/[{}^_]/g, ''); })
+            .replace(/<[^>]+>/g, '');
+        return strTw(plain, true);
+    }
+    function splitChemEquationLine(ln, po) {
+        if (!ln || (po && po.inTable)) return null;
+        var s = String(ln);
+        // Không tách nếu có bảng, chỉ có ảnh, hoặc đã có sẵn xuống dòng cứng
+        if (hasTableToken(s) || /@@IMG_/.test(s)) return null;
+        if (!CHEM_ARROW_RE.test(s)) return null;
+        var arM = CHEM_ARROW_RE.exec(s);
+        if (!arM) return null;
+        var arPos = arM.index;
+        // Tìm ranh giới câu dẫn (prefix) trước phương trình: dấu ':' hoặc '. ' gần nhất
+        var prefix = '', body = s, suffix = '';
+        var colonIdx = s.lastIndexOf(':', arPos);
+        if (colonIdx >= 0 && colonIdx < arPos) {
+            prefix = s.slice(0, colonIdx + 1).trim();
+            body = s.slice(colonIdx + 1).trim();
+        }
+        // Tìm dấu kết thúc phương trình (suffix): '. ' hoặc '? ' hoặc '! ' sau mũi tên (bỏ qua số thập phân)
+        var arInBody = CHEM_ARROW_RE.exec(body);
+        if (!arInBody) return null;
+        var endSearchStart = arInBody.index + arInBody[0].length;
+        var sufM = /\.\s+(?=[A-ZĐÀÁẠẢÃÂẦẤẬẨẪĂẰẮẶẲẴÈÉẸẺẼÊỀẾỆỂỄÌÍỊỈĨÒÓỌỎÕÔỒỐỘỔỖƠỜỚỢỞỠÙÚỤỦŨƯỪỨỰỬỮỲÝỴỶỸ])/.exec(body.slice(endSearchStart));
+        if (sufM) {
+            var cut = endSearchStart + sufM.index;
+            suffix = body.slice(cut + 1).trim();
+            body = body.slice(0, cut + 1).trim();
+        }
+        // Kiểm tra hai vế thực sự là công thức/ion hóa học
+        var parts2 = body.split(arInBody[0]);
+        if (parts2.length < 2 || !hasChemSide(parts2[0]) || !hasChemSide(parts2.slice(1).join(' '))) return null;
+        var preTw = measureApproxTw(prefix);
+        var eqTw = measureApproxTw(body);
+        // Nếu cả dòng dẫn + phương trình ngắn gọn vừa 1 dòng -> giữ inline (chỉ khóa nbsp)
+        if (preTw + eqTw <= Math.round(TEXT_W * 0.80) && eqTw <= Math.round(TEXT_W * 0.50)) return null;
+        // Nếu không có prefix và không có suffix (dòng chỉ chứa mỗi PTHH) -> vẫn đánh dấu căn giữa
+        var eqLocked = lockChemStates(body.replace(/\.$/, ''));
+        var eqDot = /\.$/.test(body) ? '.' : '';
+        if (eqDot && !suffix) eqLocked += eqDot;
+        else if (eqDot && suffix) eqLocked += '.';
+        // Nếu bản thân PTHH vẫn vượt quá bề rộng 1 dòng trang -> ngắt cân đối tại mũi tên (hoặc dấu '+' giữa) trong đoạn căn giữa
+        var safeBreakAt = function (str, idx) {
+            var left = str.slice(0, idx).trim(), right = str.slice(idx).trim();
+            if (!left || !right) return [str];
+            // Kiểm tra có đang cắt giữa cặp $...$, $$...$$ hoặc \(...\) không -> tự đóng/mở cặp ký hiệu toán học
+            var ddCount = (left.match(/\$\$/g) || []).length;
+            var sCount = 0; var _cl = left.replace(/\$\$/g, ''); for (var _ci = 0; _ci < _cl.length; _ci++) { if (_cl[_ci] === '$' && (_ci === 0 || _cl[_ci - 1] !== '')) sCount++; }
+            if (ddCount % 2 === 1) {
+                left = left + '$$'; right = '$$' + right;
+            } else if (sCount % 2 === 1) {
+                left = left + '$'; right = '$' + right;
+            } else {
+                var opP = left.split('\(').length - 1, clP = left.split('\)').length - 1;
+                if (opP > clP) { left = left + '\)'; right = '\(' + right; }
+            }
+            return [left, right];
+        };
+        var eqLines = [eqLocked];
+        if (eqTw > Math.round(TEXT_W * 0.94)) {
+            var arrM2 = CHEM_ARROW_RE.exec(eqLocked);
+            if (arrM2 && arrM2.index > 6 && arrM2.index < eqLocked.length - 6) {
+                eqLines = safeBreakAt(eqLocked, arrM2.index);
+            } else {
+                var plusIdx = eqLocked.indexOf('+', Math.floor(eqLocked.length / 2) - 8);
+                if (plusIdx > 6 && plusIdx < eqLocked.length - 6) {
+                    eqLines = safeBreakAt(eqLocked, plusIdx);
+                }
+            }
+        }
+        return { prefix: prefix, eqLines: eqLines, suffix: suffix };
+    }
     function richBlock(doc, text, labelRuns, po, f, lineFitAt) {
-        var parts = String(text == null ? '' : text).split(new RegExp(C.TBL_RE_SRC));
+        var normText = convertHtmlTablesToTokens(text);
+        var parts = String(normText == null ? '' : normText).split(new RegExp(C.TBL_RE_SRC));
         var out = [], first = true, lastP = -1, lastArgs = null, paraIdx = 0;
         var pushP = function (inner, o2) { lastP = out.length; lastArgs = [inner, o2]; out.push(P(inner, o2)); };
         for (var i = 0; i < parts.length; i += 2) {
@@ -1433,8 +1572,29 @@
                         }
                     }
                     paraIdx++;
-                    var pInner = (first ? (labelRuns || '') : '') + inlineXml(doc, lnOut, fLine);
-                    pushP(pInner, vbaParaOpts(doc, pInner, Object.assign({}, po, { keepNext: false }, !first ? { pageBreakBefore: false } : {}, li > 0 ? { before: 0 } : {}, stmt ? { left: STMT_IND } : {}, jcTxt ? { jc: jcTxt, left: 0 } : {}, imgOnly ? { jc: jcImg, left: 0 } : {}, pInner.indexOf('<w:br/>') !== -1 ? { jc: 'left' } : {})));
+                    // [MT-119] Tách phương trình hóa học dài thành đoạn riêng căn giữa (không bị giãn chữ do <w:br/> trong jc="both")
+                    var chemSplit = (!imgOnly && !jcTxt && !(po && po.inTable)) ? splitChemEquationLine(lnOut, po) : null;
+                    if (chemSplit) {
+                        var basePo = Object.assign({}, po, !first ? { pageBreakBefore: false } : {});
+                        if (chemSplit.prefix) {
+                            var preXml = (first ? (labelRuns || '') : '') + inlineXml(doc, lockChemStates(chemSplit.prefix), fLine);
+                            pushP(preXml, vbaParaOpts(doc, preXml, Object.assign({}, basePo, { keepNext: true, after: 40 }, li > 0 ? { before: 0 } : {}, stmt ? { left: STMT_IND } : {})));
+                            first = false;
+                        }
+                        var eqInner = chemSplit.eqLines.map(function (el) { return inlineXml(doc, el, fLine); }).join('<w:r><w:br/></w:r>');
+                        var eqPrefix = (first && labelRuns) ? labelRuns : '';
+                        pushP(eqPrefix + eqInner, vbaParaOpts(doc, eqPrefix + eqInner, Object.assign({}, basePo, { jc: 'center', left: 0, firstLine: 0, before: chemSplit.prefix ? 40 : (li > 0 ? 0 : (basePo.before || 0)), after: chemSplit.suffix ? 40 : (basePo.after || 40), keepNext: !!chemSplit.suffix })));
+                        first = false;
+                        if (chemSplit.suffix) {
+                            var sufXml = inlineXml(doc, lockChemStates(chemSplit.suffix), fLine);
+                            pushP(sufXml, vbaParaOpts(doc, sufXml, Object.assign({}, basePo, { firstLine: 0, before: 40, keepNext: false })));
+                        }
+                        return;
+                    }
+                    var lnLocked = imgOnly ? lnOut : lockChemStates(lnOut);
+                    var pInner = (first ? (labelRuns || '') : '') + inlineXml(doc, lnLocked, fLine);
+                    var isCenteredChemBr = (pInner.indexOf('<w:br/>') !== -1 && po && po.jc === 'center');
+                    pushP(pInner, vbaParaOpts(doc, pInner, Object.assign({}, po, { keepNext: false }, !first ? { pageBreakBefore: false } : {}, li > 0 ? { before: 0 } : {}, stmt ? { left: STMT_IND } : {}, jcTxt ? { jc: jcTxt, left: 0 } : {}, imgOnly ? { jc: jcImg, left: 0 } : {}, (pInner.indexOf('<w:br/>') !== -1 && !isCenteredChemBr) ? { jc: 'left' } : {})));
                     first = false;
                 });
             }
@@ -1569,14 +1729,28 @@
         return 1;                                 // 4 dòng, mỗi dòng 1 đáp án
     }
     function optionsBlock(doc, q, withAns) {
-        var out = [], L = 'ABCD', opts = q.opts;
+        var out = [], L = 'ABCD', opts = q.opts || [];
+        var anyTbl = opts.some(hasTableToken);
+        var IND = 283;   // [CODE98] đáp án A. B. C. D. thụt vào ~0,5 cm so với chữ "Câu n." (đúng mẫu đề của Bộ GD&ĐT)
+        if (anyTbl) {
+            for (var k = 0; k < opts.length; k++) {
+                var okT = withAns && q.correct === k;
+                var fT = okT ? { b: true, color: 'FF0000' } : {};
+                var lblT = C.textRun(L[k] + '. ', Object.assign({ b: true }, okT ? { color: 'FF0000' } : {}));
+                if (hasTableToken(opts[k])) {
+                    out = out.concat(richBlock(doc, opts[k], lblT, { jc: 'left', before: 40, after: 40, left: IND, keepNext: false }, fT));
+                } else {
+                    out.push(P(lblT + inlineXml(doc, opts[k], fT), { jc: 'left', before: 40, after: 40, left: IND, keepNext: false }));
+                }
+            }
+            return out;
+        }
         var cols = pickCols(opts, TEXT_W - 284);
         var one = function (k) {
             var ok = withAns && q.correct === k;
             var f = ok ? { b: true, color: 'FF0000' } : {};
             return C.textRun(L[k] + '. ', Object.assign({ b: true }, ok ? { color: 'FF0000' } : {})) + inlineXml(doc, opts[k], f);
         };
-        var IND = 283;   // [CODE98] đáp án A. B. C. D. thụt vào ~0,5 cm so với chữ "Câu n." (đúng mẫu đề của Bộ GD&ĐT)
         var colW = Math.floor((TEXT_W - IND) / cols);
         var tabs = []; for (var t = 1; t < cols; t++) tabs.push({ pos: IND + colW * t });
         for (var i = 0; i < opts.length; i += cols) {
@@ -1606,7 +1780,12 @@
             q.opts.forEach(function (o, i) {
                 var on = withAns && q.tfKnown && q.tf[i];
                 var f = on ? { b: true, color: 'FF0000' } : {};
-                out.push(P(C.textRun('abcd'[i] + ') ', Object.assign({}, f, { b: true })) + inlineXml(doc, o, f), { jc: 'both', firstLine: 283, before: 40, after: 40, keepNext: i === 0 || i === 2 || (withAns && !!q.tfSol[i]) }));
+                var tfLbl = C.textRun('abcd'[i] + ') ', Object.assign({}, f, { b: true }));
+                if (hasTableToken(o)) {
+                    out = out.concat(richBlock(doc, o, tfLbl, { jc: 'both', firstLine: 283, before: 20, after: 20, keepNext: false }, f));
+                } else {
+                    out.push(P(tfLbl + inlineXml(doc, o, f), { jc: 'both', firstLine: 283, before: 40, after: 40, keepNext: i === 0 || i === 2 || (withAns && !!q.tfSol[i]) }));
+                }
                 if (withAns && q.tfSol[i] && q.tfSol[i].trim()) out = out.concat(richBlock(doc, q.tfSol[i], C.textRun('Giải thích ý ' + 'abcd'[i] + '): ', { i: true, b: true }), { left: 284, before: 0, after: 0 }, { i: true }));
             });
         } else if (q.type === 'sa' && withAns) {
@@ -1630,30 +1809,58 @@
     function infoCfg(cfg) {
         return {
             sgd: String(cfg.sgd || '').trim().toUpperCase(), school: String(cfg.school || '').trim().toUpperCase(), exam: String(cfg.exam || '').trim().toUpperCase(),
-            subject: String(cfg.subject || '').trim(), grade: String(cfg.grade || '').trim(), year: String(cfg.year || '').trim(), time: String(cfg.time || '').trim()
+            subject: String(cfg.subject || '').trim(), grade: String(cfg.grade || '').trim(), year: String(cfg.year || '').trim(), time: String(cfg.time || '').trim(),
+            note: String(cfg.note || '').trim()
         };
     }
     function headerBlock(doc, cfg, ver, total, withAns) {
         var I = infoCfg(cfg);
-        var cp = function (txt, f) { return P(C.textRun(txt, f || {}), { jc: 'center', before: 0, after: 0 }); };
+        var cp = function (txt, f) { return P(C.textRun(txt, f || {}), { jc: 'center', before: 0, after: 0, line: 260 }); };
         var left = [], right = [];
-        if (I.sgd) left.push(cp(I.sgd, B));
-        if (I.school) left.push(cp(I.school, B));
-        left.push(cp('ĐỀ CHÍNH THỨC'));
-        left.push(cp('(Đề thi có ' + total + ' câu)'));
-        if (I.exam) right.push(cp(I.exam, B));
-        var mon = (I.subject ? 'MÔN: ' + I.subject.toUpperCase() : '') + (I.grade ? (I.subject ? ' – ' : '') + 'LỚP ' + I.grade.toUpperCase() : '');
-        if (mon) right.push(cp(mon, B));
-        if (I.year) right.push(cp('Năm học ' + I.year, B));
-        if (I.time) right.push(cp('Thời gian làm bài: ' + I.time + ' phút, không kể thời gian phát đề'));
-        var w1 = 3600, w2 = TEXT_W - 3600;
-        var tbl = gridTable(doc, [[{ paras: left, raw: true, jc: 'center' }, { paras: right, raw: true, jc: 'center' }]], [w1, w2]);
+        if (I.sgd) left.push(cp(I.sgd, { b: true, color: '000000' }));
+        if (I.school) left.push(cp(I.school, { b: true, color: '000000' }));
+        left.push(cp('ĐỀ CHÍNH THỨC', { sz: 22, color: '000000' }));
+        left.push(P(C.textRun('(Đề thi có ', { i: true, sz: 22, color: '000000' }) + fieldRuns('NUMPAGES', { i: true, sz: 22, color: '000000' }) + C.textRun(' trang)', { i: true, sz: 22, color: '000000' }), { jc: 'center', before: 0, after: 0, line: 260 }));
+        if (I.exam) right.push(cp(I.exam, { b: true, color: '000000' }));
+        var mon = (I.subject ? 'MÔN HỌC: ' + I.subject.toUpperCase() : '') + (I.grade ? (I.subject ? ' – ' : '') + 'LỚP ' + I.grade.toUpperCase() : '');
+        if (mon) right.push(cp(mon, { b: true, color: '000000' }));
+        if (I.year) right.push(cp('Năm học ' + I.year, { b: true, sz: 22, color: '000000' }));
+        if (I.time) right.push(cp('Thời gian làm bài: ' + I.time + ' phút, không kể thời gian phát đề', { i: true, sz: 22, color: '000000' }));
+        var w1 = 4200, w2 = TEXT_W - 4200;
+        var bdrBottom = '<w:tblBorders><w:bottom w:val="single" w:sz="6" w:space="0" w:color="000000"/></w:tblBorders>';
+        var hdrTbl = '<w:tbl><w:tblPr><w:tblW w:w="' + TEXT_W + '" w:type="dxa"/><w:jc w:val="center"/>' + bdrBottom +
+            '<w:tblLayout w:type="fixed"/><w:tblCellMar><w:top w:w="0" w:type="dxa"/><w:left w:w="40" w:type="dxa"/><w:bottom w:w="80" w:type="dxa"/><w:right w:w="40" w:type="dxa"/></w:tblCellMar></w:tblPr>' +
+            '<w:tblGrid><w:gridCol w:w="' + w1 + '"/><w:gridCol w:w="' + w2 + '"/></w:tblGrid>' +
+            '<w:tr><w:trPr><w:cantSplit/></w:trPr>' +
+            '<w:tc><w:tcPr><w:tcW w:w="' + w1 + '" w:type="dxa"/><w:vAlign w:val="top"/></w:tcPr>' + left.join('') + '</w:tc>' +
+            '<w:tc><w:tcPr><w:tcW w:w="' + w2 + '" w:type="dxa"/><w:vAlign w:val="top"/></w:tcPr>' + right.join('') + '</w:tc>' +
+            '</w:tr></w:tbl>';
         var out = [];
         if (withAns) out.push(P(C.textRun('ĐỀ CÓ ĐÁP ÁN – DÀNH CHO GIÁO VIÊN (KHÔNG PHÁT CHO HỌC SINH)', { b: true, color: 'C00000' }), { jc: 'center', after: 60 }));
-        out.push(tbl);
-        out.push(P(C.textRun('Họ và tên thí sinh: ', {}) + C.textRun('.'.repeat(52), {}) + (ver.code ? '<w:r><w:tab/></w:r>' + C.textRun('Mã đề thi: ' + ver.code, { b: true }) : ''),
-            { jc: 'left', tabs: [{ v: 'right', pos: TEXT_W }], before: 120, after: 0 }));
-        out.push(P(C.textRun('Số báo danh: ', {}) + C.textRun('.'.repeat(30), {}), { jc: 'left', before: 0, after: 60 }));
+        out.push(hdrTbl);
+        // [MT-118] Khối thí sinh & ô đóng khung Mã đề chuẩn De_0403.docx
+        var wCode = 1950, wInfo = TEXT_W - wCode;
+        var boxBd = ['top', 'left', 'bottom', 'right'].map(function (s) { return '<w:' + s + ' w:val="single" w:sz="6" w:space="0" w:color="000000"/>'; }).join('');
+        var codeBox = ver.code
+            ? '<w:tbl><w:tblPr><w:tblW w:w="' + (wCode - 120) + '" w:type="dxa"/><w:jc w:val="right"/><w:tblLayout w:type="fixed"/></w:tblPr>' +
+              '<w:tblGrid><w:gridCol w:w="' + (wCode - 120) + '"/></w:tblGrid>' +
+              '<w:tr><w:tc><w:tcPr><w:tcW w:w="' + (wCode - 120) + '" w:type="dxa"/><w:tcBorders>' + boxBd + '</w:tcBorders><w:vAlign w:val="center"/></w:tcPr>' +
+              P(C.textRun('Mã đề ' + ver.code, { b: true, sz: 24, color: '000000' }), { jc: 'center', before: 50, after: 50 }) +
+              '</w:tc></w:tr></w:tbl>'
+            : P('', { before: 0, after: 0 });
+        var infoCell = P(C.textRun('Họ, tên thí sinh: ', { b: true, color: '000000' }) + C.textRun('.'.repeat(46), { color: '000000' }), { jc: 'left', before: 60, after: 20 }) +
+            P(C.textRun('Số báo danh: ', { b: true, color: '000000' }) + C.textRun('.'.repeat(32), { color: '000000' }), { jc: 'left', before: 0, after: 40 });
+        var candTbl = '<w:tbl><w:tblPr><w:tblW w:w="' + TEXT_W + '" w:type="dxa"/><w:jc w:val="center"/><w:tblLayout w:type="fixed"/>' +
+            '<w:tblCellMar><w:top w:w="60" w:type="dxa"/><w:left w:w="0" w:type="dxa"/><w:bottom w:w="20" w:type="dxa"/><w:right w:w="0" w:type="dxa"/></w:tblCellMar></w:tblPr>' +
+            '<w:tblGrid><w:gridCol w:w="' + wInfo + '"/><w:gridCol w:w="' + wCode + '"/></w:tblGrid>' +
+            '<w:tr><w:trPr><w:cantSplit/></w:trPr>' +
+            '<w:tc><w:tcPr><w:tcW w:w="' + wInfo + '" w:type="dxa"/><w:vAlign w:val="center"/></w:tcPr>' + infoCell + '</w:tc>' +
+            '<w:tc><w:tcPr><w:tcW w:w="' + wCode + '" w:type="dxa"/><w:vAlign w:val="center"/></w:tcPr>' + codeBox + '</w:tc>' +
+            '</w:tr></w:tbl>';
+        out.push(candTbl);
+        if (I.note) {
+            out.push(P(inlineXml(doc, I.note, { i: true, sz: 22, color: '000000' }), { jc: 'both', before: 40, after: 60 }));
+        }
         return out;
     }
     /* [v8-5] Chuẩn hóa Lời giải (gồm tfSol Phần II), chống lặp Đáp án Phần III & giữ nhãn [Cấp độ - YCCĐ] */
@@ -2080,6 +2287,21 @@ function enHeader(doc, cfg, ver, withAns, total) {
     }
     function vbaOptionsBlock(doc, q, withAns, opt, qKey) {
         var out = [], L = 'ABCD', opts = q.opts || [];
+        if (opts.some(hasTableToken)) {
+            for (var kT = 0; kT < opts.length; kT++) {
+                var okT = withAns && q.correct === kT;
+                var fLabT = Object.assign({ b: true, sz: 26 }, okT ? { u: true } : {});
+                var fTxtT = Object.assign({ sz: 26 }, okT ? { u: true } : {});
+                var lblT = C.textRun(L[kT] + '. ', fLabT);
+                if (hasTableToken(opts[kT])) {
+                    out = out.concat(richBlock(doc, opts[kT], lblT, { jc: 'left', before: 0, after: 120, line: 240, left: 283, keepNext: false }, fTxtT));
+                } else {
+                    var rXml = lblT + inlineXml(doc, opts[kT], fTxtT);
+                    out.push(P(rXml, vbaParaOpts(doc, rXml, { jc: 'left', before: 0, after: 120, left: 283 })));
+                }
+            }
+            return out;
+        }
         var cols = vbaPickCols(opts), IND = 283;
         var tabs = cols === 4 ? [{ pos: 2509 }, { pos: 5017 }, { pos: 7526 }] : cols === 2 ? [{ pos: 5017 }] : [];
         var lfMap = (opt && opt.lineFitMap) || null;
@@ -2228,7 +2450,7 @@ function enHeader(doc, cfg, ver, withAns, total) {
     var $ = C.$, esc = C.esc;
 
     var MIX = { src: [], fileName: '', versions: [], cfg: null, monTouched: false, active: false };
-    var DEFAULT_CFG = { fmt: 'mathtype', sgd: '', school: '', exam: '', subject: '', grade: '', year: '', time: '', mon: '', n: 4, codeMode: 'seq', startNum: 1, customCodes: '', mI: true, oI: true, mII: true, oII: true, mIII: true };
+    var DEFAULT_CFG = { fmt: 'mathtype', sgd: '', school: '', exam: '', subject: '', grade: '', year: '', time: '', note: '', mon: '', n: 4, codeMode: 'seq', startNum: 1, customCodes: '', mI: true, oI: true, mII: true, oII: true, mIII: true };
 
     var fold = function (s) { return String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/gi, 'd').toLowerCase().trim(); };
     var pad2 = function (n) { return (n < 10 ? '0' : '') + n; };
@@ -2266,7 +2488,7 @@ function enHeader(doc, cfg, ver, withAns, total) {
         var stRaw = parseInt(g('mx-start'), 10);
         var defStart = (cm === 'even') ? 2 : 1;
         MIX.cfg = {
-            fmt: (g('mx-fmt') === 'omml' ? 'omml' : 'mathtype'), sgd: g('mx-sgd'), school: g('mx-school'), exam: g('mx-exam'), subject: g('mx-subject'), grade: g('mx-grade'), year: g('mx-year'), time: g('mx-time'),
+            fmt: (g('mx-fmt') === 'omml' ? 'omml' : 'mathtype'), sgd: g('mx-sgd'), school: g('mx-school'), exam: g('mx-exam'), subject: g('mx-subject'), grade: g('mx-grade'), year: g('mx-year'), time: g('mx-time'), note: g('mx-note'),
             mon: String(g('mx-mon')).replace(/\D/g, '').slice(0, 2), n: isFinite(n) ? n : 1,
             codeMode: cm,
             startNum: isFinite(stRaw) ? Math.max(1, Math.min(99, stRaw)) : defStart,
@@ -2289,7 +2511,7 @@ function enHeader(doc, cfg, ver, withAns, total) {
         var cm = normCodeMode(c.codeMode);
         var st = parseInt(c.startNum, 10);
         if (!isFinite(st) || st < 1 || st > 99) st = (cm === 'even') ? 2 : 1;
-        set('mx-fmt', c.fmt === 'omml' ? 'omml' : 'mathtype'); set('mx-sgd', c.sgd); set('mx-school', c.school); set('mx-exam', c.exam); set('mx-subject', c.subject); set('mx-grade', c.grade); set('mx-year', c.year); set('mx-time', c.time);
+        set('mx-fmt', c.fmt === 'omml' ? 'omml' : 'mathtype'); set('mx-sgd', c.sgd); set('mx-school', c.school); set('mx-exam', c.exam); set('mx-subject', c.subject); set('mx-grade', c.grade); set('mx-year', c.year); set('mx-time', c.time); set('mx-note', c.note || '');
         set('mx-mon', c.mon); set('mx-n', c.n); set('mx-code-mode', cm); set('mx-start', st); set('mx-custom', c.customCodes || '');
         chk('mx-mI', c.mI); chk('mx-oI', c.oI); chk('mx-mII', c.mII); chk('mx-oII', c.oII); chk('mx-mIII', c.mIII); chk('mx-mIV', c.mIV);
         syncCodeModeUi({ codeMode: cm });
@@ -2573,6 +2795,7 @@ function enHeader(doc, cfg, ver, withAns, total) {
         '<div class="mx-f"><label>Lớp</label><input type="text" id="mx-grade" placeholder="VD: 12" oninput="CODE93Mix.onCfg()"></div>' +
         '<div class="mx-f"><label>Năm học</label><input type="text" id="mx-year" placeholder="VD: 2026 – 2027" oninput="CODE93Mix.onCfg()"></div>' +
         '<div class="mx-f"><label title="Thời gian làm bài (phút)">Thời gian làm bài (phút)</label><input type="text" id="mx-time" placeholder="VD: 50" oninput="CODE93Mix.onCfg()"></div>' +
+        '<div class="mx-f"><label title="Ghi chú đầu đề (tùy chọn)">Ghi chú đầu đề</label><input type="text" id="mx-note" placeholder="VD: Cho nguyên tử khối: H = 1; C = 12; O = 16..." oninput="CODE93Mix.onCfg()"></div>' +
         '</div></div>' +
 
         '<div class="mx-card"><h3>3. Cấu hình trộn</h3>' +
