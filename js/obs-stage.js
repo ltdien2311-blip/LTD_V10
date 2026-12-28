@@ -429,7 +429,7 @@
                     cls.includes('katex') || cls.includes('obs-q-num') ||
                     cls.includes('obs-opt-lbl') || cls.includes('obs-opt-badge') ||
                     cls.includes('obs-tf-pill') || cls.includes('obs-hl-') ||
-                    cls.includes('obs-manual-hl') || cls.includes('obs-sa-ans-line') || cls.includes('obs-chem-eq')) {
+                    cls.includes('obs-manual-hl') || cls.includes('obs-sa-ans-line') || cls.includes('obs-chem-eq') || cls.includes('obs-sym')) {
                     skip = true; break;
                 }
                 p = p.parentNode;
@@ -550,7 +550,97 @@
         if (parts2.length < 2 || !obsHasChemSide(parts2[0]) || !obsHasChemSide(parts2.slice(1).join(' '))) return null;
         return { prefix, eqLines: [obsLockChemStates(body)], suffix };
     }
+    // [MT-121b] Khôi phục font ký hiệu Toán/Hóa cho KaTeX & Unicode trên OBS Studio 1920x1080 và xuất PNG/ZIP
+    const OBS_KATEX_SYM_CSS = [
+        '#obs-stage-1080p .katex .mrel, #obs-stage-1080p .katex .mbin, #obs-stage-1080p .katex .mop, #obs-stage-1080p .katex .mopen, #obs-stage-1080p .katex .mclose, #obs-stage-1080p .katex .amsrm, #obs-stage-1080p .katex .katex-symbol, #obs-stage-1080p .katex .delimsizing, #obs-stage-1080p .katex .accent-body {',
+        "  font-family: 'KaTeX_Main', 'KaTeX_AMS', 'Cambria Math', 'Segoe UI Symbol', 'DejaVu Sans', sans-serif !important;",
+        '}',
+        '#obs-stage-1080p .obs-sym, .obs-sym {',
+        "  font-family: 'Cambria Math', 'Segoe UI Symbol', 'DejaVu Sans', 'Segoe UI', Arial, sans-serif !important;",
+        '  font-style: normal !important;',
+        '}'
+    ].join('\n');
+    function ensureObsSymStyle() {
+        try {
+            if (typeof document === 'undefined' || !document.head || typeof document.createElement !== 'function') return;
+            let el = document.getElementById('obs-katex-sym-fix');
+            if (!el) {
+                el = document.createElement('style');
+                el.id = 'obs-katex-sym-fix';
+                el.textContent = OBS_KATEX_SYM_CSS;
+                document.head.appendChild(el);
+            }
+        } catch (e) {}
+    }
+    ensureObsSymStyle();
+
+    const OBS_MATH_SYM_RE = /([\u2260\u21CC\u21C4\u2264\u2265\u2248\u2192\u2191\u2193\u0394\u00B1\u00D7\u00F7\u22C5\u221E\u21D2\u21D4\u221A\u221D\u2261\u207B\u207A]+)/g;
+    function wrapObsSymPlainText(txt) {
+        if (!txt) return txt;
+        OBS_MATH_SYM_RE.lastIndex = 0;
+        if (!OBS_MATH_SYM_RE.test(txt)) return txt;
+        OBS_MATH_SYM_RE.lastIndex = 0;
+        const mathRe = /(\\\$|\$\$[\s\S]*?\$\$|\\\[[\s\S]*?\\\]|\\\([\s\S]*?\\\)|\$(?:\\.|[^$\n\\])+\$)/g;
+        let out = '', last = 0, m;
+        while ((m = mathRe.exec(txt)) !== null) {
+            if (m.index > last) {
+                OBS_MATH_SYM_RE.lastIndex = 0;
+                out += txt.slice(last, m.index).replace(OBS_MATH_SYM_RE, '<span class="obs-sym">$1</span>');
+            }
+            out += m[0];
+            last = m.index + m[0].length;
+        }
+        if (last < txt.length) {
+            OBS_MATH_SYM_RE.lastIndex = 0;
+            out += txt.slice(last).replace(OBS_MATH_SYM_RE, '<span class="obs-sym">$1</span>');
+        }
+        return out;
+    }
+    function wrapObsMathSymbols(html) {
+        const s = String(html == null ? '' : html);
+        if (!s) return s;
+        OBS_MATH_SYM_RE.lastIndex = 0;
+        if (!OBS_MATH_SYM_RE.test(s)) return s;
+        const VOID_TAGS = { br: 1, img: 1, hr: 1, input: 1, meta: 1, link: 1, area: 1, base: 1, col: 1, embed: 1, source: 1, track: 1, wbr: 1 };
+        const tokenRe = /(<[^>]+>)/g;
+        const parts = s.split(tokenRe);
+        let skipDepth = 0;
+        let out = '';
+        for (let i = 0; i < parts.length; i++) {
+            const tok = parts[i];
+            if (!tok) continue;
+            if (tok[0] === '<' && tok[tok.length - 1] === '>') {
+                const closeM = /^<\s*\/\s*([a-zA-Z0-9-]+)/.exec(tok);
+                if (closeM) {
+                    if (skipDepth > 0) skipDepth--;
+                } else {
+                    const openM = /^<\s*([a-zA-Z0-9-]+)/.exec(tok);
+                    const isSelfClose = /\/\s*>$/.test(tok);
+                    if (openM && !isSelfClose) {
+                        const tag = openM[1].toLowerCase();
+                        if (!VOID_TAGS[tag]) {
+                            if (skipDepth > 0) {
+                                skipDepth++;
+                            } else {
+                                const isSkipTag = (tag === 'script' || tag === 'style');
+                                const clsM = /\bclass\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(tok);
+                                const clsVal = clsM ? (clsM[1] || clsM[2] || '') : '';
+                                if (isSkipTag || /\b(?:katex|obs-sym)\b/.test(clsVal)) {
+                                    skipDepth = 1;
+                                }
+                            }
+                        }
+                    }
+                }
+                out += tok;
+            } else {
+                out += (skipDepth > 0) ? tok : wrapObsSymPlainText(tok);
+            }
+        }
+        return out;
+    }
     function fmtObsWithChem(raw, prefixHtml) {
+        ensureObsSymStyle();
         try {
             const text = String(raw == null ? '' : raw);
             if (!text) return prefixHtml || '';
@@ -588,9 +678,9 @@
                 if (i > 0 && !segs[i - 1].isBlock && !segs[i].isBlock) out += '<br>';
                 out += segs[i].html;
             }
-            return out;
+            return wrapObsMathSymbols(out);
         } catch (e) {
-            return (prefixHtml || '') + fmt(raw);
+            return wrapObsMathSymbols((prefixHtml || '') + fmt(raw));
         }
     }
 
@@ -602,7 +692,7 @@
         if (b.kind === 'opt') {
             return `<div class="obs-opt"><span class="obs-opt-badge obs-opt-badge--def">${_escHtml(b.optLetter)}</span><span class="obs-opt-txt">${fmtObsWithChem(b.raw, '')}</span></div>`;
         }
-        return fmt(b.raw);
+        return wrapObsMathSymbols(fmt(b.raw));
     }
 
     function normQType(q) {
@@ -968,6 +1058,8 @@
         const upEl = document.getElementById('v8-katex-upright');
         if (upEl) css += upEl.textContent + '\n';
         css += '.katex,.katex .mathnormal,.katex .mathit,.katex .mathrm,.katex .mathbf,.katex .textrm,.katex .textit,.katex .mord{font-style:normal!important;}\n';
+        const symEl = document.getElementById('obs-katex-sym-fix');
+        css += (symEl ? symEl.textContent : OBS_KATEX_SYM_CSS) + '\n';
         return css.replace(/@font-face\s*\{(?![^}]*local\()[^}]*\}/gi, '').replace(/\]\]>/g, '');
     }
 
@@ -2029,6 +2121,8 @@
         fitOverflowKatex: fitOverflowKatex,
         fitStage: fitStage,
         collectExportCss: collectExportCss,
+        wrapObsMathSymbols: wrapObsMathSymbols,
+        ensureObsSymStyle: ensureObsSymStyle,
         buildExportSvgString: buildExportSvgString,
         prepareStageClone1080: prepareStageClone1080,
         renderStageToPngBytes: renderStageToPngBytes,
