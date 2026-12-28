@@ -1538,8 +1538,8 @@ const COLS = 24;
 
             // 4. Tự động định dạng chỉ số Hóa học & Lũy thừa thông dụng (khi không nằm trong LaTeX)
             str = str.replace(/Δ([rfa])\s*H\s*(?:0|°)\s*298/gi, 'Δ<sub>$1</sub>H<sup>0</sup><sub>298</sub>');
-            str = str.replace(/\bK\s*_\s*([A-Za-z0-9]+)\b/g, 'K<sub>$1</sub>');
-            str = str.replace(/\bK(C|P|a|b|w|sp)\b/g, 'K<sub>$1</sub>');
+            str = str.replace(/(^|[^A-Za-z0-9_\u00C0-\u024F\u1E00-\u1EFF\u0300-\u036F])K\s*_\s*([A-Za-z0-9]+)(?![A-Za-z0-9_\u00C0-\u024F\u1E00-\u1EFF\u0300-\u036F])/g, '$1K<sub>$2</sub>');
+            str = str.replace(/(^|[^A-Za-z0-9_\u00C0-\u024F\u1E00-\u1EFF\u0300-\u036F])K(C|P|a|b|w|sp)(?![A-Za-z0-9_\u00C0-\u024F\u1E00-\u1EFF\u0300-\u036F])/g, '$1K<sub>$2</sub>');
             str = str.replace(/([A-Za-z\)\]])(\d+)(?=[A-Za-z\(\[\s\.\,\;\:\+\-\=\→\⇌\)\]]|$)/g, (match, p1, p2) => {
                 if (/^[A-DF-Z]$/.test(p1) && p2.length > 2) return match;
                 return `${p1}<sub>${p2}</sub>`;

@@ -936,8 +936,8 @@
             .replace(/\\leftarrow/g, ' \u2190 ').replace(/\\Rightarrow/g, ' \u21D2 ').replace(/\\Leftarrow/g, ' \u21D0 ')
             .replace(/\\Leftrightarrow/g, ' \u21D4 ').replace(/\\Delta/g, '\u0394');
         str = str.replace(/\u0394([rfa])\s*H\s*(?:0|\u00B0)\s*298/gi, '\u0394<sub>$1</sub>H<sup>0</sup><sub>298</sub>');
-        str = str.replace(/\bK\s*_\s*([A-Za-z0-9]+)\b/g, 'K<sub>$1</sub>');
-        str = str.replace(/\bK(C|P|a|b|w|sp)\b/g, 'K<sub>$1</sub>');
+        str = str.replace(/(^|[^A-Za-z0-9_\u00C0-\u024F\u1E00-\u1EFF\u0300-\u036F])K\s*_\s*([A-Za-z0-9]+)(?![A-Za-z0-9_\u00C0-\u024F\u1E00-\u1EFF\u0300-\u036F])/g, '$1K<sub>$2</sub>');
+        str = str.replace(/(^|[^A-Za-z0-9_\u00C0-\u024F\u1E00-\u1EFF\u0300-\u036F])K(C|P|a|b|w|sp)(?![A-Za-z0-9_\u00C0-\u024F\u1E00-\u1EFF\u0300-\u036F])/g, '$1K<sub>$2</sub>');
         str = str.replace(/([A-Za-z\)\]])(\d+)(?=[A-Za-z\(\[\s\.\,\;\:\+\-\=\u2192\u21CC\)\]]|$)/g, function (m, p1, p2) {
             if (/^[A-DF-Z]$/.test(p1) && p2.length > 2) return m;
             return p1 + '<sub>' + p2 + '</sub>';
@@ -969,7 +969,7 @@
         emit(seg.slice(last));
         return out;
     }
-    var CHEM_BLACKLIST = /^(?:HS|GV|THPT|THCS|SGK|GDPT|VD|NXB|BGD|IUPAC|DNA|RNA|ATP|NADH|pH|pOH|mL|mg|kg|km|cm|mm|nm|pm|mol|atm|bar|kJ|kcal|eV|Hz|MHz|GHz)$/i;
+    var CHEM_BLACKLIST = /^(?:HS|GV|THPT|THCS|SGK|GDPT|VD|NXB|BGD|IUPAC|ĐKC|ĐKTC|DNA|RNA|ATP|NADH|pH|pOH|mL|mg|kg|km|cm|mm|nm|pm|mol|atm|bar|kJ|kcal|eV|Hz|MHz|GHz)$/i;
     var CHEM_CLASS_RE = /^(?:10|11|12)[A-Z]\d*$/;
     var CHEM_VN_RE = /[\u00C0-\u024F\u1E00-\u1EFF]/;
     var CHEM_ELEM2_RE = /^(?:HCl|HBr|HF|HI|NaOH|KOH|LiOH|NaCl|NaBr|NaI|NaF|KCl|KBr|KI|AgCl|AgBr|AgI|CuO|FeO|MgO|CaO|BaO|ZnO|PbO|HgO|CO|NO|SO|FeS|CuS|ZnS|PbS|AlN|MgS|CaS|NaH|KH|LiH)$/;
@@ -1021,6 +1021,9 @@
             return chunk.replace(tokRe, function (match, offset) {
                 var plain = decodeEnt(match.replace(/<[^>]+>/g, ''));
                 if (!plain || CHEM_VN_RE.test(plain) || CHEM_CLASS_RE.test(plain) || CHEM_BLACKLIST.test(plain)) return match;
+                var prevCh = offset > 0 ? chunk.charAt(offset - 1) : '';
+                var nextCh = chunk.charAt(offset + match.length);
+                if ((prevCh && /[\u00C0-\u024F\u1E00-\u1EFF\u0300-\u036F]/.test(prevCh)) || (nextCh && /[\u00C0-\u024F\u1E00-\u1EFF\u0300-\u036F]/.test(nextCh))) return match;
                 var before = chunk.slice(Math.max(0, offset - 10), offset);
                 if (/(?:Câu|Phần|PHẦN|Bài|Mục)\s*$/i.test(before)) return match;
                 var after = chunk.slice(offset + match.length, offset + match.length + 10);
