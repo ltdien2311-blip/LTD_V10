@@ -429,7 +429,7 @@
                     cls.includes('katex') || cls.includes('obs-q-num') ||
                     cls.includes('obs-opt-lbl') || cls.includes('obs-opt-badge') ||
                     cls.includes('obs-tf-pill') || cls.includes('obs-hl-') ||
-                    cls.includes('obs-manual-hl') || cls.includes('obs-sa-ans-line')) {
+                    cls.includes('obs-manual-hl') || cls.includes('obs-sa-ans-line') || cls.includes('obs-chem-eq')) {
                     skip = true; break;
                 }
                 p = p.parentNode;
@@ -447,13 +447,160 @@
         });
     }
 
+    // [MT-121] Kế thừa ngắt phương trình Hóa học thông minh (MT-119c) cô lập riêng cho OBS Studio 1920x1080
+    const OBS_CHEM_ARROW_RE = /(?:\u21CC|\u21C4|\u2192|\u27F6|\u21CB|\\xrightleftharpoons|\\rightleftharpoons|\\xrightarrow|\\longrightarrow|\\rightarrow|<=>|->)/;
+    function obsLockChemStates(str) {
+        const docApi = (typeof window !== 'undefined' && window.__CODE93_DOC) ? window.__CODE93_DOC : null;
+        if (docApi && typeof docApi.lockChemStates === 'function') return docApi.lockChemStates(str);
+        return String(str == null ? '' : str);
+    }
+    function obsHasChemSide(part) {
+        const p = String(part || '').replace(/<[^>]+>/g, '').replace(/\$|\\mathrm\{|\\text\{|\\ce\{|\}/g, '').trim();
+        return /[A-Z][a-z]?(?:_|\d|\(|\^|\+|-|[A-Z])/.test(p) || /(?:^|[\s+\d])(?:H2O|CO2|SO2|NO2|NH3|HCl|NaOH|KOH|O2|H2|N2|Cl2|Fe|Cu|Zn|Mg|Al|Na|K|Ca|Ba|Ag)\b/.test(p);
+    }
+    function splitObsChemLine(ln) {
+        if (!ln) return null;
+        const s = String(ln);
+        if (s.indexOf('@@TBL_') >= 0 || /@@IMG_/.test(s) || /<table\b/i.test(s)) return null;
+        const docApi = (typeof window !== 'undefined' && window.__CODE93_DOC) ? window.__CODE93_DOC : null;
+        if (docApi && typeof docApi.splitChemEquationLine === 'function') {
+            const sp = docApi.splitChemEquationLine(s, null);
+            if (sp) {
+                let eqLines = sp.eqLines || [];
+                // Nếu là PTHH KaTeX bị mix.js bẻ 2 dòng theo khổ A4 -> gom lại 1 khối KaTeX liền để __MT93C4_FIT_KATEX đo pixel cột OBS ngắt đúng 1 lần
+                if (eqLines.length > 1 && (/\$/.test(s) || s.indexOf('\\(') >= 0)) {
+                    const stIdx = sp.prefix ? (s.indexOf(sp.prefix) + sp.prefix.length) : 0;
+                    const enIdx = sp.suffix ? s.lastIndexOf(sp.suffix) : s.length;
+                    const rawEq = (enIdx > stIdx) ? s.slice(stIdx, enIdx).trim() : eqLines.join(' ');
+                    eqLines = [obsLockChemStates(rawEq)];
+                }
+                return { prefix: sp.prefix || '', eqLines, suffix: sp.suffix || '' };
+            }
+        }
+        // Nhánh tách phương trình ngắn trên OBS (giữ nguyên nguyên tắc MT-119c: không tách PTHH trong ngoặc đơn hay kẹp giữa câu không có ': ')
+        const arM = OBS_CHEM_ARROW_RE.exec(s);
+        if (!arM) return null;
+        const arPos = arM.index;
+        const scanState = (str, upto) => {
+            let pd = 0, inD = false;
+            for (let k = 0; k < upto; k++) {
+                const ch = str[k];
+                if (ch === '$' && (k === 0 || str[k - 1] !== '\\')) { if (str[k + 1] === '$') k++; inD = !inD; }
+                else if (!inD) { if (ch === '(') pd++; else if (ch === ')' && pd > 0) pd--; }
+            }
+            return { pd, inD };
+        };
+        if (scanState(s, arPos).pd > 0) return null;
+        let prefix = '', body = s, suffix = '', colonIdx = -1, pd = 0, inD = false;
+        for (let k = 0; k < arPos; k++) {
+            const ch = s[k];
+            if (ch === '$' && (k === 0 || s[k - 1] !== '\\')) { if (s[k + 1] === '$') k++; inD = !inD; }
+            else if (!inD) {
+                if (ch === '(') pd++;
+                else if (ch === ')' && pd > 0) pd--;
+                else if (ch === ':' && pd === 0 && /\s/.test(s[k + 1] || '')) colonIdx = k;
+            }
+        }
+        if (colonIdx >= 0) {
+            prefix = s.slice(0, colonIdx + 1).trim();
+            body = s.slice(colonIdx + 1).trim();
+        } else {
+            const beforeClean = s.slice(0, arPos).replace(/\$[^$]*\$/g, ' ').replace(/<[^>]+>/g, ' ').trim();
+            const proseWords = beforeClean.split(/\s+/).filter(w => {
+                const wc = w.replace(/^[^A-Za-zÀ-ỹ]+|[^A-Za-zÀ-ỹ]+$/g, '');
+                return wc.length >= 2 && !/[0-9^_+\-]/.test(w) && !/^[A-Z][a-z]?[A-Z]/.test(wc) &&
+                    /^[a-zàáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđA-ZÀÁẠẢÃÂẦẤẬẨẪĂẰẮẶẲẴÈÉẸẺẼÊỀẾỆỂỄÌÍỊỈĨÒÓỌỎÕÔỒỐỘỔỖƠỜỚỢỞỠÙÚỤỦŨƯỪỨỰỬỮỲÝỴỶỸĐ]+$/.test(wc);
+            });
+            if (proseWords.length >= 3) return null;
+        }
+        const arInBody = OBS_CHEM_ARROW_RE.exec(body);
+        if (!arInBody) return null;
+        const endStart = arInBody.index + arInBody[0].length;
+        const isProseTail = (tail, punct) => {
+            const t = tail.replace(/^\s+/, '');
+            if (!t) return false;
+            if (punct === '.') return /^[A-ZĐÀÁẠẢÃÂẦẤẬẨẪĂẰẮẶẲẴÈÉẸẺẼÊỀẾỆỂỄÌÍỊỈĨÒÓỌỎÕÔỒỐỘỔỖƠỜỚỢỞỠÙÚỤỦŨƯỪỨỰỬỮỲÝỴỶỸ]/.test(t);
+            const tok = t.split(/\s+/);
+            if (tok.length < 2) return false;
+            const isW = w => {
+                const wc = w.replace(/^[^A-Za-zÀ-ỹ0-9]+|[^A-Za-zÀ-ỹ0-9]+$/g, '');
+                return wc.length >= 2 && !/[0-9^_+=()\[\]]/.test(wc) && !/^[A-Z][a-z]?[A-Z]/.test(wc) &&
+                    /^[a-zàáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđA-ZÀÁẠẢÃÂẦẤẬẨẪĂẰẮẶẲẴÈÉẸẺẼÊỀẾỆỂỄÌÍỊỈĨÒÓỌỎÕÔỒỐỘỔỖƠỜỚỢỞỠÙÚỤỦŨƯỪỨỰỬỮỲÝỴỶỸĐ]+$/.test(wc);
+            };
+            return isW(tok[0]) && isW(tok[1]);
+        };
+        const stAfter = scanState(body, endStart);
+        let bpd = stAfter.pd, binD = stAfter.inD, cutIdx = -1;
+        for (let j = endStart; j < body.length; j++) {
+            const c = body[j];
+            if (c === '$' && (j === 0 || body[j - 1] !== '\\')) { if (body[j + 1] === '$') j++; binD = !binD; }
+            else if (!binD) {
+                if (c === '(') bpd++;
+                else if (c === ')' && bpd > 0) bpd--;
+                else if (bpd === 0 && (c === '.' || c === ',' || c === ';') && /\s/.test(body[j + 1] || '')) {
+                    if (isProseTail(body.slice(j + 1), c)) { cutIdx = j; break; }
+                }
+            }
+        }
+        if (cutIdx >= 0) {
+            suffix = body.slice(cutIdx + 1).trim();
+            body = body.slice(0, cutIdx + 1).trim();
+        }
+        const parts2 = body.split(arInBody[0]);
+        if (parts2.length < 2 || !obsHasChemSide(parts2[0]) || !obsHasChemSide(parts2.slice(1).join(' '))) return null;
+        return { prefix, eqLines: [obsLockChemStates(body)], suffix };
+    }
+    function fmtObsWithChem(raw, prefixHtml) {
+        try {
+            const text = String(raw == null ? '' : raw);
+            if (!text) return prefixHtml || '';
+            const lines = text.split(/\r?\n/);
+            const segs = [];
+            let usedPrefix = false;
+            lines.forEach((ln, li) => {
+                const pfx = (!usedPrefix && prefixHtml) ? prefixHtml : '';
+                if (!ln.trim()) {
+                    if (pfx) { segs.push({ html: pfx, isBlock: false }); usedPrefix = true; }
+                    return;
+                }
+                const sp = splitObsChemLine(ln);
+                if (!sp) {
+                    segs.push({ html: pfx + fmt(obsLockChemStates(ln)), isBlock: false });
+                    usedPrefix = true;
+                    return;
+                }
+                if (sp.prefix) {
+                    segs.push({ html: pfx + fmt(obsLockChemStates(sp.prefix)), isBlock: false });
+                    usedPrefix = true;
+                } else if (pfx) {
+                    segs.push({ html: pfx, isBlock: false });
+                    usedPrefix = true;
+                }
+                const eqHtml = sp.eqLines.map(el => fmt(el)).join('<br>');
+                segs.push({ html: `<span class="obs-chem-eq" style="display:block;text-align:center;margin:6px 0;">${eqHtml}</span>`, isBlock: true });
+                if (sp.suffix) {
+                    segs.push({ html: fmt(obsLockChemStates(sp.suffix)), isBlock: false });
+                }
+            });
+            if (!segs.length) return prefixHtml || '';
+            let out = '';
+            for (let i = 0; i < segs.length; i++) {
+                if (i > 0 && !segs[i - 1].isBlock && !segs[i].isBlock) out += '<br>';
+                out += segs[i].html;
+            }
+            return out;
+        } catch (e) {
+            return (prefixHtml || '') + fmt(raw);
+        }
+    }
+
     function buildBlockHtml(b) {
         if (b.kind === 'stem') {
             const prefix = b.prefixLabel ? `<span class="obs-q-num">${_escHtml(b.prefixLabel)}</span>` : '';
-            return `<div class="obs-q-stem">${prefix}${fmt(b.raw)}</div>`;
+            return `<div class="obs-q-stem">${fmtObsWithChem(b.raw, prefix)}</div>`;
         }
         if (b.kind === 'opt') {
-            return `<div class="obs-opt"><span class="obs-opt-badge obs-opt-badge--def">${_escHtml(b.optLetter)}</span><span class="obs-opt-txt">${fmt(b.raw)}</span></div>`;
+            return `<div class="obs-opt"><span class="obs-opt-badge obs-opt-badge--def">${_escHtml(b.optLetter)}</span><span class="obs-opt-txt">${fmtObsWithChem(b.raw, '')}</span></div>`;
         }
         return fmt(b.raw);
     }
