@@ -464,16 +464,10 @@
         if (s.indexOf('@@TBL_') >= 0 || /@@IMG_/.test(s) || /<table\b/i.test(s)) return null;
         const docApi = (typeof window !== 'undefined' && window.__CODE93_DOC) ? window.__CODE93_DOC : null;
         if (docApi && typeof docApi.splitChemEquationLine === 'function') {
-            const sp = docApi.splitChemEquationLine(s, null);
+            // [MT-122b] Kế thừa trực tiếp 1 nguồn chân lý từ mix.js (tự tách bán phản ứng không có ':', chống dính chữ, không bẻ đôi trước khi OBS đo pixel)
+            const sp = docApi.splitChemEquationLine(s, { forceSplit: true, noInnerBreak: true });
             if (sp) {
-                let eqLines = sp.eqLines || [];
-                // Nếu là PTHH KaTeX bị mix.js bẻ 2 dòng theo khổ A4 -> gom lại 1 khối KaTeX liền để __MT93C4_FIT_KATEX đo pixel cột OBS ngắt đúng 1 lần
-                if (eqLines.length > 1 && (/\$/.test(s) || s.indexOf('\\(') >= 0)) {
-                    const stIdx = sp.prefix ? (s.indexOf(sp.prefix) + sp.prefix.length) : 0;
-                    const enIdx = sp.suffix ? s.lastIndexOf(sp.suffix) : s.length;
-                    const rawEq = (enIdx > stIdx) ? s.slice(stIdx, enIdx).trim() : eqLines.join(' ');
-                    eqLines = [obsLockChemStates(rawEq)];
-                }
+                const eqLines = (sp.eqLines && sp.eqLines.length) ? sp.eqLines : [];
                 return { prefix: sp.prefix || '', eqLines, suffix: sp.suffix || '' };
             }
         }

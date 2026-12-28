@@ -6064,7 +6064,7 @@ const COLS = 24;
                 '.mt99c-q-label{font-weight:bold;color:#0000FF;}',
                 '.mt99c-mc-grid-4{display:grid;grid-template-columns:repeat(4,1fr);gap:4pt 8pt;margin:0 0 6pt 14pt;text-align:left;}',
                 '.mt99c-mc-grid-2{display:grid;grid-template-columns:repeat(2,1fr);gap:4pt 10pt;margin:0 0 6pt 14pt;text-align:left;}',
-                '.mt99c-mc-grid-1{margin:0 0 6pt 14pt;text-align:justify;}',
+                '.mt99c-mc-grid-1{margin:0 0 6pt 0;text-indent:14pt;text-align:justify;}',
                 '.mt99c-dotline{height:20pt;border-bottom:1.2pt dotted #334155;margin:0 0 2pt 0;width:100%;}',
                 '.mt99c-dot-row{display:flex;align-items:center;justify-content:space-between;padding:4px 6px;border-bottom:1px dashed #f1f5f9;border-left:3px solid transparent;border-radius:6px;transition:background-color .12s;}',
                 '.mt99c-dot-row.is-active{background:#dbeafe;border-left-color:#0284c7;}',
@@ -6427,9 +6427,29 @@ const COLS = 24;
                             if (cols === 1) {
                                 opts.forEach(function (o, j) {
                                     var ok = withAns && q.correct === j;
-                                    var lab = '<b>' + (ok ? '<span class="mt99c-u">' + L[j] + '.</span>' : L[j] + '.') + '</b> ';
-                                    var body = ok ? '<span class="mt99c-u">' + fmtHtml(o) + '</span>' : fmtHtml(o);
-                                    blocks.push(makeP(lab + body, 'mt99c-mc-grid-1', qKey + '_opt_' + j));
+                                    var labBase = '<b>' + (ok ? '<span class="mt99c-u">' + L[j] + '.</span>' : L[j] + '.') + '</b> ';
+                                    var oLines = String(o || '').split(/\r?\n/);
+                                    oLines.forEach(function (oln, li) {
+                                        var lab = li === 0 ? labBase : '';
+                                        var oKey = li === 0 ? (qKey + '_opt_' + j) : (qKey + '_opt_' + j + '_' + li);
+                                        var cSpMc = _splitChem ? _splitChem(oln, null) : null;
+                                        if (cSpMc) {
+                                            if (cSpMc.prefix) {
+                                                var pHMc = fmtHtml(_lockChem(cSpMc.prefix));
+                                                blocks.push(makeP(lab + (ok ? '<span class="mt99c-u">' + pHMc + '</span>' : pHMc), 'mt99c-mc-grid-1', oKey));
+                                                lab = '';
+                                            }
+                                            var eqMcH = lab + cSpMc.eqLines.map(function (el) { return fmtHtml(el); }).join('<br>');
+                                            blocks.push(makeP(ok ? '<span class="mt99c-u">' + eqMcH + '</span>' : eqMcH, 'mt99c-mc-grid-1 mt99c-chem-eq', '', { 'data-lf-skip': '1', style: 'text-align:center;text-indent:0;margin:3pt 0;' }));
+                                            if (cSpMc.suffix) {
+                                                var sHMc = fmtHtml(_lockChem(cSpMc.suffix));
+                                                blocks.push(makeP(ok ? '<span class="mt99c-u">' + sHMc + '</span>' : sHMc, 'mt99c-mc-grid-1', '', { style: 'text-indent:0;' }));
+                                            }
+                                        } else {
+                                            var bMc = ok ? '<span class="mt99c-u">' + fmtHtml(_lockChem(oln)) + '</span>' : fmtHtml(_lockChem(oln));
+                                            blocks.push(makeP(lab + bMc, 'mt99c-mc-grid-1', oKey));
+                                        }
+                                    });
                                 });
                             } else {
                                 var gEl = document.createElement('div');
@@ -6469,7 +6489,7 @@ const COLS = 24;
                                 });
                             });
                         } else if (q._vbaType === 'sa' && withAns) {
-                            blocks.push(makeP('<b>A. ' + _escHtml(q.sa != null ? String(q.sa).trim() : '?') + '</b>', 'mt99c-p', ''));
+                            blocks.push(makeP('<b>A. ' + _escHtml(q.sa != null ? String(q.sa).trim() : '?') + '</b>', 'mt99c-p', '', { style: 'text-indent:14pt;' }));
                         }
                         if (!withAns) {
                             var nDots = _mt99cResolveDotLines(state.dotLinesMap, q);
@@ -6488,13 +6508,33 @@ const COLS = 24;
                             blocks.push(makeP('<b>Lời giải</b>', 'mt99c-p', '', { style: 'text-indent:14pt;', 'data-q-key': qKey }));
                             if (hasMainSol) {
                                 String(q.sol || q.solution || '').split(/\r?\n/).forEach(function (sl, li) {
-                                    blocks.push(makeP(fmtHtml(sl), 'mt99c-p', qKey + '_sol_' + li, { style: 'text-indent:14pt;' }));
+                                    var cSpSol = _splitChem ? _splitChem(sl, null) : null;
+                                    if (cSpSol) {
+                                        if (cSpSol.prefix) blocks.push(makeP(fmtHtml(_lockChem(cSpSol.prefix)), 'mt99c-p', qKey + '_sol_' + li, { style: 'text-indent:14pt;' }));
+                                        var eqSolH = cSpSol.eqLines.map(function (el) { return fmtHtml(el); }).join('<br>');
+                                        blocks.push(makeP(eqSolH, 'mt99c-p mt99c-chem-eq', '', { 'data-lf-skip': '1', style: 'text-align:center;text-indent:0;margin:3pt 0;' }));
+                                        if (cSpSol.suffix) blocks.push(makeP(fmtHtml(_lockChem(cSpSol.suffix)), 'mt99c-p', '', { style: 'text-indent:0;' }));
+                                    } else {
+                                        blocks.push(makeP(fmtHtml(_lockChem(sl)), 'mt99c-p', qKey + '_sol_' + li, { style: 'text-indent:14pt;' }));
+                                    }
                                 });
                             }
                             tfSolList.forEach(function (item) {
                                 var prefix = '<b>' + ('abcd'[item.idx] || '') + ')</b> ';
                                 String(item.text).split(/\r?\n/).forEach(function (sl, li) {
-                                    blocks.push(makeP((li === 0 ? prefix : '') + fmtHtml(sl), 'mt99c-p', qKey + '_tfsol_' + item.idx + '_' + li, { style: 'text-indent:14pt;' }));
+                                    var labTfS = li === 0 ? prefix : '';
+                                    var cSpTfS = _splitChem ? _splitChem(sl, null) : null;
+                                    if (cSpTfS) {
+                                        if (cSpTfS.prefix) {
+                                            blocks.push(makeP(labTfS + fmtHtml(_lockChem(cSpTfS.prefix)), 'mt99c-p', qKey + '_tfsol_' + item.idx + '_' + li, { style: 'text-indent:14pt;' }));
+                                            labTfS = '';
+                                        }
+                                        var eqTfSH = labTfS + cSpTfS.eqLines.map(function (el) { return fmtHtml(el); }).join('<br>');
+                                        blocks.push(makeP(eqTfSH, 'mt99c-p mt99c-chem-eq', '', { 'data-lf-skip': '1', style: 'text-align:center;text-indent:0;margin:3pt 0;' }));
+                                        if (cSpTfS.suffix) blocks.push(makeP(fmtHtml(_lockChem(cSpTfS.suffix)), 'mt99c-p', '', { style: 'text-indent:0;' }));
+                                    } else {
+                                        blocks.push(makeP(labTfS + fmtHtml(_lockChem(sl)), 'mt99c-p', qKey + '_tfsol_' + item.idx + '_' + li, { style: 'text-indent:14pt;' }));
+                                    }
                                 });
                             });
                         }

@@ -1452,17 +1452,34 @@
         });
     }
     // [MT-119] Khóa khoảng trắng không ngắt giữa công thức/ion và trạng thái (aq)/(l)/(g)/(s) + tách PTHH dài sang đoạn căn giữa
+    function fixChemWordGlue(s) {
+        // [MT-122a] Chèn 1 khoảng trắng an toàn giữa chữ tiếng Việt thường dính sát công thức/bán phản ứng (VD: "oxi hoá2O²⁻" -> "oxi hoá 2O²⁻")
+        return String(s == null ? '' : s)
+            .replace(/([a-zàáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ])(\d+[A-Z][a-zA-Z0-9₀-₉\u00B9\u00B2\u00B3\u2070\u2074-\u2079⁺⁻^_\(\)<\/>]*\s*(?:\u21CC|\u21C4|\u2192|\u27F6|\u21CB|\\xrightleftharpoons|\\rightleftharpoons|\\xrightarrow|\\longrightarrow|\\rightarrow|<=>))/g, '$1 $2')
+            .replace(/([a-zàáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ])(\$[^$]*(?:\u21CC|\u21C4|\u2192|\u27F6|\u21CB|\\xrightleftharpoons|\\rightleftharpoons|\\xrightarrow|\\longrightarrow|\\rightarrow|<=>)[^$]*\$)/g, '$1 $2')
+            .replace(/([a-zàáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ])(\d+[A-Z](?:<sub>|<sup>|₀|₁|₂|₃|₄|₅|₆|₇|₈|₉|⁰|¹|²|³|⁴|⁵|⁶|⁷|⁸|⁹|⁺|⁻))/g, '$1 $2');
+    }
     function lockChemStates(s) {
-        return String(s == null ? '' : s).replace(/([A-Za-z0-9)\]⁺⁻+\-]|<\/(?:sub|sup)>)[ \t]+(\(\s*(?:aq|g|l|s)\s*\))/gi, function (m, a, b) {
+        return fixChemWordGlue(s).replace(/([A-Za-z0-9)\]⁺⁻+\-]|<\/(?:sub|sup)>)[ \t]+(\(\s*(?:aq|g|l|s)\s*\))/gi, function (m, a, b) {
             return a + '\u00A0' + b;
         }).replace(/(\([ \t]*(?:màu|mầu|khí|kết tủa|rắn|lỏng|dung dịch)[^)]{0,24}\))/gi, function (m) {
             return m.replace(/[ \t]+/g, '\u00A0');
         });
     }
+    function lockInlineChemArrow(s) {
+        // Khóa khoảng trắng quanh mũi tên & dấu + trong PTHH/bán phản ứng ngắn giữ inline để Word không bẻ đôi ngay trước '→'
+        return String(s == null ? '' : s).replace(/([A-Za-z0-9₀-₉\u00B9\u00B2\u00B3\u2070\u2074-\u2079⁺⁻\)\]↑↓>]+)[ \t]*(\u21CC|\u21C4|\u2192|\u27F6|\u21CB|<=>)[ \t]*([A-Za-z0-9₀-₉\u00B9\u00B2\u00B3\u2070\u2074-\u2079⁺⁻\(\[<+\-]+)/g, function (m, l, ar, r) {
+            return l + '\u00A0' + ar + '\u00A0' + r;
+        });
+    }
     var CHEM_ARROW_RE = /(?:\u21CC|\u21C4|\u2192|\u27F6|\u21CB|\\xrightleftharpoons|\\rightleftharpoons|\\xrightarrow|\\longrightarrow|\\rightarrow|<=>)/;
     function hasChemSide(part) {
         var p = String(part || '').replace(/<[^>]+>/g, '').replace(/\$|\\mathrm\{|\\text\{|\\ce\{|\}/g, '').trim();
-        return /[A-Z][a-z]?(?:_|\d|\(|\^|\+|-)/.test(p) || /\b(?:H2O|CO2|SO2|NO2|NH3|HCl|NaOH|KOH|O2|H2|N2|Cl2)\b/.test(p);
+        if (/[A-Z][a-z]?(?:_|\d|\(|\^|\+|-|[₀-₉\u00B9\u00B2\u00B3\u2070\u2074-\u2079⁺⁻])/.test(p)) return true;
+        if (/\b(?:H2O|CO2|SO2|NO2|NH3|HCl|NaOH|KOH|O2|H2|N2|Cl2|Br2|I2|Fe|Cu|Zn|Mg|Al|Na|K|Ca|Ba|Ag)\b/.test(p)) return true;
+        // [MT-122a] Nhận diện bán phản ứng có electron (VD: "4e", "2e⁻", "e-")
+        if (/(?:^|[\s+\-\d])\d*e(?:[⁻\-]|\^\{?-?\}?)?(?:[.,;\s)]|$)/.test(p) && /[A-Z0-9₀-₉\u00B9\u00B2\u00B3\u2070\u2074-\u2079⁺⁻↑↓+]/.test(p)) return true;
+        return false;
     }
     function measureApproxTw(s) {
         var plain = String(s || '')
@@ -1473,7 +1490,9 @@
     }
     function splitChemEquationLine(ln, po) {
         if (!ln || (po && po.inTable)) return null;
-        var s = String(ln);
+        var forceSplit = !!(po && po.forceSplit);
+        var noInnerBreak = !!(po && po.noInnerBreak);
+        var s = fixChemWordGlue(String(ln));
         // Không tách nếu có bảng, chỉ có ảnh, hoặc đã có sẵn xuống dòng cứng
         if (hasTableToken(s) || /@@IMG_/.test(s)) return null;
         if (!CHEM_ARROW_RE.test(s)) return null;
@@ -1519,17 +1538,66 @@
             prefix = s.slice(0, colonIdx + 1).trim();
             body = s.slice(colonIdx + 1).trim();
         } else {
-            // [MT-119c] Không có ':' dẫn trước: nếu trước mũi tên có >= 3 từ văn xuôi tiếng Việt -> giữ inline
-            var beforeClean = s.slice(0, arPos).replace(/\$[^$]*\$/g, ' ').replace(/<[^>]+>/g, ' ').trim();
-            var proseWords = beforeClean.split(/\s+/).filter(function (w) {
-                var wc = w.replace(/^[^A-Za-zÀ-ỹ]+|[^A-Za-zÀ-ỹ]+$/g, '');
-                if (!wc || wc.length < 2) return false;
-                if (/[0-9^_+\-]/.test(w)) return false;
-                // Loại bỏ các ký hiệu công thức hóa học phổ biến viết hoa xen kẽ
+            // [MT-122a] Không có ':' dẫn trước: quét ngược từ mũi tên để tách câu dẫn văn xuôi và PTHH/bán phản ứng (VD: "...quá trình oxi hoá 2O²⁻ → O₂ ↑ + 4e.")
+            var isProseWord = function (w) {
+                var raw = String(w || '').trim();
+                if (!raw) return false;
+                // Không phải từ văn xuôi nếu có ký tự hóa học/toán/HTML tag công thức
+                if (/[0-9₀-₉\u00B9\u00B2\u00B3\u2070\u2074-\u2079⁺⁻^_+=()\[\]\\${}]/.test(raw)) return false;
+                if (/<\/?(?:sub|sup)>/i.test(raw)) return false;
+                var wc = raw.replace(/^[^A-Za-zÀ-ỹ]+|[^A-Za-zÀ-ỹ]+$/g, '');
+                if (!wc) return false;
                 if (/^[A-Z][a-z]?[A-Z]/.test(wc)) return false;
+                if (/^(?:e|H|O|N|C|S|P|K|Fe|Cu|Zn|Mg|Al|Na|Ca|Ba|Ag|Cl|Br)$/.test(wc)) return false;
+                if (wc.length < 2) return false;
                 return /^[a-zàáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđA-ZÀÁẠẢÃÂẦẤẬẨẪĂẰẮẶẲẴÈÉẸẺẼÊỀẾỆỂỄÌÍỊỈĨÒÓỌỎÕÔỒỐỘỔỖƠỜỚỢỞỠÙÚỤỦŨƯỪỨỰỬỮỲÝỴỶỸĐ]+$/.test(wc);
-            });
-            if (proseWords.length >= 3) return null;
+            };
+            var leftStr = s.slice(0, arPos);
+            var reactStart = -1;
+            // Trường hợp 1: Mũi tên nằm trong $...$ hoặc \(...\)
+            if (arSt.inD) {
+                var openD = -1;
+                for (var dk = arPos - 1; dk >= 0; dk--) {
+                    if (s[dk] === '$' && (dk === 0 || s[dk - 1] !== '\\')) { openD = dk; break; }
+                }
+                if (openD > 0) {
+                    var preD = s.slice(0, openD).trim();
+                    if (preD && isProseWord(preD.split(/\s+/).pop())) {
+                        reactStart = openD;
+                    }
+                }
+            } else {
+                // Trường hợp 2: Unicode/HTML thuần -> quét ngược các token trước mũi tên đến từ văn xuôi cuối cùng
+                var tokMatches = [];
+                var tRe = /\S+/g, tm;
+                while ((tm = tRe.exec(leftStr)) !== null) tokMatches.push({ text: tm[0], idx: tm.index });
+                var cutTokIdx = -1;
+                for (var ti = tokMatches.length - 1; ti >= 0; ti--) {
+                    if (isProseWord(tokMatches[ti].text)) {
+                        cutTokIdx = ti;
+                        break;
+                    }
+                }
+                if (cutTokIdx >= 0 && cutTokIdx < tokMatches.length - 1) {
+                    reactStart = tokMatches[cutTokIdx + 1].idx;
+                }
+            }
+            if (reactStart > 0) {
+                var candPre = s.slice(0, reactStart).trim();
+                var candBody = s.slice(reactStart).trim();
+                var candPreWords = candPre.replace(/\$[^$]*\$/g, ' ').replace(/<[^>]+>/g, ' ').trim().split(/\s+/).filter(isProseWord);
+                var candAr = CHEM_ARROW_RE.exec(candBody);
+                if (candPreWords.length >= 1 && candAr && hasChemSide(candBody.slice(0, candAr.index))) {
+                    prefix = candPre;
+                    body = candBody;
+                } else if (candPreWords.length >= 3) {
+                    return null;
+                }
+            } else {
+                var beforeClean = leftStr.replace(/\$[^$]*\$/g, ' ').replace(/<[^>]+>/g, ' ').trim();
+                var proseWords = beforeClean.split(/\s+/).filter(isProseWord);
+                if (proseWords.length >= 3) return null;
+            }
         }
 
         // Tìm dấu kết thúc phương trình (suffix): '. ' / ', ' / '; ' ngoài ngoặc & ngoài $...$
@@ -1585,11 +1653,13 @@
         var eqTw = measureApproxTw(body);
         var sufTw = measureApproxTw(suffix);
 
-        // [MT-119c] Hội đồng mục 4: Xét cả bề rộng suffix khi quyết định giữ inline 1 dòng hay tách dòng
-        if (suffix && prefix) {
-            if (preTw + eqTw + sufTw <= Math.round(TEXT_W * 0.88) && eqTw <= Math.round(TEXT_W * 0.50)) return null;
-        } else if (preTw + eqTw <= Math.round(TEXT_W * 0.80) && eqTw <= Math.round(TEXT_W * 0.50)) {
-            return null;
+        // [MT-122a] Với cờ forceSplit (OBS Studio) luôn tách phương trình; Word xét bề rộng dòng
+        if (!forceSplit) {
+            if (suffix && prefix) {
+                if (preTw + eqTw + sufTw <= Math.round(TEXT_W * 0.72) && eqTw <= Math.round(TEXT_W * 0.45)) return null;
+            } else if (preTw + eqTw <= Math.round(TEXT_W * 0.68) && eqTw <= Math.round(TEXT_W * 0.45)) {
+                return null;
+            }
         }
 
         var eqLocked = lockChemStates(body);
@@ -1610,7 +1680,7 @@
             return [left, right];
         };
         var eqLines = [eqLocked];
-        if (eqTw > Math.round(TEXT_W * 0.94)) {
+        if (!noInnerBreak && eqTw > Math.round(TEXT_W * 0.94)) {
             var arrM2 = CHEM_ARROW_RE.exec(eqLocked);
             if (arrM2 && arrM2.index > 6 && arrM2.index < eqLocked.length - 6) {
                 eqLines = safeBreakAt(eqLocked, arrM2.index);
@@ -1674,7 +1744,7 @@
                         }
                         return;
                     }
-                    var lnLocked = imgOnly ? lnOut : lockChemStates(lnOut);
+                    var lnLocked = imgOnly ? lnOut : lockInlineChemArrow(lockChemStates(lnOut));
                     var pInner = (first ? (labelRuns || '') : '') + inlineXml(doc, lnLocked, fLine);
                     var isCenteredChemBr = (pInner.indexOf('<w:br/>') !== -1 && po && po.jc === 'center');
                     pushP(pInner, vbaParaOpts(doc, pInner, Object.assign({}, po, { keepNext: false }, !first ? { pageBreakBefore: false } : {}, li > 0 ? { before: 0 } : {}, stmt ? { firstLine: STMT_IND, left: 0 } : {}, jcTxt ? { jc: jcTxt, left: 0 } : {}, imgOnly ? { jc: jcImg, left: 0 } : {}, (pInner.indexOf('<w:br/>') !== -1 && !isCenteredChemBr) ? { jc: 'left' } : {})));
@@ -1820,11 +1890,7 @@
                 var okT = withAns && q.correct === k;
                 var fT = okT ? { b: true, color: 'FF0000' } : {};
                 var lblT = C.textRun(L[k] + '. ', Object.assign({ b: true }, okT ? { color: 'FF0000' } : {}));
-                if (hasTableToken(opts[k])) {
-                    out = out.concat(richBlock(doc, opts[k], lblT, { jc: 'left', before: 40, after: 40, left: IND, keepNext: false }, fT));
-                } else {
-                    out.push(P(lblT + inlineXml(doc, opts[k], fT), { jc: 'left', before: 40, after: 40, left: IND, keepNext: false }));
-                }
+                out = out.concat(richBlock(doc, opts[k], lblT, { jc: 'both', firstLine: IND, left: 0, before: 40, after: 40, keepNext: false }, fT));
             }
             return out;
         }
@@ -1836,6 +1902,21 @@
         };
         var colW = Math.floor((TEXT_W - IND) / cols);
         var tabs = []; for (var t = 1; t < cols; t++) tabs.push({ pos: IND + colW * t });
+        if (cols === 1) {
+            var nOpts = opts.length;
+            for (var i1 = 0; i1 < nOpts; i1++) {
+                var ok1 = withAns && q.correct === i1;
+                var f1 = ok1 ? { b: true, color: 'FF0000' } : {};
+                var lbl1 = C.textRun(L[i1] + '. ', Object.assign({ b: true }, ok1 ? { color: 'FF0000' } : {}));
+                var kn1 = i1 < nOpts - 1 && (i1 === 0 || i1 === nOpts - 2);
+                var blks1 = richBlock(doc, opts[i1], lbl1, { jc: 'both', firstLine: IND, left: 0, before: 40, after: 40, keepNext: false }, f1);
+                if (kn1 && blks1.length) {
+                    blks1[blks1.length - 1] = blks1[blks1.length - 1].replace('<w:pPr>', '<w:pPr><w:keepNext/>');
+                }
+                out = out.concat(blks1);
+            }
+            return out;
+        }
         for (var i = 0; i < opts.length; i += cols) {
             var row = [];
             for (var j = i; j < Math.min(opts.length, i + cols); j++) row.push(one(j));
@@ -1864,15 +1945,16 @@
                 var on = withAns && q.tfKnown && q.tf[i];
                 var f = on ? { b: true, color: 'FF0000' } : {};
                 var tfLbl = C.textRun('abcd'[i] + ') ', Object.assign({}, f, { b: true }));
-                if (hasTableToken(o)) {
-                    out = out.concat(richBlock(doc, o, tfLbl, { jc: 'both', firstLine: 283, before: 20, after: 20, keepNext: false }, f));
-                } else {
-                    out.push(P(tfLbl + inlineXml(doc, o, f), { jc: 'both', firstLine: 283, before: 40, after: 40, keepNext: i === 0 || i === 2 || (withAns && !!q.tfSol[i]) }));
+                var tfBlks = richBlock(doc, o, tfLbl, { jc: 'both', firstLine: 283, left: 0, before: 40, after: 40, keepNext: false }, f);
+                var tfKn = (i === 0 || i === 2 || (withAns && !!q.tfSol[i]));
+                if (tfKn && tfBlks.length) {
+                    tfBlks[tfBlks.length - 1] = tfBlks[tfBlks.length - 1].replace('<w:pPr>', '<w:pPr><w:keepNext/>');
                 }
+                out = out.concat(tfBlks);
                 if (withAns && q.tfSol[i] && q.tfSol[i].trim()) out = out.concat(richBlock(doc, q.tfSol[i], C.textRun('Giải thích ý ' + 'abcd'[i] + '): ', { i: true, b: true }), { left: 284, before: 0, after: 0 }, { i: true }));
             });
         } else if (q.type === 'sa' && withAns) {
-            out.push(P(C.textRun('A. ' + (q.sa != null && String(q.sa).trim() ? String(q.sa).trim() : '?'), { b: true }), { jc: 'left', before: 20, after: 20 }));
+            out.push(P(C.textRun('A. ' + (q.sa != null && String(q.sa).trim() ? String(q.sa).trim() : '?'), { b: true }), { jc: 'both', firstLine: 283, left: 0, before: 20, after: 20 }));
         }
         if (withAns) {
             var solTxt = buildVbaSolText(q);
@@ -1881,10 +1963,10 @@
                 out = out.concat(richBlock(doc, solTxt, '', { jc: 'both', firstLine: 283, before: 0, after: 0 }, {}));
             }
             if (q.type === 'es' && !solTxt) {
-                out.push(P(C.textRun('Hướng dẫn chấm: ', { b: true }) + C.textRun('(chưa có lời giải / hướng dẫn chấm)', { i: true }), { jc: 'left', before: 20, after: 40 }));
+                out.push(P(C.textRun('Hướng dẫn chấm: ', { b: true }) + C.textRun('(chưa có lời giải / hướng dẫn chấm)', { i: true }), { jc: 'both', firstLine: 283, left: 0, before: 20, after: 40 }));
             }
             if (q.type === 'sa' && !hasTrailingAnswerLine(solTxt)) {
-                out.push(P(C.textRun('Đáp án: ' + (q.sa != null && String(q.sa).trim() ? String(q.sa).trim() : '?'), { b: true }), { jc: 'left', before: 0, after: 40 }));
+                out.push(P(C.textRun('Đáp án: ' + (q.sa != null && String(q.sa).trim() ? String(q.sa).trim() : '?'), { b: true }), { jc: 'both', firstLine: 283, left: 0, before: 0, after: 40 }));
             }
         }
         return out;
@@ -2389,12 +2471,7 @@ function enHeader(doc, cfg, ver, withAns, total) {
                 var fLabT = Object.assign({ b: true, sz: 26 }, okT ? { u: true } : {});
                 var fTxtT = Object.assign({ sz: 26 }, okT ? { u: true } : {});
                 var lblT = C.textRun(L[kT] + '. ', fLabT);
-                if (hasTableToken(opts[kT])) {
-                    out = out.concat(richBlock(doc, opts[kT], lblT, { jc: 'left', before: 0, after: 120, line: 240, left: 283, keepNext: false }, fTxtT));
-                } else {
-                    var rXml = lblT + inlineXml(doc, opts[kT], fTxtT);
-                    out.push(P(rXml, vbaParaOpts(doc, rXml, { jc: 'left', before: 0, after: 120, left: 283 })));
-                }
+                out = out.concat(richBlock(doc, opts[kT], lblT, { jc: 'both', firstLine: 283, left: 0, before: 0, after: 120, line: 240, keepNext: false }, fTxtT));
             }
             return out;
         }
@@ -2413,6 +2490,32 @@ function enHeader(doc, cfg, ver, withAns, total) {
             }
             return C.textRun(L[k] + '. ', fLab) + inlineXml(doc, txt, fTxt);
         };
+        if (cols === 1) {
+            var nOptsV = opts.length;
+            for (var iv = 0; iv < nOptsV; iv++) {
+                var okV = withAns && q.correct === iv;
+                var fLabV = Object.assign({ b: true, sz: 26 }, okV ? { u: true } : {});
+                var fTxtV = Object.assign({ sz: 26 }, okV ? { u: true } : {});
+                var lblV = C.textRun(L[iv] + '. ', fLabV);
+                var rowPbV = !!(pbMap && qKey && (pbMap[qKey + '_opt_' + iv] || pbMap[qKey + '_opt_' + iv + '_0']));
+                var nextPbV = !!(pbMap && qKey && (pbMap[qKey + '_opt_' + (iv + 1)] || pbMap[qKey + '_opt_' + (iv + 1) + '_0']));
+                var knV = iv < nOptsV - 1 && !nextPbV && (iv === 0 || iv === nOptsV - 2);
+                var fitOptAt = lfMap ? (function (idxOpt) {
+                    return function (li) {
+                        var rawLf = li === 0
+                            ? (lfMap[qKey + '_opt_' + idxOpt] != null ? lfMap[qKey + '_opt_' + idxOpt] : lfMap[qKey + '_opt_' + idxOpt + '_0'])
+                            : lfMap[qKey + '_opt_' + idxOpt + '_' + li];
+                        return normLineFitVal(rawLf);
+                    };
+                })(iv) : null;
+                var optBlks = richBlock(doc, opts[iv], lblV, { jc: 'both', firstLine: IND, left: 0, before: 0, after: 120, line: 240, keepNext: false, pageBreakBefore: rowPbV }, fTxtV, fitOptAt);
+                if (knV && optBlks.length) {
+                    optBlks[optBlks.length - 1] = optBlks[optBlks.length - 1].replace('<w:pPr>', '<w:pPr><w:keepNext/>');
+                }
+                out = out.concat(optBlks);
+            }
+            return out;
+        }
         for (var i = 0; i < opts.length; i += cols) {
             var row = [];
             for (var j = i; j < Math.min(opts.length, i + cols); j++) {
@@ -2512,7 +2615,7 @@ function enHeader(doc, cfg, ver, withAns, total) {
                     });
                 } else if (q.type === 'sa' && withAns) {
                     var saXml = C.textRun('A. ' + (q.sa != null ? String(q.sa).trim() : '?'), { b: true, sz: 26 });
-                    doc.body.push(P(saXml, vbaParaOpts(doc, saXml, { jc: 'left', before: 0, after: 120 })));
+                    doc.body.push(P(saXml, vbaParaOpts(doc, saXml, { jc: 'both', firstLine: 283, left: 0, before: 0, after: 120 })));
                 }
                 if (!withAns) {
                     var nDots = resolveDotLines(opt, q, qKey);
@@ -2528,7 +2631,7 @@ function enHeader(doc, cfg, ver, withAns, total) {
                 }
                 if (withAns && q.type === 'sa' && !hasTrailingAnswerLine(vSol)) {
                     var ansEndXml = C.textRun('Đáp án: ' + (q.sa != null ? String(q.sa).trim() : '?'), { b: true, sz: 26 });
-                    doc.body.push(P(ansEndXml, vbaParaOpts(doc, ansEndXml, { jc: 'left', before: 0, after: 120 })));
+                    doc.body.push(P(ansEndXml, vbaParaOpts(doc, ansEndXml, { jc: 'both', firstLine: 283, left: 0, before: 0, after: 120 })));
                 }
             });
         });
