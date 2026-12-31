@@ -7035,7 +7035,7 @@
         return postToPrimaryGas({ action: 'migrateDriveTo3Zones' }, 1);
     }
 
-    function pushMinMapDraftsToDrive(decksMeta, getSlideDataUrlFn, onProgress) {
+    function pushMinMapDraftsToDrive(decksMeta, getSlideDataUrlFn, onProgress, opts) {
         if (!isGasEnabled()) return Promise.resolve({ ok: false, error: 'Chưa gắn link Apps Script.' });
         var meta = Array.isArray(decksMeta) ? { activeId: (decksMeta[0] && decksMeta[0].id) || '', decks: decksMeta } : (decksMeta && typeof decksMeta === 'object' ? decksMeta : { activeId: '', decks: [] });
         var decks = Array.isArray(meta.decks) ? meta.decks : [];
@@ -7043,49 +7043,161 @@
         var okImgs = 0;
         var skippedImgs = 0;
         var IMG_BATCH = 4;
+        var confirmConflictFn = (opts && typeof opts.confirmConflict === 'function') ? opts.confirmConflict : null;
 
-        // [MT-61] Khóa định danh thư mục (deckId + tên bài) trước khi đẩy ảnh để tránh trộn bài & chặn trùng thư mục
+        // [MT-123] Đọc danh sách bài trên Drive TRƯỚC khi gọi resolveMinMapDeckTarget (0 request phát sinh)
+        var remoteById = {};
+        var remoteDeckImgs = {};
+        var preListChain = getFromPrimaryGas('listMinMapDecksFromDrive').then(function (lRes) {
+            if (lRes && lRes.ok && Array.isArray(lRes.decks)) {
+                lRes.decks.forEach(function (rd) {
+                    if (!rd || !rd.id) return;
+                    var rid = String(rd.id);
+                    remoteById[rid] = rd;
+                    var map = {};
+                    if (Array.isArray(rd.imageIds)) {
+                        rd.imageIds.forEach(function (id) { if (id) map[String(id)] = true; });
+                    }
+                    remoteDeckImgs[rid] = { exists: true, imgs: map, hasImgList: Array.isArray(rd.imageIds) };
+                });
+            }
+        }).catch(function () {});
+
+        // [MT-123] Khóa chống ghi đè lệch tên hoặc lệch số lượng ảnh/slide (Kiểu 1)
         var resolvedIdMap = {};
         var resolvedDecks = [];
-        var resolveChain = Promise.resolve();
-        decks.forEach(function (dk) {
-            if (!dk || !dk.id) return;
-            var hasSlides = Array.isArray(dk.slides) && dk.slides.length > 0;
-            var hasHsSlides = Array.isArray(dk.hsSlides) && dk.hsSlides.length > 0;
-            var hasMd = !!String(dk.minMapMarkdown || '').trim();
-            if (!hasSlides && !hasHsSlides && !hasMd) return;
-            var origId = String(dk.id);
-            var dName = String(dk.name || 'Bài giảng').trim() || 'Bài giảng';
-            var dGrade = String(dk.grade || '');
-            resolveChain = resolveChain.then(function () {
-                return postToPrimaryGas({
-                    action: 'resolveMinMapDeckTarget',
-                    deckId: origId,
-                    deckName: dName,
-                    grade: dGrade
-                }, 1).then(function (rRes) {
-                    var finalId = (rRes && rRes.ok && rRes.resolvedDeckId) ? String(rRes.resolvedDeckId) : origId;
-                    resolvedIdMap[origId] = finalId;
-                    if (finalId !== origId) {
-                        resolvedDecks.push({
-                            oldId: origId,
-                            newId: finalId,
-                            name: dName,
-                            grade: (rRes && rRes.grade) || dGrade,
-                            folderId: (rRes && rRes.folderId) || '',
-                            folderName: (rRes && rRes.folderName) || ''
-                        });
+        var isCancelled = false;
+        var guardChain = preListChain.then(function () {
+            var cChain = Promise.resolve();
+            decks.forEach(function (dk) {
+                if (!dk || !dk.id) return;
+                var hasSlides = Array.isArray(dk.slides) && dk.slides.length > 0;
+                var hasHsSlides = Array.isArray(dk.hsSlides) && dk.hsSlides.length > 0;
+                var hasMd = !!String(dk.minMapMarkdown || '').trim();
+                if (!hasSlides && !hasHsSlides && !hasMd) return;
+                var origId = String(dk.id);
+                var dName = String(dk.name || 'Bài giảng').trim() || 'Bài giảng';
+                var dGrade = String(dk.grade || '');
+                var rd = remoteById[origId];
+                if (!rd) return;
+                var remoteName = String(rd.name || '').trim();
+                var localGv = Array.isArray(dk.slides) ? dk.slides.length : 0;
+                var localHs = Array.isArray(dk.hsSlides) ? dk.hsSlides.length : 0;
+                var localTotal = localGv + localHs;
+                var driveGv = Number(rd.slideCount != null ? rd.slideCount : 0);
+                var driveHs = Number(rd.hsSlideCount != null ? rd.hsSlideCount : 0);
+                var hasImgList = Array.isArray(rd.imageIds);
+                var driveImgCount = hasImgList ? rd.imageIds.length : (driveGv + driveHs);
+                var nameDiff = normalizeDeckName(dName) !== normalizeDeckName(remoteName);
+                var countDiff = (localGv !== driveGv) || (localHs !== driveHs) || (hasImgList && localTotal !== driveImgCount);
+                if (!nameDiff && !countDiff) return;
+                cChain = cChain.then(function () {
+                    if (isCancelled) return;
+                    var info = {
+                        deckId: origId,
+                        localName: dName,
+                        remoteName: remoteName || '(Không tên)',
+                        localGv: localGv,
+                        localHs: localHs,
+                        localTotal: localTotal,
+                        driveGv: driveGv,
+                        driveHs: driveHs,
+                        driveImgCount: driveImgCount,
+                        hasImgList: hasImgList,
+                        nameDiff: nameDiff,
+                        countDiff: countDiff
+                    };
+                    var askPromise;
+                    if (confirmConflictFn) {
+                        askPromise = Promise.resolve(confirmConflictFn(info));
+                    } else if (typeof window !== 'undefined' && typeof window.confirm === 'function') {
+                        var msg = 'Phát hiện khác biệt với bài giảng đang có trên Drive:\n'
+                            + '- Trên Drive: ' + info.remoteName + ' (' + driveGv + ' GV · ' + driveHs + ' HS · ' + driveImgCount + ' ảnh)\n'
+                            + '- Đang đẩy lên: ' + info.localName + ' (' + localGv + ' GV · ' + localHs + ' HS · ' + localTotal + ' ảnh)\n\n'
+                            + 'OK = Tạo thành bài mới (giữ nguyên bài cũ)\nCancel = Hủy đẩy lên Drive';
+                        askPromise = Promise.resolve(window.confirm(msg) ? 'new' : 'cancel');
+                    } else {
+                        askPromise = Promise.resolve('cancel');
                     }
-                }).catch(function () {
-                    resolvedIdMap[origId] = origId;
+                    return askPromise.then(function (choice) {
+                        if (choice === 'new') {
+                            var newId = 'deck_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6);
+                            resolvedIdMap[origId] = newId;
+                            resolvedDecks.push({
+                                oldId: origId,
+                                newId: newId,
+                                name: dName,
+                                grade: dGrade,
+                                folderId: '',
+                                folderName: ''
+                            });
+                        } else if (choice === 'overwrite') {
+                            resolvedIdMap[origId] = origId;
+                        } else {
+                            isCancelled = true;
+                        }
+                    });
                 });
             });
+            return cChain;
         });
 
-        // [MT-54B-Fix6] Đối chiếu trực tiếp danh sách ảnh thực tế trên Drive trước khi bỏ qua ảnh cũ
-        var remoteDeckImgs = {};
+        // [MT-61] Khóa định danh thư mục (deckId + tên bài) trước khi đẩy ảnh để tránh trộn bài & chặn trùng thư mục
+        var resolveChain = guardChain.then(function () {
+            if (isCancelled) return;
+            var rChain = Promise.resolve();
+            decks.forEach(function (dk) {
+                if (!dk || !dk.id) return;
+                var hasSlides = Array.isArray(dk.slides) && dk.slides.length > 0;
+                var hasHsSlides = Array.isArray(dk.hsSlides) && dk.hsSlides.length > 0;
+                var hasMd = !!String(dk.minMapMarkdown || '').trim();
+                if (!hasSlides && !hasHsSlides && !hasMd) return;
+                var origId = String(dk.id);
+                var reqId = resolvedIdMap[origId] || origId;
+                var dName = String(dk.name || 'Bài giảng').trim() || 'Bài giảng';
+                var dGrade = String(dk.grade || '');
+                rChain = rChain.then(function () {
+                    return postToPrimaryGas({
+                        action: 'resolveMinMapDeckTarget',
+                        deckId: reqId,
+                        deckName: dName,
+                        grade: dGrade
+                    }, 1).then(function (rRes) {
+                        var finalId = (rRes && rRes.ok && rRes.resolvedDeckId) ? String(rRes.resolvedDeckId) : reqId;
+                        resolvedIdMap[origId] = finalId;
+                        if (finalId !== origId) {
+                            var existingRec = null;
+                            for (var ri = 0; ri < resolvedDecks.length; ri++) {
+                                if (resolvedDecks[ri].oldId === origId) { existingRec = resolvedDecks[ri]; break; }
+                            }
+                            if (existingRec) {
+                                existingRec.newId = finalId;
+                                existingRec.grade = (rRes && rRes.grade) || existingRec.grade || dGrade;
+                                existingRec.folderId = (rRes && rRes.folderId) || existingRec.folderId || '';
+                                existingRec.folderName = (rRes && rRes.folderName) || existingRec.folderName || '';
+                            } else {
+                                resolvedDecks.push({
+                                    oldId: origId,
+                                    newId: finalId,
+                                    name: dName,
+                                    grade: (rRes && rRes.grade) || dGrade,
+                                    folderId: (rRes && rRes.folderId) || '',
+                                    folderName: (rRes && rRes.folderName) || ''
+                                });
+                            }
+                        }
+                    }).catch(function () {
+                        resolvedIdMap[origId] = reqId;
+                    });
+                });
+            });
+            return rChain;
+        });
+
+        // [MT-54B-Fix6] Dùng lại danh sách ảnh thực tế trên Drive trước khi bỏ qua ảnh cũ
         var allSlides = [];
         var verifyChain = resolveChain.then(function () {
+            if (isCancelled) return;
             decks.forEach(function (dk) {
                 if (!dk || !dk.id) return;
                 var origId = String(dk.id);
@@ -7095,32 +7207,21 @@
                 (Array.isArray(dk.slides) ? dk.slides : []).forEach(function (s) { if (s && s.id) allSlides.push({ id: s.id, deckId: dId, deckName: dName, grade: dGrade }); });
                 (Array.isArray(dk.hsSlides) ? dk.hsSlides : []).forEach(function (s) { if (s && s.id) allSlides.push({ id: s.id, deckId: dId, deckName: dName, grade: dGrade }); });
             });
-            return getFromPrimaryGas('listMinMapDecksFromDrive').then(function (lRes) {
-                if (lRes && lRes.ok && Array.isArray(lRes.decks)) {
-                    lRes.decks.forEach(function (rd) {
-                        if (!rd || !rd.id) return;
-                        var map = {};
-                        if (Array.isArray(rd.imageIds)) {
-                            rd.imageIds.forEach(function (id) { if (id) map[String(id)] = true; });
-                        }
-                        remoteDeckImgs[String(rd.id)] = { exists: true, imgs: map, hasImgList: Array.isArray(rd.imageIds) };
-                    });
-                    // Xóa cache dấu vân tay cho các deck đã bị xóa khỏi Drive
-                    decks.forEach(function (dk) {
-                        if (!dk || !dk.id) return;
-                        var dId = resolvedIdMap[String(dk.id)] || String(dk.id);
-                        if (!remoteDeckImgs[dId]) {
-                            Object.keys(uploadedCache).forEach(function (ck) {
-                                if (ck.indexOf(dId + ':') === 0) delete uploadedCache[ck];
-                            });
-                        }
+            // Xóa cache dấu vân tay cho các deck đã bị xóa khỏi Drive
+            decks.forEach(function (dk) {
+                if (!dk || !dk.id) return;
+                var dId = resolvedIdMap[String(dk.id)] || String(dk.id);
+                if (!remoteDeckImgs[dId]) {
+                    Object.keys(uploadedCache).forEach(function (ck) {
+                        if (ck.indexOf(dId + ':') === 0) delete uploadedCache[ck];
                     });
                 }
-            }).catch(function () {});
+            });
         });
 
         var doneImgs = 0;
         var imgChain = verifyChain.then(function () {
+            if (isCancelled) return;
             // [MT-96c] Đẩy ảnh dự phòng Vùng 2 theo gói 6 ảnh/lần qua saveImageBatchToDrive (tự lùi về saveMinMapImageToDrive nếu GAS cũ)
             var totalImgs = allSlides.length;
             var BATCH_UPLOAD = 6;
@@ -7186,6 +7287,9 @@
         });
 
         return imgChain.then(function () {
+            if (isCancelled) {
+                return { ok: false, cancelled: true, error: 'Đã hủy đẩy lên Drive để bảo vệ bài giảng cũ.' };
+            }
             var totalImgs = allSlides.length;
             writeUploadedImgCache(uploadedCache);
             var saveJobs = Promise.resolve();

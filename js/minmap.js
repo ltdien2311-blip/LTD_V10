@@ -3186,6 +3186,26 @@
                     if (origBtnText) pushBtn.textContent = origBtnText;
                 }
             };
+            function stripHeavySettings(raw) {
+                if (!raw || typeof raw !== 'object') return {};
+                function cleanVal(v) {
+                    if (v === null || v === undefined) return v;
+                    if (typeof v === 'string') return /^data:image\//i.test(v) ? '' : v;
+                    if (typeof v === 'number' || typeof v === 'boolean') return v;
+                    if (Array.isArray(v)) return v.map(cleanVal).filter(function (x) { return x !== undefined; });
+                    if (typeof v === 'object') {
+                        var o = {};
+                        Object.keys(v).forEach(function (k) {
+                            var cv = cleanVal(v[k]);
+                            if (typeof v[k] === 'string' && /^data:image\//i.test(v[k])) return;
+                            if (cv !== undefined) o[k] = cv;
+                        });
+                        return o;
+                    }
+                    return undefined;
+                }
+                return cleanVal(raw) || {};
+            }
             var unifiedTopic = {
                 id: targetTopicId,
                 subtitle: '📘 ' + customName,
@@ -3197,8 +3217,8 @@
                 minMapRole: 'both',
                 minMapMarkdown: rawMarkdown,
                 minMapSlidesMeta: {
-                    slides: deck.slides.map(function (s) { return { id: s.id, title: s.title, w: s.w || 1920, h: s.h || 1080, markdown: s.markdown || '' }; }),
-                    hsSlides: deck.hsSlides.map(function (s) { return { id: s.id, title: s.title, w: s.w || 794, h: s.h || 500, markdown: s.markdown || '' }; })
+                    slides: deck.slides.map(function (s) { return { id: s.id, title: s.title, w: s.w || 1920, h: s.h || 1080, markdown: s.markdown || '', settings: stripHeavySettings(s.settings) }; }),
+                    hsSlides: deck.hsSlides.map(function (s) { return { id: s.id, title: s.title, w: s.w || 794, h: s.h || 500, markdown: s.markdown || '', settings: stripHeavySettings(s.settings) }; })
                 },
                 createdAt: (existingTopic && existingTopic.createdAt) ? existingTopic.createdAt : now,
                 updatedAt: now,
@@ -3380,7 +3400,7 @@
                         var meta = (t.minMapSlidesMeta && Array.isArray(t.minMapSlidesMeta.slides) && t.minMapSlidesMeta.slides[idx]) || {};
                         var sid = q.obsSlideKey || meta.id || ('mmsl_r_' + idx + '_' + Date.now());
                         if (q.obsSlideData) restoreJobs.push(putSlideDataUrl(sid, q.obsSlideData));
-                        return { id: sid, title: meta.title || String(q.q || '').replace(/^Slide\s+\d+:\s*/i, '') || ('Trang ' + (idx + 1)), w: meta.w || 1920, h: meta.h || 1080, markdown: q.markdown || meta.markdown || firstMd };
+                        return { id: sid, title: meta.title || String(q.q || '').replace(/^Slide\s+\d+:\s*/i, '') || ('Trang ' + (idx + 1)), w: meta.w || 1920, h: meta.h || 1080, markdown: q.markdown || meta.markdown || firstMd, settings: (meta.settings && typeof meta.settings === 'object') ? meta.settings : {} };
                     });
                 }
                 if (Array.isArray(t.hsSlideKeys) && t.hsSlideKeys.length) {
@@ -3388,7 +3408,7 @@
                         var meta = (t.minMapSlidesMeta && Array.isArray(t.minMapSlidesMeta.hsSlides) && t.minMapSlidesMeta.hsSlides[idx]) || {};
                         var hid = k.id || meta.id || ('mmhs_r_' + idx + '_' + Date.now());
                         if (k.dataUrl) restoreJobs.push(putSlideDataUrl(hid, k.dataUrl));
-                        return { id: hid, title: k.title || meta.title || ('Phiếu ' + (idx + 1)), w: k.w || meta.w || 794, h: k.h || meta.h || 500, markdown: k.markdown || meta.markdown || firstMd };
+                        return { id: hid, title: k.title || meta.title || ('Phiếu ' + (idx + 1)), w: k.w || meta.w || 794, h: k.h || meta.h || 500, markdown: k.markdown || meta.markdown || firstMd, settings: (meta.settings && typeof meta.settings === 'object') ? meta.settings : {} };
                     });
                 }
                 Promise.all(restoreJobs).then(function () {
@@ -3497,10 +3517,49 @@
                     closeDrivePushDlg();
                     var stEl = $('#mm-deck-sync-status');
                 if (stEl) { stEl.style.color = '#93c5fd'; stEl.textContent = '⏳ Đang đẩy "' + dName + '" lên Drive...'; }
+                var openMmConflictDialog = function (info) {
+                    return new Promise(function (resolve) {
+                        var oldC = document.getElementById('mm-drive-conflict-modal');
+                        if (oldC) oldC.remove();
+                        var reasons = [];
+                        if (info.nameDiff) reasons.push('Khác tên bài');
+                        if (info.countDiff) reasons.push('Khác số lượng trang/ảnh');
+                        var cDlg = document.createElement('div');
+                        cDlg.id = 'mm-drive-conflict-modal';
+                        cDlg.style.cssText = 'position:fixed;inset:0;z-index:10070;background:rgba(2,6,23,.78);display:flex;align-items:center;justify-content:center;padding:16px;';
+                        cDlg.innerHTML =
+                            '<div style="width:min(500px,100%);background:#0f172a;color:#e2e8f0;border:1px solid #f59e0b;border-radius:14px;padding:18px 20px;box-shadow:0 24px 60px rgba(0,0,0,.6);font-family:Segoe UI,sans-serif;">' +
+                            '  <div style="font-size:16px;font-weight:700;margin-bottom:6px;color:#fbbf24;">⚠️ Phát hiện khác biệt với bài trên Drive</div>' +
+                            '  <div style="font-size:12px;color:#cbd5e1;margin-bottom:12px;">Lý do cảnh báo: <strong style="color:#fde68a;">' + escapeHtml(reasons.join(' · ') || 'Khác nội dung') + '</strong></div>' +
+                            '  <div style="display:grid;gap:8px;margin-bottom:14px;font-size:12px;">' +
+                            '    <div style="padding:10px;border-radius:10px;background:#1e293b;border:1px solid #334155;">' +
+                            '      <div style="color:#94a3b8;font-weight:700;margin-bottom:2px;">Đang có trên Drive</div>' +
+                            '      <div style="color:#fff;font-weight:700;">' + escapeHtml(info.remoteName || '') + '</div>' +
+                            '      <div style="color:#cbd5e1;margin-top:2px;">' + (info.driveGv || 0) + ' GV · ' + (info.driveHs || 0) + ' HS · ' + (info.driveImgCount || 0) + ' ảnh</div>' +
+                            '    </div>' +
+                            '    <div style="padding:10px;border-radius:10px;background:#0c4a6e;border:1px solid #0284c7;">' +
+                            '      <div style="color:#bae6fd;font-weight:700;margin-bottom:2px;">Chuẩn bị đẩy lên</div>' +
+                            '      <div style="color:#fff;font-weight:700;">' + escapeHtml(info.localName || '') + '</div>' +
+                            '      <div style="color:#e0f2fe;margin-top:2px;">' + (info.localGv || 0) + ' GV · ' + (info.localHs || 0) + ' HS · ' + (info.localTotal || 0) + ' ảnh</div>' +
+                            '    </div>' +
+                            '  </div>' +
+                            '  <div style="display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end;">' +
+                            '    <button id="mm-cf-cancel" type="button" style="padding:8px 12px;border-radius:8px;border:1px solid #475569;background:#1e293b;color:#cbd5e1;cursor:pointer;">Hủy</button>' +
+                            '    <button id="mm-cf-overwrite" type="button" style="padding:8px 12px;border-radius:8px;border:1px solid #f59e0b;background:#78350f;color:#fef3c7;font-weight:600;cursor:pointer;">♻️ Ghi đè bài cũ</button>' +
+                            '    <button id="mm-cf-new" type="button" style="padding:8px 14px;border-radius:8px;border:none;background:#16a34a;color:#fff;font-weight:700;cursor:pointer;">🆕 Tạo thành bài mới</button>' +
+                            '  </div>' +
+                            '</div>';
+                        (modalEl || document.body).appendChild(cDlg);
+                        var done = function (val) { try { cDlg.remove(); } catch (e) {} resolve(val); };
+                        cDlg.querySelector('#mm-cf-new').addEventListener('click', function () { done('new'); });
+                        cDlg.querySelector('#mm-cf-overwrite').addEventListener('click', function () { done('overwrite'); });
+                        cDlg.querySelector('#mm-cf-cancel').addEventListener('click', function () { done('cancel'); });
+                    });
+                };
                 var meta = { activeId: activeDk.id, decks: [activeDk] };
                 global.GasBridge.pushMinMapDraftsToDrive(meta, getSlideDataUrl, function (p) {
                     if (stEl && p) stEl.textContent = '⏳ Ảnh: ' + (p.done || 0) + '/' + (p.total || 0) + (p.skipped ? (' (bỏ qua ' + p.skipped + ' ảnh cũ)') : '') + '...';
-                }).then(function (r) {
+                }, { confirmConflict: openMmConflictDialog }).then(function (r) {
                     if (r && r.ok) {
                         if (Array.isArray(r.resolvedDecks) && r.resolvedDecks.length) {
                             var changedId = false;
@@ -3525,6 +3584,8 @@
                         var skipTxt = r.skippedImages ? (' · bỏ qua ' + r.skippedImages + ' ảnh cũ') : '';
                         if (stEl) { stEl.style.color = '#6ee7b7'; stEl.textContent = '✅ Đã đẩy "' + dName + '" (' + (r.imageCount || 0) + ' ảnh mới' + skipTxt + ')!'; }
                         showToast('Đã đẩy bài giảng "' + dName + '" lên Drive!', 'success');
+                    } else if (r && r.cancelled) {
+                        if (stEl) { stEl.style.color = '#94a3b8'; stEl.textContent = 'ℹ️ Đã hủy đẩy để bảo vệ bài cũ trên Drive.'; }
                     } else {
                         if (stEl) { stEl.style.color = '#fca5a5'; stEl.textContent = '⚠️ ' + ((r && r.error) || 'Lỗi đẩy Drive'); }
                         showToast('Lỗi đẩy Drive: ' + ((r && r.error) || 'Không rõ nguyên nhân'), 'error');
