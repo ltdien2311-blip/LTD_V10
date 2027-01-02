@@ -13096,6 +13096,7 @@ const COLS = 24;
                     renderLibraryList();
                     closeEditor();
                     applyTopic(savedTopics[existingIndex]);
+                    _mt125AutoPushTopic(savedTopics[existingIndex]);
                     showModal('Thành công', `Đã cập nhật chủ đề "${subtitle}"! Hiện có ${savedTopics.length} chủ đề trong Thư viện.`, 'success');
                     return;
                 }
@@ -13130,6 +13131,7 @@ const COLS = 24;
             renderLibraryList();
             closeEditor();
             applyTopic(newTopic);
+            _mt125AutoPushTopic(newTopic);
             showModal('Thành công', `Đã lưu chủ đề "${subtitle}" vào Thư viện! (Tổng cộng: ${savedTopics.length} chủ đề).`, 'success');
         }
 
@@ -15215,6 +15217,30 @@ const COLS = 24;
             } catch (e) { return ''; }
         }
 
+        /* [MT-125] Tự đẩy nền 1 đề lên Drive ngay sau khi tạo/cập nhật (không chặn thao tác) */
+        function _mt125AutoPushTopic(topicObj) {
+            try {
+                if (!topicObj || !topicObj.id) return;
+                if (typeof isStudentMode !== 'undefined' && isStudentMode) return;
+                var gb = window.GasBridge;
+                if (!gb || typeof gb.autoPushTopicToDrive !== 'function') return;
+                if (typeof gb.isGasEnabled === 'function' && !gb.isGasEnabled()) return;
+                if (typeof gb.isGuestSandboxActive === 'function' && gb.isGuestSandboxActive()) return;
+                var label = String(topicObj.subtitle || topicObj.title || 'đề mới');
+                if (typeof toast === 'function') toast('☁️ Đang tự lưu "' + label + '" lên Drive...');
+                gb.autoPushTopicToDrive(topicObj).then(function (r) {
+                    if (r && r.skipped) return;
+                    if (r && r.ok) {
+                        if (typeof toast === 'function') toast('✅ Đã tự đồng bộ "' + label + '" lên Drive!');
+                    } else if (typeof toast === 'function') {
+                        toast('⚠️ Đã lưu "' + label + '" tại máy (chưa đẩy được lên Drive — sẽ đồng bộ khi có mạng).');
+                    }
+                }).catch(function () {
+                    if (typeof toast === 'function') toast('⚠️ Đã lưu "' + label + '" tại máy (chưa kết nối Drive).');
+                });
+            } catch (e) {}
+        }
+
         function classifyDrivePullItem(rt, lt, useAll, gb) {
             var localHasPayload = Boolean(lt && ((Array.isArray(lt.questions) && lt.questions.length > 0) || (Array.isArray(lt.hsSlideKeys) && lt.hsSlideKeys.length > 0)));
             var localSyncHash = (lt && gb && typeof gb.computeTopicSyncHash === 'function') ? gb.computeTopicSyncHash(lt) : '';
@@ -15222,6 +15248,7 @@ const COLS = 24;
             var pulledTs = Number((lt && lt._pulledRemoteUpdatedAt) || 0);
             var remoteTs = Number((rt && rt.updatedAt) || 0);
             var isPulledCurrent = (pulledTs > 0 && (remoteTs === 0 || remoteTs <= pulledTs));
+            var missingDriveFile = !String((rt && rt.driveFolderId) || '').trim();
             var driveStatus = 'matched';
             if (!lt) {
                 driveStatus = 'new';
@@ -15241,7 +15268,9 @@ const COLS = 24;
             var pubLabel = lt ? (lt.isPublished ? 'Đã xuất bản' : 'Chưa xuất bản') : '';
             var driveTime = formatPullTimeLabel(rt.updatedAt);
             var machineNote = '';
-            if (driveStatus === 'new') {
+            if (missingDriveFile) {
+                machineNote = '⚠️ Chỉ có tên mục lục, chưa có tệp topic.json trên Drive (mở máy gốc bấm Đẩy đề lên Drive).';
+            } else if (driveStatus === 'new') {
                 machineNote = 'Máy này chưa có đề này trên thư viện.' + (driveTime ? ' (Drive: ' + driveTime + ')' : '');
             } else if (driveStatus === 'empty_local') {
                 machineNote = 'Máy này mới có vỏ đề (' + pubLabel + '), chưa tải nội dung câu hỏi/tài liệu.';
@@ -15255,13 +15284,14 @@ const COLS = 24;
             }
             return {
                 driveStatus: driveStatus,
+                missingDriveFile: missingDriveFile,
                 localPubStatus: localPubStatus,
                 localHasPayload: localHasPayload,
                 localQ: localQ,
                 localHs: localHs,
                 machineNote: machineNote,
                 driveTime: driveTime,
-                defaultChecked: (!useAll && driveStatus !== 'matched')
+                defaultChecked: (!useAll && !missingDriveFile && driveStatus !== 'matched')
             };
         }
 
@@ -15430,7 +15460,9 @@ const COLS = 24;
                     var tid = String(rt.id);
                     var isChecked = !!_selectedIds[tid];
                     var driveBadge = '';
-                    if (info.driveStatus === 'new') {
+                    if (info.missingDriveFile) {
+                        driveBadge = '<span style="background:#fee2e2;color:#991b1b;padding:2px 8px;border-radius:999px;font-size:10px;font-weight:800;">⚠️ Thiếu tệp trên Drive</span>';
+                    } else if (info.driveStatus === 'new') {
                         driveBadge = '<span style="background:#dcfce7;color:#166534;padding:2px 8px;border-radius:999px;font-size:10px;font-weight:800;">Mới trên Drive</span>';
                     } else if (info.driveStatus === 'empty_local') {
                         driveBadge = '<span style="background:#ffedd5;color:#9a3412;padding:2px 8px;border-radius:999px;font-size:10px;font-weight:800;">Chưa tải nội dung</span>';
@@ -15456,7 +15488,7 @@ const COLS = 24;
                         '    <div style="display:flex;flex-wrap:wrap;gap:4px;">' + driveBadge + machineBadges + '</div>' +
                         '  </div>' +
                         '  <div style="font-size:11px;color:#64748b;margin-top:2px;">Drive: ' + (rt.qCount || 0) + ' câu' + (rt.isMinMapDeck ? ' · MinMap' : '') + originTag + '</div>' +
-                        '  <div style="font-size:11px;color:#0f766e;margin-top:3px;font-weight:600;">📝 ' + escFolderSyncHtml(info.machineNote) + '</div>' +
+                        '  <div style="font-size:11px;color:' + (info.missingDriveFile ? '#b45309' : '#0f766e') + ';margin-top:3px;font-weight:600;">' + (info.missingDriveFile ? '' : '📝 ') + escFolderSyncHtml(info.machineNote) + '</div>' +
                         '</div></label>';
                 }).join('');
 
@@ -18884,12 +18916,13 @@ const COLS = 24;
                 updatedAt: nowTs
             };
             if (window.LTDLibBridge && typeof window.LTDLibBridge.upsertTopic === 'function') {
-                window.LTDLibBridge.upsertTopic(newTopic);
+                window.LTDLibBridge.upsertTopic(newTopic, { autoPush: true });
             } else if (typeof savedTopics !== 'undefined' && Array.isArray(savedTopics)) {
                 savedTopics.push(newTopic);
                 try { if (typeof markTopicLocallyModified === 'function') markTopicLocallyModified(newId); } catch (e) {}
                 try { if (typeof saveToStorage === 'function') saveToStorage(); } catch (e) {}
                 try { if (typeof renderLibraryList === 'function') renderLibraryList(); } catch (e) {}
+                _mt125AutoPushTopic(newTopic);
             }
             if (!o.fromBasket) {
                 showModal('Đã tạo đề sửa lỗi', 'Đã lưu đề "' + newSubtitle + '" (' + picked.length + ' câu) vào Thư viện.', 'success');
@@ -19369,7 +19402,7 @@ const COLS = 24;
             notify: (title, msg, type) => {
                 try { if (typeof showModal === 'function') showModal(title, msg, type || 'info'); } catch (e) {}
             },
-            upsertTopic: (topicObj) => {
+            upsertTopic: (topicObj, opts) => {
                 if (!topicObj || !topicObj.id) return null;
                 const idx = savedTopics.findIndex(t => t && t.id === topicObj.id);
                 if (idx >= 0) savedTopics[idx] = topicObj;
@@ -19381,6 +19414,9 @@ const COLS = 24;
                 try { if (typeof renderLibraryList === 'function') renderLibraryList(); } catch (e) {}
                 if (!isStudentMode) {
                     try { if (window.CloudSync && typeof CloudSync.schedule === 'function') CloudSync.schedule(true); } catch (e) {}
+                    if (opts && opts.autoPush === true) {
+                        _mt125AutoPushTopic(topicObj);
+                    }
                 }
                 return topicObj;
             }

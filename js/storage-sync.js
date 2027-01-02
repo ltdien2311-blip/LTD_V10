@@ -4972,6 +4972,83 @@
         return (remoteTs > 0 && cachedTs === 0) || Number(t.qCount || 0) > 0 || Number(t.hsCount || 0) > 0;
     }
 
+    /* [MT-125] Lưu bền vững driveFolderId về savedTopics cục bộ (debounce nhẹ 250ms tránh spam storage khi đẩy lô) */
+    var _mt125SaveTimer = null;
+    function syncLocalDriveFolderIdSafe(topicId, driveFolderId) {
+        var tid = String(topicId || '').trim();
+        var fid = String(driveFolderId || '').trim();
+        if (!tid || !fid) return;
+        try {
+            var cur = getGlobalVarSafe('savedTopics', []);
+            if (Array.isArray(cur)) {
+                var changed = false;
+                for (var i = 0; i < cur.length; i++) {
+                    if (cur[i] && String(cur[i].id) === tid && String(cur[i].driveFolderId || '') !== fid) {
+                        cur[i].driveFolderId = fid;
+                        changed = true;
+                        break;
+                    }
+                }
+                if (changed && typeof window !== 'undefined' && typeof window.saveToStorage === 'function') {
+                    if (_mt125SaveTimer) clearTimeout(_mt125SaveTimer);
+                    _mt125SaveTimer = setTimeout(function () {
+                        _mt125SaveTimer = null;
+                        try { window.saveToStorage(); } catch (e) {}
+                    }, 250);
+                }
+            }
+        } catch (e) {}
+    }
+
+    /* [MT-125] Bộ lọc trung tâm chống vỏ ma LIB_INDEX_V2: chỉ cho phép đề có driveFolderId hợp lệ hoặc vừa đẩy thành công */
+    function preserveRemoteDriveFolderId(lightObj, existingRemote) {
+        if (!lightObj || typeof lightObj !== 'object') return lightObj;
+        var curFid = String(lightObj.driveFolderId || '').trim();
+        var remFid = (existingRemote && String(existingRemote.driveFolderId || '').trim()) || '';
+        if (!curFid && remFid) lightObj.driveFolderId = remFid;
+        return lightObj;
+    }
+
+    function filterDriveBackedTopics(topicsList, remoteTopics, confirmedIdsMap) {
+        var remoteFidById = {};
+        (Array.isArray(remoteTopics) ? remoteTopics : []).forEach(function (rt) {
+            if (!rt || !rt.id) return;
+            var rfid = String(rt.driveFolderId || '').trim();
+            if (rfid) remoteFidById[String(rt.id)] = rfid;
+        });
+        var out = [];
+        (Array.isArray(topicsList) ? topicsList : []).forEach(function (t) {
+            if (!t || !t.id) return;
+            var tid = String(t.id);
+            var ownFid = String(t.driveFolderId || '').trim();
+            var remFid = remoteFidById[tid] || '';
+            var isConfirmed = !!(confirmedIdsMap && confirmedIdsMap[tid]);
+            if (ownFid) {
+                out.push(t);
+            } else if (remFid) {
+                out.push(Object.assign({}, t, { driveFolderId: remFid }));
+            } else if (isConfirmed) {
+                out.push(t);
+            }
+        });
+        return out;
+    }
+
+    /* [MT-125] Hàng đợi tuần tự theo từng topicId dùng chung cho autoPushTopicToDrive & syncStudioArtifactsToCloud */
+    var _topicPushChains = {};
+    function runSerializedForTopic(topicId, taskFn) {
+        var tid = String(topicId || '').trim();
+        if (!tid) return Promise.resolve().then(taskFn);
+        var prev = _topicPushChains[tid] || Promise.resolve();
+        var next = prev.catch(function () { return null; }).then(taskFn);
+        var marker = next.catch(function () { return null; });
+        _topicPushChains[tid] = marker;
+        marker.then(function () {
+            if (_topicPushChains[tid] === marker) delete _topicPushChains[tid];
+        });
+        return next;
+    }
+
     function saveTopicToDrive(topicObj) {
         if (!topicObj || !topicObj.id) {
             return Promise.resolve({ ok: false, error: 'Thiếu topic.id.' });
@@ -4990,6 +5067,7 @@
                 if (res && res.ok && (res.driveFolderId || res.folderId)) {
                     fullTopic.driveFolderId = String(res.driveFolderId || res.folderId);
                     topicObj.driveFolderId = fullTopic.driveFolderId;
+                    syncLocalDriveFolderIdSafe(fullTopic.id, fullTopic.driveFolderId);
                 }
                 return res;
             });
@@ -5679,6 +5757,9 @@
         var total = selectedTopics.length;
         var done = 0;
         var imgTotal = 0;
+        var pushedOkTopics = [];
+        var pushedOkSet = {};
+        var failedPushes = [];
         var chain = Promise.resolve();
 
         for (var start = 0; start < total; start += SAFE_BATCH) {
@@ -5686,7 +5767,22 @@
                 chain = chain.then(function () {
                     return (isFirst ? Promise.resolve() : sleepMs(150)).then(function () {
                         return Promise.all(slice.map(pushSingleTopicWithImagesAndFb)).then(function (results) {
-                            results.forEach(function (r) { if (r && r.ok) imgTotal += (r.images || 0); });
+                            results.forEach(function (r, sIdx) {
+                                var st = slice[sIdx];
+                                if (r && r.ok) {
+                                    imgTotal += (r.images || 0);
+                                    if (st && st.id) {
+                                        pushedOkTopics.push(st);
+                                        pushedOkSet[String(st.id)] = true;
+                                    }
+                                } else {
+                                    failedPushes.push({
+                                        id: (st && st.id) ? String(st.id) : '',
+                                        title: (st && (st.subtitle || st.title)) ? String(st.subtitle || st.title) : '',
+                                        error: (r && r.error) || 'Lỗi đẩy đề'
+                                    });
+                                }
+                            });
                             done += slice.length;
                             if (typeof onProgress === 'function') {
                                 try { onProgress({ phase: 'topics', done: done, total: total }); } catch (e) { }
@@ -5698,26 +5794,39 @@
         }
 
         return chain.then(function () {
+            if (!pushedOkTopics.length) {
+                return {
+                    ok: false,
+                    pushedCount: 0,
+                    failedCount: failedPushes.length,
+                    failedTopics: failedPushes,
+                    error: 'Không đẩy được đề nào lên Drive: ' + failedPushes.map(function (fp) { return (fp.title || fp.id) + ' (' + fp.error + ')'; }).join('; ')
+                };
+            }
             return loadLibIndexFromDrive({ forceDrive: true }).catch(function () { return null; });
         }).then(function (remoteRes) {
+            if (remoteRes && remoteRes.ok === false && remoteRes.failedCount > 0 && !remoteRes.data) {
+                return remoteRes;
+            }
             if (!isValidRemoteIndexRes(remoteRes)) {
                 return { ok: false, error: (remoteRes && remoteRes.error) || 'Không đọc được Mục lục LIB_INDEX_V2 trên Drive — đã hủy ghi đè để tránh mất bài.' };
             }
             var rData = remoteRes.data;
             var rTopics = rData.topics.slice();
             var rFolders = Array.isArray(rData.folders) ? rData.folders.slice() : [];
-            var selectedIdsList = selectedTopics.map(function (t) { return t && t.id ? String(t.id) : ''; }).filter(Boolean);
+            var pushedIdsList = pushedOkTopics.map(function (t) { return t && t.id ? String(t.id) : ''; }).filter(Boolean);
             var localDelPst = getGlobalVarSafe('deletedTopicIds', []);
-            var rDeleted = mergeDeletedLists(localDelPst, rData.deletedTopicIds, selectedIdsList);
+            var rDeleted = mergeDeletedLists(localDelPst, rData.deletedTopicIds, pushedIdsList);
 
-            var lightNew = buildLightLibIndex(selectedTopics, localFolders, []).topics;
+            var lightNew = buildLightLibIndex(pushedOkTopics, localFolders, []).topics;
             var rTopicIdx = {};
             rTopics.forEach(function (rt, idx) { if (rt && rt.id) rTopicIdx[String(rt.id)] = idx; });
             lightNew.forEach(function (lt) {
                 if (!lt || !lt.id) return;
                 if (Object.prototype.hasOwnProperty.call(rTopicIdx, lt.id)) {
+                    preserveRemoteDriveFolderId(lt, rTopics[rTopicIdx[lt.id]]);
                     rTopics[rTopicIdx[lt.id]] = lt;
-                } else {
+                } else if (String(lt.driveFolderId || '').trim()) {
                     rTopicIdx[lt.id] = rTopics.length;
                     rTopics.push(lt);
                 }
@@ -5747,20 +5856,25 @@
                     return { ok: false, error: (idxRes && idxRes.error) || 'Không lưu được Mục lục LIB_INDEX_V2 lên Drive.' };
                 }
                 syncLocalDeletedIds(rDeleted);
-                var outbox = getTopicOutbox().filter(function (oid) { return !idSet[String(oid)]; });
+                var outbox = getTopicOutbox().filter(function (oid) { return !pushedOkSet[String(oid)]; });
                 saveTopicOutbox(outbox);
-                var hasPubChange = selectedTopics.some(function (t) { return t && t.isPublished; });
+                var failWarn = failedPushes.length > 0
+                    ? ('Có ' + failedPushes.length + ' đề đẩy lỗi (không ghi vào mục lục): ' + failedPushes.map(function (fp) { return (fp.title || fp.id) + ' (' + fp.error + ')'; }).join('; '))
+                    : '';
+                var hasPubChange = pushedOkTopics.some(function (t) { return t && t.isPublished; });
                 if (!hasPubChange) {
-                    return { ok: true, pushedCount: selectedTopics.length, imageCount: imgTotal, totalRemoteTopics: rTopics.length };
+                    var okOut = { ok: true, pushedCount: pushedOkTopics.length, failedCount: failedPushes.length, failedTopics: failedPushes, imageCount: imgTotal, totalRemoteTopics: rTopics.length };
+                    if (failWarn) okOut.warning = failWarn;
+                    return okOut;
                 }
                 return loadPubIndexFromDrive(true, true).catch(function () { return null; }).then(function (pubRes) {
                     if (!isValidRemoteIndexRes(pubRes)) {
-                        return { ok: false, libOk: true, pubOk: false, pushedCount: selectedTopics.length, imageCount: imgTotal, totalRemoteTopics: rTopics.length, error: (pubRes && pubRes.error) || 'Không đọc được PUB_INDEX.json trên Drive — đã hủy ghi đè mục lục học sinh.' };
+                        return { ok: false, libOk: true, pubOk: false, pushedCount: pushedOkTopics.length, failedCount: failedPushes.length, failedTopics: failedPushes, imageCount: imgTotal, totalRemoteTopics: rTopics.length, error: (pubRes && pubRes.error) || 'Không đọc được PUB_INDEX.json trên Drive — đã hủy ghi đè mục lục học sinh.' };
                     }
                     var pData = pubRes.data;
                     var pTopics = pData.topics.slice();
                     var pFolders = Array.isArray(pData.folders) ? pData.folders.slice() : [];
-                    var addPub = buildPubIndexPayload(selectedTopics, localFolders);
+                    var addPub = buildPubIndexPayload(pushedOkTopics, localFolders);
                     var pIdx = {};
                     pTopics.forEach(function (pt, idx) { if (pt && pt.id) pIdx[String(pt.id)] = idx; });
                     (addPub.topics || []).forEach(function (nt) {
@@ -5781,7 +5895,9 @@
                         topics: pTopics,
                         folders: pFolders
                     }).catch(function () { return null; }).then(function () {
-                        return { ok: true, pushedCount: selectedTopics.length, imageCount: imgTotal, totalRemoteTopics: rTopics.length };
+                        var pubOut = { ok: true, pushedCount: pushedOkTopics.length, failedCount: failedPushes.length, failedTopics: failedPushes, imageCount: imgTotal, totalRemoteTopics: rTopics.length };
+                        if (failWarn) pubOut.warning = failWarn;
+                        return pubOut;
                     });
                 });
             });
@@ -5874,9 +5990,16 @@
                                         pulledTopics.push(tr.data);
                                         pulledCount++;
                                     } else {
+                                        var reqMeta = idxTopicMetaMap[String(reqId)] || null;
+                                        var reqTitle = (reqMeta && (reqMeta.subtitle || reqMeta.title)) ? String(reqMeta.subtitle || reqMeta.title) : String(reqId);
+                                        var hasDriveFid = !!String(providedDriveFolderMap[String(reqId)] || (reqMeta && reqMeta.driveFolderId) || '').trim();
+                                        var fallbackErr = hasDriveFid
+                                            ? 'Không tải được nội dung topic.json từ Drive'
+                                            : 'Chưa có tệp topic.json trên Drive (hãy đẩy đề từ máy gốc)';
                                         failedTopics.push({
                                             id: reqId,
-                                            error: (tr && tr.error) || 'Không tải được nội dung topic.json từ Drive'
+                                            title: reqTitle,
+                                            error: (tr && tr.error) || fallbackErr
                                         });
                                     }
                                 });
@@ -5931,14 +6054,14 @@
                         pulledCount: 0,
                         failedCount: failedTopics.length,
                         failedTopics: failedTopics,
-                        error: 'Không kéo được ' + failedTopics.length + ' đề: ' + failedTopics.map(function (ft) { return ft.id + ' (' + ft.error + ')'; }).join('; ')
+                        error: 'Không kéo được ' + failedTopics.length + ' đề: ' + failedTopics.map(function (ft) { return (ft.title || ft.id) + ' (' + ft.error + ')'; }).join('; ')
                     };
                 }
                 var outRes = { ok: true, pulledCount: pulledCount, totalLocalTopics: list.length };
                 if (failedTopics.length > 0) {
                     outRes.failedCount = failedTopics.length;
                     outRes.failedTopics = failedTopics;
-                    outRes.warning = 'Kéo xong ' + pulledCount + ' đề, nhưng ' + failedTopics.length + ' đề bị lỗi: ' + failedTopics.map(function (ft) { return ft.id + ' (' + ft.error + ')'; }).join('; ');
+                    outRes.warning = 'Kéo xong ' + pulledCount + ' đề, nhưng ' + failedTopics.length + ' đề bị lỗi: ' + failedTopics.map(function (ft) { return (ft.title || ft.id) + ' (' + ft.error + ')'; }).join('; ');
                 }
                 return outRes;
             });
@@ -6042,7 +6165,10 @@
                 var localTopicIds = topics.map(function (t) { return t && t.id ? String(t.id) : ''; }).filter(Boolean);
                 var mergedDelIds = mergeDeletedLists(deletedIds, rData.deletedTopicIds, localTopicIds);
                 var safeFolders = mergeFoldersProtectRemote(folders, rFolders);
-                var safeTopicsForLib = mergeRemoteTopicsProtect(topics, rTopics, mergedDelIds);
+                var failedPushMap = {};
+                failedPushes.forEach(function (fp) { if (fp && fp.id) failedPushMap[String(fp.id)] = true; });
+                var okLocalTopics = (Array.isArray(topics) ? topics : []).filter(function (t) { return t && t.id && !failedPushMap[String(t.id)]; });
+                var safeTopicsForLib = filterDriveBackedTopics(mergeRemoteTopicsProtect(okLocalTopics, rTopics, mergedDelIds), rTopics, null);
                 var indexObj = buildLightLibIndex(safeTopicsForLib, safeFolders, mergedDelIds);
                 return saveLibIndexToDrive(indexObj).then(function (idxRes) {
                     if (idxRes && idxRes.ok) syncLocalDeletedIds(mergedDelIds);
@@ -6126,37 +6252,48 @@
         var restIds = q.slice(TOPIC_BATCH_SIZE);
         var jobs = batchIds.map(function (id) {
             var t = map[String(id)];
-            return t ? pushSingleTopicWithImagesAndFb(t) : Promise.resolve({ ok: true });
+            return t ? pushSingleTopicWithImagesAndFb(t) : Promise.resolve({ ok: true, missingLocal: true });
         });
-        return loadLibIndexFromDrive({ forceDrive: true }).catch(function () { return null; }).then(function (remoteRes) {
-            if (!isValidRemoteIndexRes(remoteRes)) {
-                return { aborted: true, ok: false, error: (remoteRes && remoteRes.error) || 'Không đọc được LIB_INDEX_V2 trên Drive — giữ nguyên outbox.' };
-            }
-            var rData = remoteRes.data;
-            var safeFolders = mergeFoldersProtectRemote(folders, Array.isArray(rData.folders) ? rData.folders : []);
-            var batchTopicIds = batchIds.filter(function (id) { return !!map[String(id)]; }).map(function (id) { return String(id); });
-            var mergedDelIds = mergeDeletedLists(deletedIds, rData.deletedTopicIds, batchTopicIds);
-            var safeTopics = mergeRemoteTopicsProtect(topics, rData.topics, mergedDelIds);
-            var safeTopicIds = safeTopics.map(function (t) { return t && t.id ? String(t.id) : ''; }).filter(Boolean);
-            var finalDelIds = stripIdsFromDeleted(mergedDelIds, safeTopicIds);
-            return saveLibIndexToDrive(buildLightLibIndex(safeTopics, safeFolders, finalDelIds)).then(function (idxRes) {
-                if (idxRes && idxRes.ok) syncLocalDeletedIds(finalDelIds);
-                return idxRes || { ok: false, error: 'Không lưu được LIB_INDEX_V2.' };
+        /* [MT-125] Chờ đẩy topic.json xong TRƯỚC khi ghi LIB_INDEX_V2 để không bao giờ tạo vỏ ma */
+        return Promise.all(jobs).then(function (results) {
+            var okIdMap = {};
+            var okBatchIds = [];
+            var failedBatchIds = [];
+            results.forEach(function (r, idx) {
+                var bid = String(batchIds[idx] || '');
+                if (r && r.ok) {
+                    if (map[bid]) {
+                        okIdMap[bid] = true;
+                        okBatchIds.push(bid);
+                    }
+                } else if (bid) {
+                    failedBatchIds.push(bid);
+                }
             });
-        }).then(function (idxRes) {
-            if (idxRes && idxRes.aborted) {
-                return { ok: false, remaining: q.length, error: idxRes.error };
+            if (!okBatchIds.length) {
+                var remainNoOk = restIds.concat(failedBatchIds);
+                saveTopicOutbox(remainNoOk);
+                return { ok: remainNoOk.length === 0, libOk: true, flushed: 0, remaining: remainNoOk.length };
             }
-            var idxOk = !!(idxRes && idxRes.ok);
-            return Promise.all(jobs).then(function (results) {
-                var remaining = restIds.slice();
-                results.forEach(function (r, idx) {
-                    if (!idxOk || !r || !r.ok) remaining.push(batchIds[idx]);
+            return loadLibIndexFromDrive({ forceDrive: true }).catch(function () { return null; }).then(function (remoteRes) {
+                if (!isValidRemoteIndexRes(remoteRes)) {
+                    return { ok: false, remaining: q.length, error: (remoteRes && remoteRes.error) || 'Không đọc được LIB_INDEX_V2 trên Drive — giữ nguyên outbox.' };
+                }
+                var rData = remoteRes.data;
+                var safeFolders = mergeFoldersProtectRemote(folders, Array.isArray(rData.folders) ? rData.folders : []);
+                var mergedDelIds = mergeDeletedLists(deletedIds, rData.deletedTopicIds, okBatchIds);
+                var safeTopics = filterDriveBackedTopics(mergeRemoteTopicsProtect(topics, rData.topics, mergedDelIds), rData.topics, okIdMap);
+                var safeTopicIds = safeTopics.map(function (t) { return t && t.id ? String(t.id) : ''; }).filter(Boolean);
+                var finalDelIds = stripIdsFromDeleted(mergedDelIds, safeTopicIds);
+                return saveLibIndexToDrive(buildLightLibIndex(safeTopics, safeFolders, finalDelIds)).then(function (idxRes) {
+                    var idxOk = !!(idxRes && idxRes.ok);
+                    if (idxOk) syncLocalDeletedIds(finalDelIds);
+                    var remaining = idxOk ? restIds.concat(failedBatchIds) : restIds.concat(batchIds);
+                    saveTopicOutbox(remaining);
+                    var out = { ok: idxOk && remaining.length === 0, libOk: idxOk, flushed: idxOk ? okBatchIds.length : 0, remaining: remaining.length };
+                    if (!idxOk) out.error = (idxRes && idxRes.error) || 'Không lưu được LIB_INDEX_V2 — giữ nguyên outbox.';
+                    return out;
                 });
-                saveTopicOutbox(remaining);
-                var out = { ok: idxOk && remaining.length === 0, libOk: idxOk, flushed: idxOk ? (batchIds.length - (remaining.length - restIds.length)) : 0, remaining: remaining.length };
-                if (!idxOk) out.error = (idxRes && idxRes.error) || 'Không lưu được LIB_INDEX_V2 — giữ nguyên outbox.';
-                return out;
             });
         }).catch(function () {
             return { ok: false, remaining: q.length };
@@ -7660,7 +7797,7 @@
                 try { if (typeof localStorage !== 'undefined') localStorage.setItem('matrix_library_folders_v1', JSON.stringify(safeFolders)); } catch (e) {}
             }
             var mergedDelIds = libReadOk ? mergeDeletedLists(deletedIds, rData.deletedTopicIds, []) : stripIdsFromDeleted(deletedIds, []);
-            var safeLibTopics = libReadOk ? mergeRemoteTopicsProtect(topics, rTopics, mergedDelIds) : [];
+            var safeLibTopics = libReadOk ? filterDriveBackedTopics(mergeRemoteTopicsProtect(topics, rTopics, mergedDelIds), rTopics, null) : [];
             var safePubTopics = pubReadOk ? mergeRemoteTopicsProtect(topics.filter(function (t) { return t && t.isPublished; }), rpTopics, mergedDelIds) : [];
             var safePubFolders = mergeFoldersProtectRemote(safeFolders, rpFolders);
             var libPayload = libReadOk ? buildLightLibIndex(safeLibTopics, safeFolders, mergedDelIds) : null;
@@ -7777,24 +7914,36 @@
                     pTopicGate = Promise.resolve({ ok: true });
                 }
 
-                var nextLibPayload = null;
-                var nextLibDeleted = null;
-                if (snapshotTopic && snapshotTopic.id && libReadOk) {
-                    var lightOne = buildLightLibIndex([snapshotTopic], safeFolders, []).topics[0];
-                    var tIdx = rTopics.findIndex(function (x) { return x && String(x.id) === String(snapshotTopic.id); });
-                    if (tIdx >= 0) rTopics[tIdx] = Object.assign({}, rTopics[tIdx], lightOne);
-                    else rTopics.push(lightOne);
-                    nextLibDeleted = stripIdsFromDeleted(rData.deletedTopicIds, [String(snapshotTopic.id)]);
-                    nextLibPayload = {
-                        version: 'LIB_INDEX_V2',
-                        updatedAt: Date.now(),
-                        topics: rTopics,
-                        folders: safeFolders,
-                        deletedTopicIds: nextLibDeleted
-                    };
-                }
-
-                return Promise.all([pTopicGate, pFbTopic]).then(function () {
+                return Promise.all([pTopicGate, pFbTopic]).then(function (gatePair) {
+                    var topicGateRes = gatePair ? gatePair[0] : null;
+                    /* [MT-125] Khi xuất bản mới/cập nhật mà đẩy topic.json thất bại -> chặn ghi PUB_INDEX & LIB_INDEX_V2 */
+                    if (!isUnpublish && snapshotTopic && snapshotTopic.id && (!topicGateRes || !topicGateRes.ok)) {
+                        return {
+                            ok: false,
+                            libOk: false,
+                            pubOk: false,
+                            error: (topicGateRes && topicGateRes.error) || 'Không đẩy được nội dung đề lên Drive — đã hủy xuất bản để tránh tạo đề rỗng.'
+                        };
+                    }
+                    var nextLibPayload = null;
+                    var nextLibDeleted = null;
+                    if (snapshotTopic && snapshotTopic.id && libReadOk) {
+                        var lightOne = buildLightLibIndex([snapshotTopic], safeFolders, []).topics[0];
+                        var tIdx = rTopics.findIndex(function (x) { return x && String(x.id) === String(snapshotTopic.id); });
+                        preserveRemoteDriveFolderId(lightOne, tIdx >= 0 ? rTopics[tIdx] : null);
+                        if (String(lightOne.driveFolderId || '').trim()) {
+                            if (tIdx >= 0) rTopics[tIdx] = Object.assign({}, rTopics[tIdx], lightOne);
+                            else rTopics.push(lightOne);
+                            nextLibDeleted = stripIdsFromDeleted(rData.deletedTopicIds, [String(snapshotTopic.id)]);
+                            nextLibPayload = {
+                                version: 'LIB_INDEX_V2',
+                                updatedAt: Date.now(),
+                                topics: rTopics,
+                                folders: safeFolders,
+                                deletedTopicIds: nextLibDeleted
+                            };
+                        }
+                    }
                     var pPubSave = pubReadOk
                         ? savePubIndexToDrive(pubPayload)
                         : Promise.resolve({ ok: false, error: (pubRemoteRes && pubRemoteRes.error) || 'Không đọc được PUB_INDEX.json trên Drive — đã hủy ghi đè mục lục học sinh.' });
@@ -8389,50 +8538,129 @@
         pullMinMapDraftsFromDrive: pullMinMapDraftsFromDrive,
         syncAfterDelete: syncAfterDelete,
         publishTopicToDrive: publishTopicToDrive,
+        /* [MT-125] Tự đẩy nền 1 đề mới/cập nhật lên Drive theo hàng đợi tuần tự từng topicId */
+        autoPushTopicToDrive: function (topicObj) {
+            if (!topicObj || !topicObj.id) return Promise.resolve({ ok: false, skipped: true, error: 'Thiếu topic.id.' });
+            if (isGuestSandboxActive()) return Promise.resolve({ ok: false, skipped: true, guestLocalOnly: true });
+            if (getGlobalVarSafe('isStudentMode', false)) return Promise.resolve({ ok: false, skipped: true, studentMode: true });
+            if (!isGasEnabled()) return Promise.resolve({ ok: false, skipped: true, error: 'Chưa gắn link Apps Script.' });
+            var tid = String(topicObj.id);
+            return runSerializedForTopic(tid, function () {
+                return pushSingleTopicWithImages(topicObj).then(function (tRes) {
+                    if (!tRes || !tRes.ok) {
+                        enqueueTopicSync(tid);
+                        return { ok: false, topicId: tid, error: (tRes && tRes.error) || 'Không đẩy được nội dung đề lên Drive.' };
+                    }
+                    var libStep = _pubSyncChain.catch(function () { return null; }).then(function () {
+                        return loadLibIndexFromDrive({ forceDrive: true }).catch(function () { return null; }).then(function (libRes) {
+                            if (!isValidRemoteIndexRes(libRes)) {
+                                return { ok: false, error: (libRes && libRes.error) || 'Không đọc được LIB_INDEX_V2 trên Drive — đã hủy ghi đè để tránh mất bài.' };
+                            }
+                            var rData = libRes.data;
+                            var rTopics = rData.topics.slice();
+                            var localFolders = getGlobalVarSafe('libraryFolders', []);
+                            if ((!localFolders || !localFolders.length) && typeof window !== 'undefined' && window.LTDLibBridge && typeof window.LTDLibBridge.getFolders === 'function') {
+                                localFolders = window.LTDLibBridge.getFolders();
+                            }
+                            var safeFolders = mergeFoldersProtectRemote(localFolders, Array.isArray(rData.folders) ? rData.folders : []);
+                            var lightOne = buildLightLibIndex([topicObj], safeFolders, []).topics[0];
+                            var idx = rTopics.findIndex(function (x) { return x && String(x.id) === tid; });
+                            preserveRemoteDriveFolderId(lightOne, idx >= 0 ? rTopics[idx] : null);
+                            if (!String(lightOne.driveFolderId || '').trim()) {
+                                return { ok: false, error: 'Thiếu driveFolderId sau khi lưu đề lên Drive.' };
+                            }
+                            if (idx >= 0) rTopics[idx] = Object.assign({}, rTopics[idx], lightOne);
+                            else rTopics.push(lightOne);
+                            var nextDel = stripIdsFromDeleted(rData.deletedTopicIds, [tid]);
+                            var nextLib = {
+                                version: 'LIB_INDEX_V2',
+                                updatedAt: Date.now(),
+                                topics: rTopics,
+                                folders: safeFolders,
+                                deletedTopicIds: nextDel
+                            };
+                            return saveLibIndexToDrive(nextLib).then(function (idxRes) {
+                                if (idxRes && idxRes.ok) {
+                                    syncLocalDeletedIds(nextDel);
+                                    var outbox = getTopicOutbox().filter(function (oid) { return String(oid) !== tid; });
+                                    saveTopicOutbox(outbox);
+                                }
+                                return idxRes;
+                            });
+                        });
+                    });
+                    _pubSyncChain = libStep.catch(function () { return null; });
+                    return libStep.then(function (idxRes) {
+                        if (!idxRes || !idxRes.ok) {
+                            enqueueTopicSync(tid);
+                            return { ok: false, topicId: tid, libRes: idxRes, error: (idxRes && idxRes.error) || 'Không cập nhật được LIB_INDEX_V2.' };
+                        }
+                        return { ok: true, topicId: tid, driveFolderId: String(topicObj.driveFolderId || ''), images: tRes.images || 0 };
+                    });
+                });
+            });
+        },
+        filterDriveBackedTopics: filterDriveBackedTopics,
+        preserveRemoteDriveFolderId: preserveRemoteDriveFolderId,
         syncStudioArtifactsToCloud: function (topicObj) {
             if (!topicObj || !topicObj.id) return Promise.resolve({ ok: false, error: 'Thiếu topic.id.' });
             if (isGuestSandboxActive()) return Promise.resolve({ ok: true, guestLocalOnly: true, publishedSynced: false });
             if (!isGasEnabled()) return Promise.resolve({ ok: false, error: 'Chưa gắn link Apps Script.' });
-            return saveTopicToDrive(topicObj).then(function (tRes) {
-                if (!tRes || !tRes.ok) return tRes || { ok: false, error: 'Không lưu được topic_<id>.json lên Drive.' };
-                /* [MT-108] Tuần tự hóa riêng bước đọc -> gộp -> ghi LIB_INDEX_V2 qua _pubSyncChain để tránh race condition; gọi publishTopicToDrive BÊN NGOÀI để tránh deadlock */
-                var libStep = _pubSyncChain.catch(function () { return null; }).then(function () {
-                    return loadLibIndexFromDrive({ forceDrive: true }).catch(function () { return null; }).then(function (libRes) {
-                        if (!isValidRemoteIndexRes(libRes)) {
-                            return { ok: false, error: (libRes && libRes.error) || 'Không đọc được LIB_INDEX_V2 trên Drive — đã hủy ghi đè để tránh mất bài.' };
-                        }
-                        var rData = libRes.data;
-                        var rTopics = rData.topics.slice();
-                        var rFolders = Array.isArray(rData.folders) ? rData.folders : getGlobalVarSafe('libraryFolders', []);
-                        var lightOne = buildLightLibIndex([topicObj], rFolders, []).topics[0];
-                        var idx = rTopics.findIndex(function (x) { return x && String(x.id) === String(topicObj.id); });
-                        if (idx >= 0) rTopics[idx] = Object.assign({}, rTopics[idx], lightOne);
-                        else rTopics.push(lightOne);
-                        var nextDel = stripIdsFromDeleted(rData.deletedTopicIds, [String(topicObj.id)]);
-                        var nextLib = {
-                            version: 'LIB_INDEX_V2',
-                            updatedAt: Date.now(),
-                            topics: rTopics,
-                            folders: rFolders,
-                            deletedTopicIds: nextDel
-                        };
-                        return saveLibIndexToDrive(nextLib).then(function (idxRes) {
-                            if (idxRes && idxRes.ok) syncLocalDeletedIds(nextDel);
-                            return idxRes;
+            var tid = String(topicObj.id);
+            /* [MT-125] Nối vào _topicPushChains[tid] để chờ autoPushTopicToDrive xong (nếu đang chạy), đảm bảo ghi đè đúng 1 thư mục */
+            var coreSyncP = runSerializedForTopic(tid, function () {
+                return saveTopicToDrive(topicObj).then(function (tRes) {
+                    if (!tRes || !tRes.ok) return tRes || { ok: false, error: 'Không lưu được topic_<id>.json lên Drive.' };
+                    /* [MT-108] Tuần tự hóa riêng bước đọc -> gộp -> ghi LIB_INDEX_V2 qua _pubSyncChain để tránh race condition; gọi publishTopicToDrive BÊN NGOÀI để tránh deadlock */
+                    var libStep = _pubSyncChain.catch(function () { return null; }).then(function () {
+                        return loadLibIndexFromDrive({ forceDrive: true }).catch(function () { return null; }).then(function (libRes) {
+                            if (!isValidRemoteIndexRes(libRes)) {
+                                return { ok: false, error: (libRes && libRes.error) || 'Không đọc được LIB_INDEX_V2 trên Drive — đã hủy ghi đè để tránh mất bài.' };
+                            }
+                            var rData = libRes.data;
+                            var rTopics = rData.topics.slice();
+                            var localFolders = getGlobalVarSafe('libraryFolders', []);
+                            if ((!localFolders || !localFolders.length) && typeof window !== 'undefined' && window.LTDLibBridge && typeof window.LTDLibBridge.getFolders === 'function') {
+                                localFolders = window.LTDLibBridge.getFolders();
+                            }
+                            var safeFolders = mergeFoldersProtectRemote(localFolders, Array.isArray(rData.folders) ? rData.folders : []);
+                            var lightOne = buildLightLibIndex([topicObj], safeFolders, []).topics[0];
+                            var idx = rTopics.findIndex(function (x) { return x && String(x.id) === tid; });
+                            preserveRemoteDriveFolderId(lightOne, idx >= 0 ? rTopics[idx] : null);
+                            if (String(lightOne.driveFolderId || '').trim()) {
+                                if (idx >= 0) rTopics[idx] = Object.assign({}, rTopics[idx], lightOne);
+                                else rTopics.push(lightOne);
+                            }
+                            var nextDel = stripIdsFromDeleted(rData.deletedTopicIds, [tid]);
+                            var nextLib = {
+                                version: 'LIB_INDEX_V2',
+                                updatedAt: Date.now(),
+                                topics: rTopics,
+                                folders: safeFolders,
+                                deletedTopicIds: nextDel
+                            };
+                            return saveLibIndexToDrive(nextLib).then(function (idxRes) {
+                                if (idxRes && idxRes.ok) syncLocalDeletedIds(nextDel);
+                                return idxRes;
+                            });
                         });
                     });
-                });
-                _pubSyncChain = libStep.catch(function () { return null; });
-                return libStep.then(function (idxRes) {
-                    if (!idxRes || !idxRes.ok) {
-                        return { ok: false, libRes: idxRes, publishedSynced: false, error: (idxRes && idxRes.error) || 'Không cập nhật được LIB_INDEX_V2.' };
-                    }
-                    if (!topicObj.isPublished) {
-                        return { ok: true, libRes: idxRes, publishedSynced: false };
-                    }
-                    return publishTopicToDrive(topicObj).then(function (pubRes) {
-                        return { ok: !!(pubRes && pubRes.ok), libRes: idxRes, pubRes: pubRes, publishedSynced: true };
+                    _pubSyncChain = libStep.catch(function () { return null; });
+                    return libStep.then(function (idxRes) {
+                        if (!idxRes || !idxRes.ok) {
+                            return { ok: false, libRes: idxRes, publishedSynced: false, error: (idxRes && idxRes.error) || 'Không cập nhật được LIB_INDEX_V2.' };
+                        }
+                        return { ok: true, libRes: idxRes, needPublish: !!topicObj.isPublished };
                     });
+                });
+            });
+            return coreSyncP.then(function (res) {
+                if (!res || !res.ok) return res;
+                if (!res.needPublish) {
+                    return { ok: true, libRes: res.libRes, publishedSynced: false };
+                }
+                return publishTopicToDrive(topicObj).then(function (pubRes) {
+                    return { ok: !!(pubRes && pubRes.ok), libRes: res.libRes, pubRes: pubRes, publishedSynced: true };
                 });
             });
         },
